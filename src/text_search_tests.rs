@@ -107,6 +107,23 @@ fn results_are_grouped_by_file_in_the_order_listed() {
 }
 
 #[test]
+fn a_query_copied_with_a_byte_order_mark_finds_the_start_of_the_file() {
+    let folder = Folder::new();
+    folder
+        .file("a.cs", "\u{feff}using System;\nusing More;\n")
+        .file("b.cs", "\u{feff}")
+        .finish();
+    assert_eq!(
+        shown(&search("\u{feff}using", &folder.1)),
+        ["a.cs 1", "1|[using] System;"]
+    );
+    assert_eq!(
+        shown(&search("\u{feff}", &folder.1)),
+        ["a.cs 1", "1|[]using System;", "b.cs 1", "1|[]"]
+    );
+}
+
+#[test]
 fn lines_are_numbered_and_matched_as_in_the_editor() {
     let mut state = 11u64;
     let mut below = |limit: usize| {

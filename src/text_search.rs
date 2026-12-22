@@ -493,7 +493,9 @@ impl<'a> Lines<'a> {
 
 /// The part of the line beginning at `start` that is worth showing.
 fn hit(text: &str, line: usize, start: usize, marks: &[Range<usize>]) -> Hit {
-    let first = marks[0].start;
+    // Only a byte order mark comes before the first line, and a query copied
+    // along with one matches from there.
+    let first = marks[0].start.max(start);
     // Not into the match itself, for a query that begins with spaces.
     let indent = |text: &str| text.len() - text.trim_start().len();
     let mut from = first.saturating_sub(BEFORE).max(start);
@@ -521,9 +523,10 @@ fn hit(text: &str, line: usize, start: usize, marks: &[Range<usize>]) -> Hit {
     let mut kept = Vec::with_capacity(marks.len());
     let mut at = from;
     for mark in marks {
-        add(at..mark.start.min(end));
+        let begin = mark.start.clamp(from, end);
+        add(at..begin);
         // A match that runs over the line's end is marked as far as it goes.
-        kept.push(add(mark.start.min(end)..mark.end.min(end)));
+        kept.push(add(begin..mark.end.min(end)));
         at = mark.end;
     }
     add(at..end);
