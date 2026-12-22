@@ -1,6 +1,6 @@
 use crate::{
     closing,
-    terminal_colors::{Colors, truecolor},
+    terminal_colors::{Colors, Tally, truecolor},
     theme,
     workspace::Workspace as App,
 };
@@ -188,33 +188,97 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     }
 }
 
-/// How long to stay for a terminal that does not even say what it is.
+/// Where Crossterm reads keys.
+#[cfg(unix)]
+fn keys() -> io::Result<std::fs::File> {
+    use std::{fs::File, io::IsTerminal, os::fd::AsFd};
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        Ok(File::from(stdin.as_fd().try_clone_to_owned()?))
+    } else {
+        File::open("/dev/tty")
+    }
+}
+
+/// Waits for input, and notices the answer that Crossterm keeps to itself.
+#[derive(Default)]
+struct Input {
+    #[cfg(unix)]
+    keys: Option<std::fs::File>,
+    tally: Tally,
+    /// Crossterm holds events it has already read.
+    more: bool,
+}
+
+impl Input {
+    fn new() -> Self {
+        Self {
+            #[cfg(unix)]
+            keys: keys().ok(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether there is an event to read, after waiting for at most `most`.
+    fn poll(&mut self, colors: &mut Colors, most: Duration) -> io::Result<bool> {
+        #[cfg(unix)]
+        if let Some(keys) = &self.keys
+            && colors.expected(Instant::now())
+        {
+            use std::os::fd::AsRawFd;
+            // Crossterm would sit out its wait although that answer came, so
+            // the wait is here. It does not end for a new window size, and
+            // is kept short for that.
+            const STEP: Duration = Duration::from_millis(50);
+            let keys = keys.as_raw_fd();
+            if !self.more {
+                closing::readable(keys, most.min(STEP));
+            }
+            let before = closing::unread(keys);
+            self.more = event::poll(Duration::from_millis(1))?;
+            self.tally
+                .taken(before.saturating_sub(closing::unread(keys)));
+            if !self.more && self.tally.kept() {
+                colors.named();
+            }
+            return Ok(self.more);
+        }
+        self.tally = Tally::default();
+        self.more = event::poll(most)?;
+        Ok(self.more)
+    }
+
+    /// The next event, without what belongs to an answer.
+    fn read(&mut self, colors: &mut Colors) -> io::Result<Vec<event::Event>> {
+        let event = event::read()?;
+        let events = colors.take(event.clone(), Instant::now());
+        self.tally.handed(&event, !events.is_empty());
+        Ok(events)
+    }
+}
+
+/// How long to stay for a terminal that does not even say that it is well.
 #[cfg(unix)]
 const FAREWELL: Duration = Duration::from_secs(1);
 
 /// Read and drop what the terminal still has to answer. It answers in order,
-/// and every terminal answers the question what it is, so once it has, the
-/// rest is in. Stops right there: what follows was typed for the shell.
+/// and nearly every terminal answers the question how it is, so once it has,
+/// the rest is in. That has not been asked before, so unlike what the
+/// terminal is, its answer cannot be an earlier one.
 #[cfg(unix)]
 fn hear_out(output: &mut impl Write) -> io::Result<()> {
-    use std::{fs::File, io::IsTerminal, os::fd::AsFd};
-    // Where Crossterm reads keys as well.
-    let stdin = io::stdin();
-    let input = if stdin.is_terminal() {
-        File::from(stdin.as_fd().try_clone_to_owned()?)
-    } else {
-        File::open("/dev/tty")?
-    };
-    output.write_all(b"\x1b[c")?;
+    let input = keys()?;
+    output.write_all(b"\x1b[5n")?;
     output.flush()?;
-    until_named(&input, Instant::now() + FAREWELL)
+    until_well(&input, Instant::now() + FAREWELL)
 }
 
-/// Read up to the end of an answer like `ESC [ ? 62 ; 22 c`.
+/// Read up to the end of an answer like `ESC [ 0 n`, and stop right there:
+/// what follows was typed for the shell.
 #[cfg(unix)]
-fn until_named(mut input: &std::fs::File, end: Instant) -> io::Result<()> {
+fn until_well(mut input: &std::fs::File, end: Instant) -> io::Result<()> {
     use std::{io::Read, os::fd::AsRawFd};
-    const OPENING: &[u8] = b"\x1b[?";
+    const OPENING: &[u8] = b"\x1b[";
     let mut matched = 0;
     let mut byte = [0];
     while closing::readable(
@@ -223,8 +287,8 @@ fn until_named(mut input: &std::fs::File, end: Instant) -> io::Result<()> {
     ) && input.read(&mut byte)? == 1
     {
         matched = match byte[0] {
-            b'c' if matched == OPENING.len() => return Ok(()),
-            b'0'..=b'9' | b';' if matched == OPENING.len() => matched,
+            b'n' if matched > OPENING.len() => return Ok(()),
+            b'0'..=b'9' if matched >= OPENING.len() => matched + 1,
             next if OPENING.get(matched) == Some(&next) => matched + 1,
             next => usize::from(next == OPENING[0]),
         };
@@ -242,6 +306,7 @@ fn edit(
     colors: &mut Colors,
 ) -> io::Result<()> {
     let mut redraw = true;
+    let mut input = Input::new();
     let mut awaited = !theme::colorless() && colors.awaited(Instant::now());
     theme::set_awaited(awaited);
     while !app.should_exit && !closing::closing() {
@@ -265,8 +330,8 @@ fn edit(
         // default reader would try to read it forever. A wait of zero reads
         // nothing at all, and `patience` never asks for one.
         let patience = colors.patience(app.patience(), Instant::now());
-        let events = if event::poll(patience)? {
-            colors.take(event::read()?, Instant::now())
+        let events = if input.poll(colors, patience)? {
+            input.read(colors)?
         } else {
             colors.expire(Instant::now())
         };

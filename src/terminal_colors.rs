@@ -4,11 +4,16 @@
 //! An answer looks like `ESC ] 11 ; rgb:1616/1818/1d1d BEL`. Crossterm 0.28
 //! does not know it and hands it over as keys: Alt+], then each character,
 //! then Ctrl+G. So the answers are recognized among the events, whenever they
-//! come. Nothing waits for them, there is no limit after which a late one
-//! would be taken for typing, and a terminal that never answers costs
-//! nothing. That also makes the usual sentinel question, whose answer would
-//! say that no more are coming, unnecessary; it would only be one more reply
-//! to keep out of the text.
+//! come. The first frame does not wait for them, and there is no limit after
+//! which a late one would be taken for typing.
+//!
+//! The last question is what the terminal is. Nearly every terminal answers
+//! that, and terminals answer in order. So once that answer is in, the colors
+//! are too, or never will be, and nothing is expected any longer. Only a
+//! terminal that does not even say what it is has to be given up on after a
+//! time. Crossterm reads this answer, `ESC [ ? 62 ; 22 c`, and does not hand
+//! it over; `Tally` notices that. Split after its first byte, it arrives as
+//! keys like the others, and is kept out of the text like them.
 //!
 //! Events that may begin an answer are held for a moment and passed on
 //! unchanged when they turn out not to. Once `] 11 ;` or its like has been
@@ -20,16 +25,17 @@
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::time::{Duration, Instant};
 
-/// The palette entries pica draws with, then the background and, last, the
-/// foreground. Answers come in the order of the questions, so the last one
-/// says that the others are in, or never will be.
+/// The palette entries pica draws with, then the background, the foreground
+/// and, last, what the terminal is. Answers come in the order of the
+/// questions, so the one to the foreground says that the other colors are in,
+/// or never will be, and the last one says it of the foreground too.
 const QUESTION: &str = "\x1b]4;1;?\x07\x1b]4;2;?\x07\x1b]4;3;?\x07\x1b]4;4;?\x07\
-    \x1b]4;5;?\x07\x1b]4;6;?\x07\x1b]4;8;?\x07\x1b]11;?\x07\x1b]10;?\x07";
+    \x1b]4;5;?\x07\x1b]4;6;?\x07\x1b]4;8;?\x07\x1b]11;?\x07\x1b]10;?\x07\x1b[c";
 
 /// How long an Alt+] is held, in case it opens an answer.
 const HOLD: Duration = Duration::from_millis(100);
-/// How long an Esc is held before the first answer. Someone who does press
-/// Esc on the first screen of a terminal that never answers waits this long.
+/// How long an Esc is held before the first answer. Someone who presses Esc
+/// before the terminal has said a thing waits this long at most.
 const ESCAPE: Duration = Duration::from_millis(300);
 /// How far apart the pieces of an answer may arrive, and one answer from the
 /// next once the terminal has begun to give them.
@@ -38,7 +44,7 @@ const GAP: Duration = Duration::from_secs(1);
 /// before it. A later one is still recognized, but nothing waits for it.
 const SOON: Duration = Duration::from_secs(2);
 /// How long the page does without colors before the plain ones take their
-/// place, in case the terminal never answers.
+/// place, in case the terminal does not even say what it is.
 const AWAIT: Duration = Duration::from_millis(500);
 /// Ask again when input follows this much later: the terminal may have
 /// changed between its light and dark colors in the meantime.
@@ -71,7 +77,8 @@ enum State {
         event: Event,
         until: Instant,
     },
-    /// Held events that may begin an answer: the characters after `]`.
+    /// Held events that may begin an answer: the characters after `]`, or
+    /// the `[` of the last answer.
     Opening {
         held: Vec<Event>,
         text: String,
@@ -89,8 +96,10 @@ enum State {
 pub struct Colors {
     allowed: bool,
     asked: Option<Instant>,
-    /// Answers are still outstanding.
+    /// Colors are still outstanding.
     waiting: bool,
+    /// So is the last answer, what the terminal is.
+    unnamed: bool,
     /// When the last piece of an answer came, since the last question.
     heard: Option<Instant>,
     state: State,
@@ -149,6 +158,7 @@ impl Colors {
             allowed: cfg!(unix) && !deaf && (!few || truecolor(env)),
             asked: None,
             waiting: false,
+            unnamed: false,
             heard: None,
             state: State::Idle,
             found: Report::default(),
@@ -170,6 +180,7 @@ impl Colors {
         }
         self.asked = Some(now);
         self.waiting = true;
+        self.unnamed = true;
         self.heard = None;
         self.found = Report::default();
         self.seen = [false; 2];
@@ -194,13 +205,20 @@ impl Colors {
         self.allowed
             && self.asked.is_none_or(|asked| {
                 let last = self.heard.unwrap_or(asked);
-                self.waiting && now.saturating_duration_since(last) < AWAIT
+                self.waiting && self.unnamed && now.saturating_duration_since(last) < AWAIT
             })
+    }
+
+    /// The terminal has said what it is, and with it the last thing it will.
+    /// Should it answer out of order after all, the colors are still
+    /// recognized.
+    pub fn named(&mut self) {
+        self.unnamed = false;
     }
 
     /// Whether answers may still be on their way.
     pub fn expected(&self, now: Instant) -> bool {
-        self.waiting
+        self.unnamed
             && self
                 .heard
                 .or(self.asked)
@@ -254,7 +272,7 @@ impl Colors {
     /// just that one, none while it is or may be part of an answer.
     pub fn take(&mut self, event: Event, now: Instant) -> Vec<Event> {
         // The window's size comes by another way and can fall anywhere.
-        if !self.waiting || matches!(event, Event::Resize(..)) {
+        if !(self.waiting || self.unnamed) || matches!(event, Event::Resize(..)) {
             return vec![event];
         }
         let part = part(&event);
@@ -263,6 +281,7 @@ impl Colors {
             State::Passed { bracket, at } => {
                 let next = match part {
                     Part::Text(']') if !bracket => Some(String::new()),
+                    Part::Text('[') if !bracket && self.unnamed => Some("[".into()),
                     Part::Text(c @ ('1' | '4')) if bracket => Some(c.into()),
                     _ => None,
                 };
@@ -279,10 +298,15 @@ impl Colors {
                 }
             }
             State::Escape { event: escape, .. } => {
-                if part == Part::Text(']') {
+                let text = match part {
+                    Part::Text(']') => Some(String::new()),
+                    Part::Text('[') if self.unnamed => Some("[".into()),
+                    _ => None,
+                };
+                if let Some(text) = text {
                     self.state = State::Opening {
                         held: vec![escape, event],
-                        text: String::new(),
+                        text,
                         until: now + self.escape_hold(now).unwrap_or(HOLD),
                     };
                     return Vec::new();
@@ -297,7 +321,7 @@ impl Colors {
             } => {
                 if let Part::Text(c) = part {
                     text.push(c);
-                    if ["10;", "11;", "4;"].contains(&text.as_str()) {
+                    if ["10;", "11;", "4;", "[?"].contains(&text.as_str()) {
                         self.heard = Some(now);
                         self.state = State::Answer {
                             text,
@@ -323,9 +347,11 @@ impl Colors {
             State::Answer {
                 mut text, escape, ..
             } => {
+                let name = text.starts_with('[');
                 let ended = match part {
-                    Part::Close => escape.is_none(),
-                    Part::Text('\\') => escape.is_some(),
+                    Part::Text('c') if name => escape.is_none(),
+                    Part::Close => !name && escape.is_none(),
+                    Part::Text('\\') => !name && escape.is_some(),
                     _ => false,
                 };
                 if ended {
@@ -350,7 +376,14 @@ impl Colors {
                         };
                         Vec::new()
                     }
-                    Part::Text(c) if text.len() < LONGEST && belongs(c) => {
+                    Part::Text(c)
+                        if text.len() < LONGEST
+                            && (if name {
+                                c.is_ascii_digit() || c == ';'
+                            } else {
+                                belongs(c)
+                            }) =>
+                    {
                         self.heard = Some(now);
                         text.push(c);
                         self.state = State::Answer {
@@ -396,6 +429,10 @@ impl Colors {
     }
 
     fn finish(&mut self, text: &str) {
+        if text.starts_with('[') {
+            self.named();
+            return;
+        }
         let Some((which, value)) = text.split_once(';') else {
             return;
         };
@@ -423,6 +460,51 @@ impl Colors {
                 self.ready = (self.seen == [true; 2]).then_some(self.found);
             }
         }
+    }
+}
+
+/// Tells when Crossterm has read something that it does not hand over: the
+/// answer to what the terminal is, or its beginning. It compares the bytes
+/// Crossterm took with the events it made of them.
+///
+/// Half a paste looks the same for a moment. All that comes of it is that
+/// answers that follow are no longer waited for; they are still recognized.
+#[derive(Debug, Default)]
+pub struct Tally {
+    taken: usize,
+    handed: usize,
+    /// An event came that may have been any number of bytes.
+    unsure: bool,
+}
+
+impl Tally {
+    /// Crossterm took this many bytes from the terminal.
+    pub fn taken(&mut self, bytes: usize) {
+        self.taken += bytes;
+    }
+
+    /// Crossterm handed over `event`, which was `passed` on as the user's.
+    pub fn handed(&mut self, event: &Event, passed: bool) {
+        match part(event) {
+            // Not from the terminal's input at all.
+            _ if matches!(event, Event::Resize(..)) => {}
+            Part::Text(c) => self.handed += c.len_utf8(),
+            Part::Open => self.handed += 2,
+            Part::Close if !passed => {
+                self.handed += match event {
+                    Event::Key(key) if key.code == KeyCode::Char('g') => 1,
+                    _ => 2,
+                }
+            }
+            // The key may have been sent as a longer sequence.
+            Part::Close | Part::Escape | Part::Other => self.unsure = true,
+        }
+    }
+
+    /// Crossterm has nothing more to hand over. Whether it kept something.
+    pub fn kept(&mut self) -> bool {
+        let tally = std::mem::take(self);
+        !tally.unsure && tally.taken > tally.handed
     }
 }
 

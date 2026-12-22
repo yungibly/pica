@@ -85,12 +85,17 @@ mod imp {
     /// input, or an error. `select` rather than `poll`, which on macOS does
     /// not take every terminal device.
     pub(super) fn at_end(file: libc::c_int) -> bool {
-        if !readable(file, Duration::ZERO) {
-            return false;
+        readable(file, Duration::ZERO) && unread(file) == 0
+    }
+
+    /// How many bytes `file` has to read; none where it cannot tell.
+    pub fn unread(file: libc::c_int) -> usize {
+        let mut bytes: libc::c_int = 0;
+        // SAFETY: `bytes` outlives the call that writes to it.
+        match unsafe { libc::ioctl(file, libc::FIONREAD as _, &mut bytes) } {
+            0 => bytes.try_into().unwrap_or(0),
+            _ => 0,
         }
-        let mut waiting: libc::c_int = 0;
-        // SAFETY: `waiting` outlives the call that writes to it.
-        unsafe { libc::ioctl(file, libc::FIONREAD as _, &mut waiting) != 0 || waiting == 0 }
     }
 
     /// Wait until `file` has something to read, or nothing more to give.
@@ -143,7 +148,7 @@ mod imp {
 }
 
 #[cfg(unix)]
-pub use imp::readable;
+pub use imp::{readable, unread};
 pub use imp::{status, watch};
 
 /// Whether the window is closing or already gone. Cheap enough to ask

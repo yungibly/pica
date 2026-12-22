@@ -26,6 +26,60 @@ fn events(bytes: &str) -> Vec<Event> {
     events
 }
 
+/// What the terminal is, the last of its answers.
+const NAME: &str = "\x1b[?62;22c";
+
+/// The events Crossterm makes of a `piece` it reads at once. A sequence like
+/// `NAME` it keeps to itself, and what it has of one stays in `rest`.
+fn read(rest: &mut String, piece: &str) -> Vec<Event> {
+    let mut found = Vec::new();
+    for c in piece.chars() {
+        rest.push(c);
+        if rest.starts_with("\x1b[") {
+            if c.is_ascii_alphabetic() {
+                rest.clear();
+            }
+        } else if rest != "\x1b" {
+            found.extend(events(&std::mem::take(rest)));
+        }
+    }
+    if rest == "\x1b" {
+        found.extend(events(&std::mem::take(rest)));
+    }
+    found
+}
+
+/// `Colors` and `Tally` as the terminal's loop uses them.
+struct Loop {
+    colors: Colors,
+    tally: Tally,
+    rest: String,
+}
+
+impl Loop {
+    fn asked(now: Instant) -> Self {
+        Self {
+            colors: asked(now),
+            tally: Tally::default(),
+            rest: String::new(),
+        }
+    }
+
+    fn give(&mut self, piece: &str, now: Instant) -> Vec<Event> {
+        let mut passed = self.colors.expire(now);
+        self.tally.taken(piece.len());
+        for event in read(&mut self.rest, piece) {
+            let events = self.colors.take(event.clone(), now);
+            self.tally.handed(&event, !events.is_empty());
+            passed.extend(events);
+        }
+        if self.tally.kept() {
+            self.colors.named();
+        }
+        passed
+    }
+}
+
 fn asked(now: Instant) -> Colors {
     let mut colors = Colors::new(|_| Some("xterm-256color".into()));
     assert!(colors.question(false, now).is_some());
@@ -63,7 +117,8 @@ fn answers_are_read_and_never_passed_on() {
         assert_eq!(feed(&mut colors, &answer, now), [], "{answer:?}");
         assert_eq!(colors.report(), Some(expected()), "{answer:?}");
         assert_eq!(colors.report(), None);
-        // From here on everything is the user's.
+        // From the last answer on everything is the user's.
+        colors.named();
         assert_eq!(feed(&mut colors, ANSWER, now), events(ANSWER));
     }
 }
@@ -90,6 +145,102 @@ fn answers_in_two_pieces_leave_no_text_behind() {
                 assert_eq!(colors.report(), Some(expected()), "{split} {gap}");
             }
         }
+    }
+}
+
+#[test]
+fn the_terminals_name_ends_the_waiting_and_is_never_passed_on() {
+    let start = Instant::now();
+    let escape = events("\x1b");
+    for colors in ["", ANSWER] {
+        let answer = format!("{colors}{NAME}");
+        for split in 0..answer.len() {
+            for gap in [1, 90, 290, 900] {
+                let mut input = Loop::asked(start);
+                let later = start + Duration::from_millis(gap);
+                let mut passed = input.give(&answer[..split], start);
+                passed.extend(input.give(&answer[split..], later));
+                let pressed = gap >= 300 && (split == 1 || split == 2 && !colors.is_empty());
+                let expected = if pressed {
+                    events(&answer[..split])
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(passed, expected, "{colors:?} {split} {gap}");
+                // Nothing is waited for, and Esc is a key at once.
+                assert!(!input.colors.expected(later), "{colors:?} {split} {gap}");
+                assert!(!input.colors.awaited(later));
+                assert_eq!(input.give("\x1b", later), escape);
+                assert_eq!(input.colors.report().is_some(), !colors.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn colors_that_come_after_the_name_are_still_no_typing() {
+    let start = Instant::now();
+    let mut input = Loop::asked(start);
+    assert_eq!(input.give(NAME, start), []);
+    assert!(!input.colors.awaited(start));
+    let late = start + Duration::from_secs(5);
+    assert_eq!(input.give(ANSWER, late), []);
+    assert_eq!(input.colors.report(), Some(expected()));
+    // Nor is a name that comes when nobody waits for it any longer.
+    for split in 0..NAME.len() {
+        let mut input = Loop::asked(start);
+        let mut passed = input.give(&NAME[..split], late);
+        passed.extend(input.give(&NAME[split..], late));
+        // Its first byte alone is the Esc key by then.
+        assert_eq!(passed, events(&NAME[..usize::from(split == 1)]), "{split}");
+    }
+}
+
+#[test]
+fn only_what_crossterm_keeps_counts_as_the_name() {
+    let now = Instant::now();
+    let typed = "hé]1";
+    for (before, after, named) in [
+        ("", "", false),
+        (typed, "", false),
+        (typed, typed, true),
+        (ANSWER, "", false),
+    ] {
+        let mut input = Loop::asked(now);
+        input.give(before, now);
+        assert!(input.colors.expected(now), "{before:?}");
+        if named {
+            input.give(&format!("{NAME}{after}"), now);
+        }
+        assert_eq!(input.colors.expected(now), !named, "{before:?}");
+    }
+    // A key of unknown length proves nothing, a new window size changes
+    // nothing, and the next look starts afresh.
+    let mut tally = Tally::default();
+    tally.taken(3 + NAME.len());
+    tally.handed(&key(KeyCode::Up, KeyModifiers::NONE), true);
+    assert!(!tally.kept());
+    tally.taken(NAME.len());
+    tally.handed(&Event::Resize(80, 24), true);
+    assert!(tally.kept());
+    assert!(!tally.kept());
+}
+
+#[test]
+fn a_bracket_typed_after_esc_is_not_taken_for_the_name() {
+    let now = Instant::now();
+    for typed in ["[", "[x", "[1", "[?x", "[[", "x"] {
+        let mut colors = asked(now);
+        let mut passed = feed(&mut colors, "\x1b", now);
+        passed.extend(feed(&mut colors, typed, now));
+        passed.extend(colors.expire(now + GAP));
+        let mut keys = events("\x1b");
+        keys.extend(events(typed));
+        if typed.starts_with("[?") {
+            // That far, nothing but the answer looks like it.
+            keys.drain(..3);
+        }
+        assert_eq!(passed, keys, "{typed:?}");
     }
 }
 
@@ -188,6 +339,9 @@ fn the_esc_key_waits_only_while_an_answer_may_come() {
     assert_eq!(feed(&mut colors, "\x1b", start + SOON), escape);
     let mut colors = asked(start);
     feed(&mut colors, ANSWER, start);
+    assert_eq!(feed(&mut colors, "\x1b", start), []);
+    assert_eq!(colors.expire(start + GAP), escape);
+    colors.named();
     assert_eq!(feed(&mut colors, "\x1b", start), escape);
 }
 
@@ -236,6 +390,7 @@ fn the_question_is_asked_once_and_again_only_after_a_long_pause() {
     // Unanswered, it is not repeated.
     assert_eq!(colors.question(true, later), None);
     feed(&mut colors, ANSWER, start);
+    colors.named();
     assert!(!colors.expected(start));
     assert_eq!(colors.question(true, start), None);
     assert_eq!(colors.question(false, later), None);
