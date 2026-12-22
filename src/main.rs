@@ -3,6 +3,7 @@ mod cli;
 mod clipboard;
 mod file_io;
 mod icons;
+mod keys;
 mod links;
 mod needle;
 mod opener;

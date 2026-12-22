@@ -166,7 +166,7 @@ fn starting_with_a_blank_page_is_a_setting_and_a_command() {
     assert!(
         fs::read_to_string(&settings)
             .unwrap()
-            .contains("start = blank")
+            .contains("start=blank")
     );
     let mut app = launch(vec![], &dir);
     enable(&mut app, home.path());
@@ -177,7 +177,7 @@ fn starting_with_a_blank_page_is_a_setting_and_a_command() {
     assert!(
         fs::read_to_string(&settings)
             .unwrap()
-            .contains("start = picker")
+            .contains("start=picker")
     );
     let mut app = launch(vec![], &dir);
     enable(&mut app, home.path());

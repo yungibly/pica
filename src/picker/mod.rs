@@ -3,7 +3,6 @@
 //! the right. Nothing here waits for the disk. Files, and what is in them,
 //! arrive from other threads, and `tick` takes them in.
 mod changes;
-mod field;
 mod folder;
 mod history;
 mod index;
@@ -16,9 +15,13 @@ mod view;
 
 pub use history::History;
 
-use crate::{clipboard::Clipboard, preview::Preview, search::FieldMap};
+use crate::{
+    clipboard::Clipboard,
+    keys::{self, Field},
+    preview::Preview,
+    search::FieldMap,
+};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
-use field::Edit;
 use folder::Folder;
 use listing::Listing;
 use pica::{Document, Selection};
@@ -29,12 +32,15 @@ use std::{
     time::{Duration, Instant},
 };
 use text::Text;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// How long opening the picker may wait for its files. Most projects are
 /// listed whole by then, and nobody notices a wait this short.
 const FIRST: Duration = Duration::from_millis(25);
 /// How long Enter waits for a list that has begun to arrive to settle.
 const SETTLE: Duration = Duration::from_millis(150);
+/// A longer query is a mistake.
+const QUERY: usize = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Files,
@@ -422,7 +428,7 @@ impl Picker {
             Event::Paste(text) => {
                 self.note = None;
                 let before = self.query.revision();
-                field::paste(&mut self.query, &text);
+                paste(&mut self.query, &text);
                 if self.query.revision() != before {
                     self.search();
                 }
@@ -457,7 +463,7 @@ impl Picker {
 
     fn key(&mut self, key: KeyEvent, clipboard: &mut Clipboard) -> Action {
         let held = |modifier| key.modifiers.contains(modifier);
-        let command = held(KeyModifiers::CONTROL) || held(KeyModifiers::SUPER);
+        let command = held(KeyModifiers::CONTROL);
         let shift = held(KeyModifiers::SHIFT);
         let page = usize::from(self.places.list.height).max(2) as isize - 1;
         match key.code {
@@ -477,7 +483,7 @@ impl Picker {
             KeyCode::PageDown => self.step(page),
             KeyCode::Home if command => self.select(0, true),
             KeyCode::End if command => self.select(usize::MAX, false),
-            KeyCode::Char(c) if command => match c.to_ascii_lowercase() {
+            KeyCode::Char(c) if command => match c {
                 'q' => return Action::Quit,
                 'w' => return Action::Close,
                 // Pressed again, the key that opens the picker goes down the
@@ -497,8 +503,11 @@ impl Picker {
 
     fn edit(&mut self, key: KeyEvent, clipboard: &mut Clipboard) {
         let before = self.query.revision();
-        if let Edit::Said(note) = field::key(&mut self.query, key, clipboard) {
-            self.note = Some(note);
+        match keys::edit_field(&mut self.query, &key, clipboard) {
+            Field::Other => {}
+            Field::Done(note) => self.note = note,
+            Field::Typed(text) => insert(&mut self.query, &text),
+            Field::Pasted(text) => paste(&mut self.query, &text),
         }
         if self.query.revision() != before {
             self.search();
@@ -645,6 +654,29 @@ impl Picker {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+}
+
+/// Put the first line with anything on it into the query, which is one line.
+fn paste(field: &mut Document, text: &str) {
+    let line = text.lines().find(|line| !line.trim().is_empty());
+    insert(field, line.unwrap_or_default().trim_end());
+}
+
+fn insert(field: &mut Document, text: &str) {
+    let clean: String = text
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let room = (QUERY + field.selection().range().len()).saturating_sub(field.text().len());
+    let end = clean
+        .grapheme_indices(true)
+        .map(|(at, grapheme)| at + grapheme.len())
+        .take_while(|end| *end <= room)
+        .last();
+    if let Some(end) = end {
+        field.insert(&clean[..end]);
     }
 }
 

@@ -325,7 +325,7 @@ struct Found {
 }
 
 /// A thread's share in a job, which counts as ended however it ends.
-struct Worker(Arc<Job>, Arc<()>);
+struct Worker(Arc<Job>, #[expect(dead_code)] Arc<()>);
 
 impl Drop for Worker {
     fn drop(&mut self) {

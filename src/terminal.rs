@@ -2,7 +2,7 @@ use crate::workspace::Workspace as App;
 #[cfg(unix)]
 use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::{
-    cursor::{SetCursorStyle, Show},
+    cursor::Show,
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         PopKeyboardEnhancementFlags,
@@ -28,7 +28,6 @@ const ALTERNATE: u8 = 2;
 const KEYBOARD: u8 = 4;
 const MOUSE: u8 = 8;
 const PASTE: u8 = 16;
-const CURSOR: u8 = 32;
 
 #[derive(Default)]
 struct TerminalState(AtomicU8);
@@ -69,9 +68,8 @@ impl TerminalState {
         execute!(output, EnableMouseCapture)?;
         self.mark(PASTE);
         execute!(output, EnableBracketedPaste)?;
-        // Typing always inserts, so the caret reads as an insertion bar.
-        self.mark(CURSOR);
-        execute!(output, SetCursorStyle::SteadyBar)?;
+        // The cursor's shape is the user's own: nothing sets it, and so
+        // nothing has to put it back.
         Ok(())
     }
 
@@ -88,9 +86,6 @@ impl TerminalState {
         }
         if modes & KEYBOARD != 0 {
             let _ = execute!(output, PopKeyboardEnhancementFlags);
-        }
-        if modes & CURSOR != 0 {
-            let _ = execute!(output, SetCursorStyle::DefaultUserShape);
         }
         if modes & ALTERNATE != 0 {
             let _ = execute!(output, LeaveAlternateScreen);

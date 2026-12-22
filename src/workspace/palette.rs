@@ -1,6 +1,10 @@
 //! A small command picker. Query edits always stay in its own document.
 use super::clipped;
-use crate::ui;
+use crate::{
+    clipboard::Clipboard,
+    keys::{self, Field},
+    ui,
+};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use pica::Document;
 use ratatui::{
@@ -254,6 +258,8 @@ pub(super) enum Entry {
 
 pub(super) enum Action {
     None,
+    /// Nothing but something to say, such as that the query was copied.
+    Notice(String),
     Close,
     Command(Command),
     Line(usize, usize),
@@ -343,27 +349,18 @@ impl Palette {
         self.hits.clear();
         self.ready = false;
     }
-    pub fn handle(&mut self, event: Event) -> Action {
+    pub fn handle(&mut self, event: Event, clipboard: &mut Clipboard) -> Action {
         let revision = self.query.revision();
+        let mut notice = None;
         match event {
             Event::Resize(..) => self.invalidate(),
-            Event::Paste(text) => {
-                let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-                if !clean.is_empty() {
-                    self.query.insert(&clean);
-                }
-            }
+            Event::Paste(text) => self.insert_query(&text),
             Event::Key(key) => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     // Ctrl+Q aborts the prompt, as at micro's command line.
                     KeyCode::Esc => return Action::Close,
                     KeyCode::Char('q') if ctrl => return Action::Close,
-                    KeyCode::Char('a') if ctrl => self.query.select_all(),
-                    KeyCode::Char('u') if ctrl => {
-                        self.query.select_all();
-                        self.query.insert("");
-                    }
                     KeyCode::Up if !self.line_mode => {
                         self.selected = self.selected.saturating_sub(1);
                         self.hits.clear();
@@ -383,32 +380,11 @@ impl Palette {
                             return entry.action();
                         }
                     }
-                    KeyCode::Left => self
-                        .query
-                        .move_left(key.modifiers.contains(KeyModifiers::SHIFT)),
-                    KeyCode::Right => self
-                        .query
-                        .move_right(key.modifiers.contains(KeyModifiers::SHIFT)),
-                    KeyCode::Home => {
-                        let _ = self.query.set_caret(0);
-                    }
-                    KeyCode::End => {
-                        let _ = self.query.set_caret(self.query.text().len());
-                    }
-                    KeyCode::Backspace => {
-                        self.query.backspace();
-                    }
-                    KeyCode::Delete => {
-                        self.query.delete_forward();
-                    }
-                    KeyCode::Char(c)
-                        if !ctrl
-                            && !key.modifiers.contains(KeyModifiers::ALT)
-                            && !c.is_control() =>
-                    {
-                        self.query.insert(&c.to_string());
-                    }
-                    _ => {}
+                    _ => match keys::edit_field(&mut self.query, &key, clipboard) {
+                        Field::Typed(text) | Field::Pasted(text) => self.insert_query(&text),
+                        Field::Done(said) => notice = said,
+                        Field::Other => {}
+                    },
                 }
             }
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
@@ -427,7 +403,13 @@ impl Palette {
             self.error = None;
             self.invalidate();
         }
-        Action::None
+        notice.map_or(Action::None, Action::Notice)
+    }
+    fn insert_query(&mut self, text: &str) {
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !clean.is_empty() {
+            self.query.insert(&clean);
+        }
     }
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();

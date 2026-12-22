@@ -136,6 +136,22 @@ pub fn cut_lines(document: &mut Document) -> Option<String> {
     Some(removed)
 }
 
+/// Delete the selection, or from the caret back to the start of its source
+/// line. At the start of a line, delete the break before it.
+pub fn delete_to_line_start(document: &mut Document) -> bool {
+    let selection = document.selection();
+    let source = document.text();
+    let start = content_start(source, line_range(source, selection.head).start);
+    if !selection.is_empty() || selection.head <= start {
+        // Nothing is before the first line but a byte order mark.
+        let first = selection.is_empty() && start == content_start(source, 0);
+        return !first && document.backspace();
+    }
+    document
+        .replace_range(start..selection.head, "")
+        .expect("line start and caret boundaries")
+}
+
 /// Duplicate the selected text right after itself and select the copy, as
 /// micro does; without a selection, duplicate the caret's line below.
 pub fn duplicate(document: &mut Document) -> bool {
@@ -512,6 +528,28 @@ mod tests {
         assert!(document.undo());
         assert_eq!(document.text(), mixed);
         assert!(!toggle_comment(&mut doc("\n\n", 0, 2), "#", ""));
+    }
+
+    #[test]
+    fn deleting_to_the_line_start_takes_one_line_or_the_selection() {
+        for (source, anchor, head, expected, caret) in [
+            ("one\n  two three", 9, 9, "one\n three", 4),
+            ("one\r\ntwo", 5, 5, "onetwo", 3),
+            ("one\ntwo", 0, 0, "one\ntwo", 0),
+            ("one two", 7, 3, "one", 3),
+            ("\u{feff}one", 6, 6, "\u{feff}", 3),
+            ("\u{feff}one", 3, 3, "\u{feff}one", 3),
+        ] {
+            let mut document = doc(source, anchor, head);
+            let changed = delete_to_line_start(&mut document);
+            assert_eq!(document.text(), expected, "{source:?}");
+            assert_eq!(changed, source != expected);
+            assert_eq!(document.selection(), Selection::caret(caret), "{source:?}");
+            if changed {
+                assert!(document.undo());
+                assert_eq!(document.text(), source);
+            }
+        }
     }
 
     #[test]

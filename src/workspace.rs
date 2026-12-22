@@ -19,7 +19,7 @@ mod state_tests;
 mod tabs;
 use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
-use crate::{app::App, clipboard::Clipboard, projection::safe_text};
+use crate::{app::App, clipboard::Clipboard, keys, projection::safe_text};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -87,9 +87,7 @@ impl Held {
                 KeyCode::Char(c) => KeyCode::Char(c.to_lowercase().next().unwrap_or(c)),
                 code => code,
             },
-            chord: key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT),
+            chord: keys::chord(key),
         }
     }
 
@@ -862,7 +860,7 @@ impl Workspace {
 
     fn handle_choice(&mut self, event: Event) {
         let mut choice = self.choice.take().expect("open picker");
-        match choice.picker.handle(event) {
+        match choice.picker.handle(event, &mut self.clipboard) {
             // Ctrl+Q aborts a picker, as it aborts micro's prompts.
             ChoiceAction::Cancel | ChoiceAction::Quit => {
                 if let ChoiceMode::Theme { original, .. } = choice.mode {
@@ -927,6 +925,10 @@ impl Workspace {
                 {
                     self.editor_mut().set_theme(*theme);
                 }
+                self.choice = Some(choice);
+            }
+            ChoiceAction::Notice(notice) => {
+                self.editor_mut().inform(notice);
                 self.choice = Some(choice);
             }
             ChoiceAction::None => self.choice = Some(choice),
@@ -1006,12 +1008,38 @@ impl Workspace {
         }
     }
 
+    /// Whether the user's own keys count now: wherever commands are
+    /// available, so not in the palette, pickers or prompts.
+    fn takes_bindings(&self) -> bool {
+        !self.synthetic
+            && self.choice.is_none()
+            && self.palette.is_none()
+            && self.files.picker.is_none()
+            && self.pending.is_none()
+            && self.editor().workspace_commands_allowed()
+    }
+
     fn dispatch(&mut self, event: Event) {
+        let event = match event {
+            Event::Key(key) => Event::Key(keys::normalized(key)),
+            event => event,
+        };
+        // Past this point no key is held with Cmd, except one the user bound:
+        // it has become the key that does its job, or it does nothing.
+        if let Event::Key(key) = &event
+            && keys::commanded(key)
+            && !(self.takes_bindings() && self.bindings.lookup(key).is_some())
+        {
+            if key.kind != KeyEventKind::Release
+                && let Some((code, modifiers)) = keys::from_command(key)
+            {
+                self.send(code, modifiers);
+            }
+            return;
+        }
         // Workspace commands may return without reaching App, including a tab
         // switch to the already active tab. They still end a typing transaction.
-        let typing = matches!(&event, Event::Key(key)
-            if matches!(key.code, KeyCode::Char(_))
-                && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+        let typing = matches!(&event, Event::Key(key) if keys::typed(key).is_some());
         if !typing {
             self.editor_mut().document.break_undo_group();
         }
@@ -1025,9 +1053,7 @@ impl Workspace {
         }
         // Keys that edit the document's text hold the outline as it is.
         if let Event::Key(key) = &event {
-            let edits = !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            let edits = !keys::chord(key)
                 && matches!(
                     key.code,
                     KeyCode::Char(_)
@@ -1065,13 +1091,14 @@ impl Workspace {
             return;
         }
         if let Some(palette) = &mut self.palette {
-            match palette.handle(event) {
+            match palette.handle(event, &mut self.clipboard) {
                 PaletteAction::Close => self.palette = None,
                 PaletteAction::Command(command) => self.run_command(command),
                 PaletteAction::Line(line, column) => {
                     self.palette = None;
                     self.editor_mut().go_to(line, column);
                 }
+                PaletteAction::Notice(notice) => self.editor_mut().inform(notice),
                 PaletteAction::None => {}
             }
             return;
@@ -1133,10 +1160,8 @@ impl Workspace {
             self.forward(event);
             return;
         }
-        // The user's own keys come before the defaults, wherever commands
-        // are available: not in the palette, the pickers or prompts.
-        if !self.synthetic
-            && self.editor().workspace_commands_allowed()
+        // The user's own keys come before the defaults.
+        if self.takes_bindings()
             && let Event::Key(key) = &event
             && let Some(bound) = self.bindings.lookup(key)
         {
@@ -1157,8 +1182,7 @@ impl Workspace {
                         self.open_palette(false);
                         return;
                     }
-                    // Ctrl+Shift with a letter arrives in either case.
-                    KeyCode::Char('p' | 'P') if ctrl && shift => {
+                    KeyCode::Char('p') if ctrl && shift => {
                         self.open_palette(false);
                         return;
                     }
@@ -1226,7 +1250,7 @@ impl Workspace {
                         self.open_files();
                         return;
                     }
-                    KeyCode::Char('f' | 'F') if ctrl && shift => {
+                    KeyCode::Char('f') if ctrl && shift => {
                         self.open_text_search();
                         return;
                     }
@@ -1379,6 +1403,21 @@ impl Workspace {
     }
 
     /// The tab's display name, disambiguated by parent directory when needed.
+    /// Where a document is, for the bottom line: its path from the working
+    /// folder when it is inside, else its name.
+    fn place(&self, index: usize) -> String {
+        self.tabs[index]
+            .editor
+            .path()
+            .and_then(|path| {
+                let folder = std::env::current_dir().ok()?;
+                Some(safe_text(
+                    &path.strip_prefix(folder).ok()?.display().to_string(),
+                ))
+            })
+            .unwrap_or_else(|| self.name(index))
+    }
+
     fn name(&self, index: usize) -> String {
         let tab = &self.tabs[index];
         let filename = tab
@@ -1477,10 +1516,9 @@ impl Workspace {
         // it. The outline, when drawn, brings the row its header shares.
         let header = self.tabs.len() > 1 || sidebar_visible;
         self.header = header;
-        let label = self.name(self.active);
+        let label = self.place(self.active);
         let guides = self.guides;
         let wrap = self.wrap;
-        let link_key = self.bindings.shortcut(Command::OpenLink, "Alt+L");
         let custom_keys = (!self.bindings.is_empty()).then(|| {
             (
                 self.bindings.key_for("Ctrl+E"),
@@ -1494,7 +1532,6 @@ impl Workspace {
         editor.label = Some(label);
         editor.guides = guides;
         editor.wrap = wrap;
-        editor.link_key = link_key;
         self.editor_mut().draw_in(frame, editor_area, show_cursor);
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -1648,7 +1685,7 @@ mod tests {
             Event::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 1,
-                row: 0,
+                row: 22,
                 modifiers: KeyModifiers::NONE,
             }),
         ] {
@@ -2059,15 +2096,23 @@ mod tests {
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
         assert!(snapshot.lines().next().unwrap().contains("untitled ●"));
         assert!(snapshot.lines().nth(1).unwrap().contains("draft"));
-        assert!(snapshot.contains("markdown"));
-        assert!(snapshot.contains("Ln 1, Col 6"));
-        for redundant in ["Live", "F1 Help", "F2 Commands", "F9", "DOCUMENTS"] {
+        assert!(snapshot.contains("1:6"));
+        for redundant in [
+            "markdown",
+            "UTF-8",
+            "Live",
+            "F1 Help",
+            "F2 Commands",
+            "F9",
+            "DOCUMENTS",
+        ] {
             assert!(!snapshot.contains(redundant), "{redundant}");
         }
         assert!(!snapshot.contains("clipboard"));
         ctrl(&mut app, 'r');
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-        assert!(snapshot.contains("markdown source"));
+        // Source view shows itself by its line numbers, not by a label.
+        assert!(snapshot.lines().nth(1).unwrap().starts_with("  1  draft"));
         assert!(!snapshot.lines().next().unwrap().contains("source"));
         // A lone document has no tab row: its first line is the first row,
         // and the status line names it.
@@ -2078,7 +2123,7 @@ mod tests {
             snapshot.lines().next().unwrap().contains("draft"),
             "{snapshot}"
         );
-        assert!(snapshot.lines().nth(23).unwrap().starts_with(" untitled ●"));
+        assert!(snapshot.lines().nth(23).unwrap().starts_with("untitled ●"));
     }
 
     #[test]
@@ -2165,9 +2210,8 @@ mod tests {
             );
             assert!(!snapshot.contains(&dir.path().display().to_string()));
             let footer = snapshot.lines().nth(35).unwrap();
-            for segment in ["a-unique-note.md", "markdown", " words", "Ln 1, Col 1"] {
-                assert_eq!(footer.matches(segment).count(), 1, "{footer}");
-            }
+            assert!(footer.starts_with("a-unique-note.md  "), "{footer}");
+            assert!(footer.ends_with(" 1:1"), "{footer}");
             assert!(snapshot.lines().next().unwrap().contains("A title"));
         }
     }
@@ -2323,14 +2367,15 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_q_in_the_picker_closes_it_and_quits_only_over_an_empty_tab() {
+    fn ctrl_q_in_the_picker_quits_and_asks_about_unsaved_text() {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("draft".into()));
         ctrl(&mut app, 'o');
         ctrl(&mut app, 'q');
         assert!(app.files.picker.is_none());
-        assert!(app.pending.is_none());
         assert!(!app.should_exit);
+        assert!(app.pending.is_some());
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.editor().document.text(), "draft");
         // A picker opened over nothing, as `pica folder/` does, quits.
         let mut app = Workspace::open(None).unwrap();
@@ -2386,8 +2431,9 @@ mod tests {
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert!(app.files.picker.is_none());
         assert_eq!(app.editor().document.text(), "other");
-        assert_eq!(app.tabs.len(), 3);
-        app.switch(1);
+        // It took the place of the blank tab.
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        ctrl(&mut app, 't');
         app.handle_event(Event::Paste("new draft".into()));
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         app.handle_event(Event::Paste(saved.display().to_string()));
@@ -2395,7 +2441,7 @@ mod tests {
         assert!(!app.editor().saving_as());
         assert!(!app.editor().document.is_dirty());
         assert_eq!(fs::read_to_string(&saved).unwrap(), "new draft");
-        assert_eq!(app.tabs[1].identity, Some(path_identity(&saved).unwrap()));
+        assert_eq!(app.tabs[2].identity, Some(path_identity(&saved).unwrap()));
         drop(restore);
         app.open_path(original).unwrap();
         assert_eq!(app.active, 0);
@@ -2408,7 +2454,7 @@ mod tests {
         ctrl(&mut app, 'y');
         assert_eq!(app.editor().document.text(), "draft original");
         app.open_path(saved).unwrap();
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, 2);
         assert_eq!(app.tabs.len(), 3);
     }
 
@@ -3114,20 +3160,20 @@ mod tests {
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 120, 36);
         assert!(
-            row.starts_with(" Outline on · it shows beside Markdown that has headings"),
+            row.contains("  Outline on · it shows beside Markdown that has headings"),
             "{row}"
         );
         // The preference flips each time, whatever is on screen.
         app.run_command(Command::Sidebar);
         assert_eq!(app.sidebar.preference, Some(false));
-        assert!(status(&mut app, 120, 36).starts_with(" Outline off"));
+        assert!(status(&mut app, 120, 36).contains("   Outline off"));
 
         let mut app = Workspace::open(None).unwrap();
         draw(&mut app, 120, 36);
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(
-            row.starts_with(" Outline on · this document has no headings yet"),
+            row.starts_with("untitled   Outline on · this document has no headings yet"),
             "{row}"
         );
         // Chosen from the palette right after typing, it still shows at once.
@@ -3138,18 +3184,18 @@ mod tests {
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(app.sidebar.area.width > 0);
-        assert!(row.starts_with(" untitled ●"), "{row}");
+        assert!(row.starts_with("untitled ●"), "{row}");
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert_eq!(app.sidebar.area.width, 0);
-        assert!(row.starts_with(" untitled ●"), "{row}");
+        assert!(row.starts_with("untitled ●"), "{row}");
         // A window too small for it says so, and can still turn it off.
         draw(&mut app, 50, 20);
         app.run_command(Command::Sidebar);
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 50, 20);
         assert!(
-            row.starts_with(" Outline on · this window is too small"),
+            row.contains("Outline on · this window is too small"),
             "{row}"
         );
         key(&mut app, KeyCode::F(9), KeyModifiers::NONE);

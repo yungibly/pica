@@ -312,3 +312,117 @@ fn launch_opens_arguments_in_order_and_shares_duplicate_paths() {
     .unwrap();
     assert!(error.to_string().contains("bad.md: "), "{error}");
 }
+
+fn cmd(app: &mut Workspace, code: KeyCode) {
+    key(app, code, KeyModifiers::SUPER);
+}
+
+#[test]
+fn cmd_keys_edit_the_document_like_a_mac_app() {
+    let shift = KeyModifiers::SUPER | KeyModifiers::SHIFT;
+    let mut app = Workspace::open(None).unwrap();
+    app.handle_event(Event::Paste("one two\nthree four".into()));
+    let text = |app: &Workspace| app.editor().document.text().to_owned();
+    // Copy keeps the selection; paste and undo go through the same history.
+    cmd(&mut app, KeyCode::Char('a'));
+    cmd(&mut app, KeyCode::Char('c'));
+    assert_eq!(app.editor().document.selected_text(), "one two\nthree four");
+    cmd(&mut app, KeyCode::Char('x'));
+    assert_eq!(text(&app), "");
+    cmd(&mut app, KeyCode::Char('v'));
+    assert_eq!(text(&app), "one two\nthree four");
+    cmd(&mut app, KeyCode::Char('z'));
+    assert_eq!(text(&app), "");
+    // Terminals report the letter in either case.
+    key(&mut app, KeyCode::Char('Z'), shift);
+    assert_eq!(text(&app), "one two\nthree four");
+    // The arrows go to the ends of the line and of the document.
+    let head = |app: &Workspace| app.editor().document.selection().head;
+    draw(&mut app);
+    cmd(&mut app, KeyCode::Left);
+    assert_eq!(head(&app), 8);
+    cmd(&mut app, KeyCode::Right);
+    assert_eq!(head(&app), 18);
+    cmd(&mut app, KeyCode::Up);
+    assert_eq!(head(&app), 0);
+    key(&mut app, KeyCode::Down, shift);
+    assert_eq!(app.editor().document.selected_text(), "one two\nthree four");
+    cmd(&mut app, KeyCode::Down);
+    key(&mut app, KeyCode::Left, KeyModifiers::ALT);
+    cmd(&mut app, KeyCode::Backspace);
+    assert_eq!(text(&app), "one two\nfour");
+    cmd(&mut app, KeyCode::Char('t'));
+    assert_eq!(app.tabs.len(), 2);
+}
+
+#[test]
+fn an_unknown_cmd_key_types_nothing_anywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note.txt");
+    std::fs::write(&path, "text").unwrap();
+    let press_all = |app: &mut Workspace| {
+        for c in "dehjklmruy0159,.;'[]\\ é".chars() {
+            for modifiers in [
+                KeyModifiers::SUPER,
+                KeyModifiers::SUPER | KeyModifiers::SHIFT,
+                KeyModifiers::SUPER | KeyModifiers::CONTROL,
+                KeyModifiers::SUPER | KeyModifiers::ALT,
+                KeyModifiers::HYPER,
+                KeyModifiers::META,
+            ] {
+                key(app, KeyCode::Char(c), modifiers);
+            }
+        }
+        for code in [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc, KeyCode::Delete] {
+            cmd(app, code);
+        }
+    };
+    let mut app = Workspace::open(Some(path)).unwrap();
+    draw(&mut app);
+    ctrl(&mut app, 'a');
+    press_all(&mut app);
+    assert_eq!(app.editor().document.text(), "text");
+    assert_eq!(app.editor().document.selected_text(), "text");
+    // Find, whose field Cmd+V pastes into and Cmd+A selects.
+    cmd(&mut app, KeyCode::Char('c'));
+    cmd(&mut app, KeyCode::Char('f'));
+    cmd(&mut app, KeyCode::Char('a'));
+    cmd(&mut app, KeyCode::Char('v'));
+    press_all(&mut app);
+    let shown = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
+    assert!(shown.contains("1/1"), "{shown}");
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    // The command list.
+    ctrl(&mut app, 'e');
+    app.handle_event(Event::Paste("theme".into()));
+    press_all(&mut app);
+    cmd(&mut app, KeyCode::Char('a'));
+    cmd(&mut app, KeyCode::Char('x'));
+    assert_eq!(app.palette.as_ref().unwrap().query.text(), "");
+    cmd(&mut app, KeyCode::Char('v'));
+    assert_eq!(app.palette.as_ref().unwrap().query.text(), "theme");
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.editor().document.text(), "text");
+    assert!(!app.editor().document.is_dirty());
+}
+
+#[test]
+fn keys_conf_can_name_cmd_and_leaves_the_other_cmd_keys_alone() {
+    let mut app = Workspace::open(None).unwrap();
+    app.handle_event(Event::Paste("line".into()));
+    let (bindings, problems) =
+        bindings::Bindings::parse("cmd+d = duplicate\ncmd+a = none\nctrl+z = none\n");
+    assert!(problems.is_empty(), "{problems:?}");
+    app.bindings = bindings;
+    cmd(&mut app, KeyCode::Char('d'));
+    assert_eq!(app.editor().document.text(), "line\nline");
+    // Turned off, and still never typed.
+    cmd(&mut app, KeyCode::Char('a'));
+    assert!(app.editor().document.selection().is_empty());
+    assert_eq!(app.editor().document.text(), "line\nline");
+    // What Ctrl+Z was given does not change Cmd+Z.
+    ctrl(&mut app, 'z');
+    assert_eq!(app.editor().document.text(), "line\nline");
+    cmd(&mut app, KeyCode::Char('z'));
+    assert_eq!(app.editor().document.text(), "line");
+}

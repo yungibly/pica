@@ -1,7 +1,8 @@
 use crate::syntax::{Highlighter, Language};
 use crate::{
-    clipboard::{self, Clipboard},
+    clipboard::Clipboard,
     file_io::{ExternalChange, FileState},
+    keys::{self, Field},
     projection::{Affinity, Fill, FillKind, Parsed, Projection, Resume, Window, safe_text},
     search::{
         Action as SearchAction, Button as SearchButton, FieldDrag, FieldGlyph, FieldMap, Focus,
@@ -15,7 +16,7 @@ use pica::{BlockKind, Document, InlineStyle, MarkdownSnapshot, Selection, editin
 use ratatui::{
     Frame,
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -187,9 +188,6 @@ const OVERSCAN: usize = 4;
 /// Markdown code blocks larger than this keep saved lexer states; smaller
 /// ones are lexed from their start for each window.
 const LARGE_FENCE: usize = 8 * 1024;
-/// Documents up to this size count words on every edit; larger ones count
-/// when typing pauses.
-const EAGER_WORD_COUNT: usize = 8 * 1024;
 
 /// A file changed on disk is reloaded into a clean buffer only once it has
 /// been left alone this long, so a file caught half written is not shown.
@@ -252,7 +250,6 @@ enum Overlay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MessageOrigin {
     General,
-    Clipboard,
     Disk,
 }
 
@@ -294,8 +291,6 @@ pub struct App {
     /// The destination of a link the pointer asked to follow; the workspace
     /// takes it, since opening one may add a tab.
     pub(crate) link_request: Option<String>,
-    /// The key that opens links, for the status line; the workspace sets it.
-    pub(crate) link_key: String,
     preferred_column: Option<usize>,
     affinity: Affinity,
     dragging: bool,
@@ -317,12 +312,10 @@ pub struct App {
     help_scroll: usize,
     reload_prompt_visible: Cell<bool>,
     last_disk_change: Option<ExternalChange>,
-    word_count: Cell<Option<(Version, usize)>>,
     /// The smallest indentation step of a revision, for indent guides.
     indent_unit: Cell<Option<(Version, usize, Option<usize>)>>,
     /// The indentation style a revision's own lines show, for Tab.
     detected_indent: Cell<Option<(Version, Option<Indent>)>>,
-    last_input: std::time::Instant,
     /// The latest left press on the text, for telling a double or triple
     /// click from separate ones.
     last_click: Option<Click>,
@@ -679,18 +672,6 @@ impl App {
         }
     }
 
-    fn clipboard_feedback(&mut self, message: String, failed: bool) {
-        if failed {
-            self.set_message(message);
-            self.message_origin = MessageOrigin::Clipboard;
-        } else {
-            if self.message_origin == MessageOrigin::Clipboard {
-                self.message_is_error = false;
-            }
-            self.inform(message);
-        }
-    }
-
     pub(crate) fn deactivate(&mut self) {
         self.document.break_undo_group();
         self.reload_prompt_visible.set(false);
@@ -858,7 +839,6 @@ impl App {
             wrap: true,
             side: 0,
             link_request: None,
-            link_key: String::new(),
             preferred_column: None,
             affinity: Affinity::Downstream,
             dragging: false,
@@ -875,10 +855,8 @@ impl App {
             help_scroll: 0,
             reload_prompt_visible: Cell::new(false),
             last_disk_change: None,
-            word_count: Cell::new(None),
             indent_unit: Cell::new(None),
             detected_indent: Cell::new(None),
-            last_input: std::time::Instant::now(),
             last_click: None,
             click_unit: None,
             should_exit: false,
@@ -905,14 +883,11 @@ impl App {
     }
 
     pub fn handle_event(&mut self, event: Event) {
-        self.last_input = std::time::Instant::now();
         // Only direct text entry may continue a typing group. UI commands,
         // failed saves, view changes and pointer gestures must end it too.
         let typing = self.overlay == Overlay::None
             && matches!(&event, Event::Key(key)
-                if key.kind != KeyEventKind::Release
-                    && matches!(key.code, KeyCode::Char(_))
-                    && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+                if key.kind != KeyEventKind::Release && keys::typed(key).is_some());
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             self.document.break_undo_group();
         }
@@ -1622,6 +1597,19 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if keys::commanded(&key) {
+            return;
+        }
+        if let Some(right) = keys::word(&key) {
+            if right {
+                self.document.move_word_right(shift);
+            } else {
+                self.document.move_word_left(shift);
+            }
+            self.affinity = Affinity::Downstream;
+            self.preferred_column = None;
+            return;
+        }
         if control {
             match key.code {
                 KeyCode::Char('q') => {
@@ -1669,20 +1657,18 @@ impl App {
                 KeyCode::Char('/' | '7' | '_') => self.toggle_comment(),
                 KeyCode::Char('c') => self.copy(false),
                 KeyCode::Char('x') => self.copy(true),
-                KeyCode::Char('v') => {
-                    let (text, message) = self.clipboard.paste();
-                    self.clipboard_feedback(message, self.clipboard.warned());
-                    if let Some(text) = text {
+                KeyCode::Char('v') => match self.clipboard.paste() {
+                    Ok(text) => {
                         self.document.insert(&text);
                     }
+                    Err(notice) => self.inform(notice),
+                },
+                // Cmd+Backspace, which many Mac terminals send as Ctrl+U.
+                KeyCode::Char('u') => {
+                    pica::editing::delete_to_line_start(&mut self.document);
                 }
-                KeyCode::Left => {
-                    self.document.move_word_left(shift);
-                    self.affinity = Affinity::Downstream;
-                }
-                KeyCode::Right => {
-                    self.document.move_word_right(shift);
-                    self.affinity = Affinity::Downstream;
+                KeyCode::Backspace if shift => {
+                    pica::editing::delete_to_line_start(&mut self.document);
                 }
                 KeyCode::Backspace => {
                     self.document.delete_word_backward();
@@ -1728,12 +1714,11 @@ impl App {
                         self.document.move_lines_down();
                     }
                 }
-                KeyCode::Left => self.document.move_word_left(shift),
-                KeyCode::Right => self.document.move_word_right(shift),
                 KeyCode::Backspace => {
                     self.document.delete_word_backward();
                 }
-                KeyCode::Delete => {
+                // Alt+D is what some terminals send for Option+Delete.
+                KeyCode::Delete | KeyCode::Char('d' | 'D') => {
                     self.document.delete_word_forward();
                 }
                 KeyCode::Char('i' | 'I') if self.markdown => {
@@ -1920,14 +1905,10 @@ impl App {
         };
         let mut text = chained.map(|(_, _, text)| text).unwrap_or_default();
         text.push_str(&removed);
-        let message = self.clipboard.copy(&text);
-        if self.clipboard.warned() {
-            self.clipboard_feedback(message, true);
-        } else {
-            let lines = text.lines().count();
-            let unit = if lines == 1 { "line" } else { "lines" };
-            self.clipboard_feedback(format!("Cut {lines} {unit} · Ctrl+V pastes"), false);
-        }
+        let lines = text.lines().count();
+        let unit = if lines == 1 { "line" } else { "lines" };
+        let copied = self.clipboard.copy(&text);
+        self.inform(copied.notice(&format!("Cut {lines} {unit}")));
         self.cut_chain = Some((
             self.document.revision(),
             self.document.selection().head,
@@ -2291,8 +2272,8 @@ impl App {
 
     fn copy(&mut self, cut: bool) {
         if !self.document.selection().is_empty() {
-            let message = self.clipboard.copy(self.document.selected_text());
-            self.clipboard_feedback(message, self.clipboard.warned());
+            let copied = self.clipboard.copy(self.document.selected_text());
+            self.inform(copied.notice(if cut { "Cut" } else { "Copied" }));
             if cut {
                 self.document.insert("");
             }
@@ -2300,11 +2281,7 @@ impl App {
     }
 
     pub fn enable_system_clipboard(&mut self) {
-        if clipboard::remote_session() {
-            self.clipboard = Clipboard::remote();
-        } else {
-            self.clipboard = Clipboard::system();
-        }
+        self.clipboard = Clipboard::session();
     }
 
     fn open_search(&mut self, replace: bool) {
@@ -2469,12 +2446,11 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::ALT) && !control {
             match key.code {
-                KeyCode::Char('r' | 'R') if replace => self.replace_current(),
-                KeyCode::Char('a' | 'A') if replace => self.replace_all(),
-                KeyCode::Char('c' | 'C') => self.toggle_match_case(),
+                KeyCode::Char('r' | 'R') if replace => return self.replace_current(),
+                KeyCode::Char('a' | 'A') if replace => return self.replace_all(),
+                KeyCode::Char('c' | 'C') => return self.toggle_match_case(),
                 _ => {}
             }
-            return;
         }
         match key.code {
             KeyCode::F(3) => {
@@ -2514,73 +2490,24 @@ impl App {
             }
             _ => {}
         }
-        let mut clipboard_feedback = None;
         let Some(input) = self.search.input_mut() else {
             return;
         };
         let before = input.revision();
-        if control {
-            match key.code {
-                KeyCode::Char('a') => input.select_all(),
-                KeyCode::Char('c' | 'x') => {
-                    if !input.selection().is_empty() {
-                        let message = self.clipboard.copy(input.selected_text());
-                        clipboard_feedback = Some((message, self.clipboard.warned()));
-                        if key.code == KeyCode::Char('x') {
-                            input.insert("");
-                        }
-                    }
-                }
-                KeyCode::Char('v') => {
-                    let (text, message) = self.clipboard.paste();
-                    clipboard_feedback = Some((message, self.clipboard.warned()));
-                    if let Some(text) = text {
-                        input.insert(&text);
-                    }
-                }
-                KeyCode::Char('z') => {
-                    input.undo();
-                }
-                KeyCode::Char('y') => {
-                    input.redo();
-                }
-                _ => {}
+        let mut notice = None;
+        match keys::edit_field(input, &key, &mut self.clipboard) {
+            Field::Typed(text) | Field::Pasted(text) => {
+                input.insert(&text);
             }
-        } else {
-            match key.code {
-                KeyCode::Left => input.move_left(shift),
-                KeyCode::Right => input.move_right(shift),
-                KeyCode::Home | KeyCode::End => {
-                    let head = if key.code == KeyCode::Home {
-                        0
-                    } else {
-                        input.text().len()
-                    };
-                    let anchor = if shift {
-                        input.selection().anchor
-                    } else {
-                        head
-                    };
-                    let _ = input.set_selection(Selection { anchor, head });
-                }
-                KeyCode::Backspace => {
-                    input.backspace();
-                }
-                KeyCode::Delete => {
-                    input.delete_forward();
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                    input.insert(&c.to_string());
-                }
-                _ => {}
-            }
+            Field::Done(said) => notice = said,
+            Field::Other => {}
         }
         let changed = before != input.revision();
         if changed && self.search.focus == Focus::Query {
             self.update_query();
         }
-        if let Some((message, failed)) = clipboard_feedback {
-            self.clipboard_feedback(message, failed);
+        if let Some(notice) = notice {
+            self.inform(notice);
         }
     }
 
@@ -2786,23 +2713,16 @@ impl App {
         }
         let search_height = self.search_height(area.height);
         let body_top = body_top(self.header, area.height);
-        // Source and code views number their lines; live prose is a column.
+        // Text starts at the left edge and runs to the scrollbar's column.
+        // Source and code views number their lines before it.
         let digits = self.gutter_digits(area.width);
-        let (margin, prose_width) = if self.live_view() {
-            // Two cells each side leave room for heading marks and code
-            // surfaces that hang into the margin.
-            let gutter = if area.width >= 48 { 4 } else { 2 };
-            let width = area.width.saturating_sub(gutter).min(88);
-            (area.width.saturating_sub(width) / 2, width)
-        } else {
-            let margin = if digits > 0 { digits + 2 } else { 1 };
-            (margin, area.width.saturating_sub(margin + 1))
-        };
+        let gutter = if digits > 0 { digits + 2 } else { 0 };
         self.viewport = Rect::new(
-            area.x.saturating_add(margin),
+            area.x.saturating_add(gutter),
             area.y.saturating_add(body_top),
-            prose_width,
-            area.height.saturating_sub(body_top + 1 + search_height),
+            area.width.saturating_sub(gutter + 1),
+            area.height
+                .saturating_sub(body_top + 1 + status::gap(area.height) + search_height),
         );
         self.update_layout();
         let height = self.viewport.height as usize;
@@ -2890,29 +2810,28 @@ impl App {
             let y = self.viewport.y + screen_row as u16;
             line = row.line.or(line);
             let current = digits > 0 && line == caret_line;
+            if current {
+                frame.buffer_mut().set_style(
+                    Rect::new(area.x, y, area.width, 1),
+                    Style::default().bg(colors.cursorline),
+                );
+            }
             if let Some(number) = row.line.filter(|_| digits > 0) {
                 let style = if current {
-                    document_style()
-                        .fg(colors.foreground)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(colors.foreground)
                 } else {
-                    document_style().fg(colors.faint)
+                    Style::default().fg(colors.faint)
                 };
                 let text = format!("{number:>width$}", width = usize::from(digits));
                 frame
                     .buffer_mut()
-                    .set_stringn(area.x + 1, y, &text, usize::from(digits), style);
+                    .set_stringn(area.x, y, &text, usize::from(digits), style);
             }
-            let mut surface = None;
-            if current {
-                let line = Rect::new(self.viewport.x, y, self.viewport.width, 1);
-                frame
-                    .buffer_mut()
-                    .set_style(line, Style::default().bg(colors.cursorline));
-                surface = Some((0, colors.cursorline));
-            }
+            let mut surface = current.then_some((0, colors.cursorline));
             if let Some(fill) = &row.fill {
-                draw_fill(frame, area, self.viewport, fill, y);
+                if fill.kind != FillKind::Rail {
+                    draw_fill(frame, area, self.viewport, fill, y);
+                }
                 if fill.kind == FillKind::Band {
                     surface = Some((fill.from, fill.color));
                 }
@@ -2935,7 +2854,7 @@ impl App {
                 let mut base = glyph.style;
                 // Glyphs on a surface take its color unless they carry their own.
                 if let Some((from, color)) = surface
-                    && glyph.column as isize >= from
+                    && glyph.column >= from
                     && base.bg == Some(colors.background)
                 {
                     base = base.bg(color);
@@ -2956,6 +2875,10 @@ impl App {
                     style,
                 );
             }
+            // A rail takes a cell of the row's own indentation.
+            if let Some(fill) = row.fill.as_ref().filter(|f| f.kind == FillKind::Rail) {
+                draw_fill(frame, area, self.viewport, fill, y);
+            }
             if let Some((unit, indents)) = &guides {
                 let buffer = frame.buffer_mut();
                 for column in (0..indents[screen_row]).step_by(*unit) {
@@ -2970,14 +2893,20 @@ impl App {
             }
             if unwrapped && width > 0 {
                 // Text cut off by an edge leaves a mark there: in the blank
-                // cell before the text column, and over the last cell of it.
+                // cell before the text, or over its first cell where there
+                // are no line numbers, and over its last cell.
                 let buffer = frame.buffer_mut();
                 let mark = |cell: &mut ratatui::buffer::Cell, symbol: &str| {
                     cell.set_symbol(symbol).set_fg(colors.faint);
                     cell.modifier = Modifier::empty();
                 };
-                if first > 0 && self.viewport.x > area.x {
-                    mark(&mut buffer[(self.viewport.x - 1, y)], "‹");
+                if first > 0 {
+                    let x = self.viewport.x;
+                    let x = if x > area.x { x - 1 } else { x };
+                    if UnicodeWidthStr::width(buffer[(x, y)].symbol()) > 1 && x + 1 < area.right() {
+                        buffer[(x + 1, y)].set_symbol(" ");
+                    }
+                    mark(&mut buffer[(x, y)], "‹");
                 }
                 if row_width(row) > side + width {
                     let x = self.viewport.right() - 1;
@@ -3197,8 +3126,8 @@ impl App {
             buffer.set_string(
                 x,
                 self.viewport.y + y as u16,
-                "▐",
-                document_style().fg(colors.faint),
+                "▕",
+                Style::default().fg(colors.faint),
             );
         }
         if !matches!(self.overlay, Overlay::Search { .. }) {
@@ -3221,8 +3150,8 @@ impl App {
             buffer.set_string(
                 x,
                 self.viewport.y + y as u16,
-                "▐",
-                document_style().fg(color),
+                "▕",
+                Style::default().fg(color),
             );
         }
     }
@@ -3451,323 +3380,6 @@ impl App {
             ));
             self.search_geometry.buttons = buttons;
         }
-    }
-
-    /// Words in the document. Counting costs several times a parse, so past
-    /// a small size the count from an earlier revision stands while typing;
-    /// `idle` brings it up to date when input pauses.
-    fn source_word_count(&self) -> usize {
-        let revision = self.version();
-        match self.word_count.get() {
-            Some((cached, count))
-                if cached == revision || self.document.text().len() > EAGER_WORD_COUNT =>
-            {
-                count
-            }
-            _ => {
-                let count = self.document.text().unicode_words().count();
-                self.word_count.set(Some((revision, count)));
-                count
-            }
-        }
-    }
-
-    /// Deferred work for a pause in input. Returns whether to redraw.
-    pub(crate) fn idle(&mut self) -> bool {
-        if self.last_input.elapsed() < std::time::Duration::from_millis(250) {
-            return false;
-        }
-        let revision = self.version();
-        if self.large
-            || !self
-                .word_count
-                .get()
-                .is_some_and(|(cached, _)| cached != revision)
-        {
-            return false;
-        }
-        let count = self.document.text().unicode_words().count();
-        self.word_count.set(Some((revision, count)));
-        true
-    }
-
-    /// Context takes priority over passive metadata. Search geometry belongs to
-    /// the editor slice even when Workspace redraws this footer at full width.
-    fn footer_context(&self, width: u16) -> Option<String> {
-        if !self.message.is_empty() {
-            return Some(safe_text(&self.message));
-        }
-        let Overlay::Search { replace } = self.overlay else {
-            return None;
-        };
-        if !self.search_ready() {
-            return Some(
-                if width >= 29 {
-                    "Resize to search · Esc Close"
-                } else {
-                    "Esc Close"
-                }
-                .into(),
-            );
-        }
-        let count = self.search_count();
-        let count_in_footer = !self.search_inline()
-            && self.terminal_width.saturating_sub(2)
-                < 8 + 8 + 1 + UnicodeWidthStr::width(count.as_str()).max(10) as u16
-            && !self.search.query.text().is_empty();
-        let guidance = if count_in_footer {
-            if usize::from(width) >= UnicodeWidthStr::width(count.as_str()) + 13 {
-                format!("{count} · Esc Close")
-            } else if usize::from(width) >= UnicodeWidthStr::width(count.as_str()) + 6 {
-                format!("{count} Esc")
-            } else {
-                count
-            }
-        } else if replace && self.search.focus == Focus::Replacement {
-            if width < 60 {
-                "Enter: replace · Tab Find · Esc Close".into()
-            } else {
-                "Enter: replace + next · Tab Find · Esc Close".into()
-            }
-        } else if replace {
-            "Enter Next · Tab With · Esc Close".into()
-        } else {
-            "Enter Next · ^R Replace · Esc Close".into()
-        };
-        Some(if self.search.wrapped {
-            format!("Wrapped · {guidance}")
-        } else {
-            guidance
-        })
-    }
-
-    fn caret_line_column(&self) -> (usize, usize) {
-        let text = self.document.text();
-        let head = self.document.selection().head;
-        let line = self.document.line_index(head);
-        let before = &text[self.document.line_start(line)..head];
-        // Within a line, each ASCII byte is a grapheme of its own.
-        let column = if before.is_ascii() {
-            before.len()
-        } else {
-            before.graphemes(true).count()
-        };
-        (line + 1, column + 1)
-    }
-
-    /// Document length, in lines for code and words for prose, and how much
-    /// of it a selection covers.
-    fn extent(&self) -> String {
-        if self.language.is_some() || self.large {
-            let lines = self.line_count();
-            let selected = self.document.selected_text().lines().count();
-            let unit = if lines == 1 { "line" } else { "lines" };
-            return if selected > 0 {
-                format!("{selected} of {lines} {unit}")
-            } else {
-                format!("{lines} {unit}")
-            };
-        }
-        let words = self.source_word_count();
-        let unit = if words == 1 { "word" } else { "words" };
-        if self.document.selection().is_empty() {
-            format!("{words} {unit}")
-        } else {
-            let selected = self.document.selected_text().unicode_words().count();
-            format!("{selected} of {words} {unit}")
-        }
-    }
-
-    /// The name the status line shows: the workspace's label when it set
-    /// one, else the file's name, else "untitled".
-    fn status_name(&self) -> String {
-        if let Some(label) = &self.label {
-            return label.clone();
-        }
-        self.file.as_ref().map_or_else(
-            || "untitled".into(),
-            |file| {
-                safe_text(
-                    &file
-                        .path
-                        .file_name()
-                        .unwrap_or(file.path.as_os_str())
-                        .to_string_lossy(),
-                )
-            },
-        )
-    }
-
-    /// What is being edited, lowercase as micro shows it.
-    fn status_kind(&self) -> String {
-        let icons = crate::icons::current();
-        let nerd = icons == crate::icons::IconSet::Nerd;
-        let (name, icon) = match (self.markdown, self.language) {
-            (true, _) if self.live_view() => ("markdown".to_owned(), icons.file(true)),
-            (true, _) => ("markdown source".to_owned(), icons.file(true)),
-            (false, Some(language)) => (
-                language.name().to_lowercase(),
-                if nerd { language.icon() } else { "" },
-            ),
-            (false, None) => ("text".to_owned(), icons.file(false)),
-        };
-        if icon.is_empty() {
-            name
-        } else {
-            format!("{icon} {name}")
-        }
-    }
-
-    /// One flat status row, as nano and micro draw it: the document and
-    /// position on the left; its kind, size, and format, then the two keys
-    /// that lead everywhere else, on the right. Messages take the left side.
-    pub(crate) fn draw_footer(&self, frame: &mut Frame, area: Rect) {
-        let area = area.intersection(frame.area());
-        if area.height < 2 || area.width == 0 {
-            return;
-        }
-        let footer = Rect::new(area.x, area.bottom() - 1, area.width, 1);
-        let colors = theme::chrome_palette();
-        let base = colors.status.style();
-        frame.render_widget(Clear, footer);
-        frame.render_widget(Block::default().style(base), footer);
-        let (line, col) = self.caret_line_column();
-        let location = format!("Ln {line}, Col {col}");
-        let mut bar = StatusBar::new(footer, base);
-        if let Some(context) = self.footer_context(area.width) {
-            let style = if self.message_is_error {
-                colors.status_warning.style()
-            } else {
-                base
-            };
-            let text = format!(" {context}");
-            let needed = UnicodeWidthStr::width(text.as_str());
-            let room = usize::from(footer.width);
-            // Position yields to the whole message; problems take the full
-            // row and say how to dismiss them, since nothing else clears one.
-            if self.message_is_error {
-                frame.render_widget(Block::default().style(style), footer);
-                if self.overlay == Overlay::None {
-                    const LONG: &str = "Esc dismisses";
-                    const SHORT: &str = "Esc";
-                    if needed + bar.cells(LONG, false) < room {
-                        bar.push(Side::Right, LONG, style, false);
-                    } else if needed + bar.cells(SHORT, false) < room || needed > room {
-                        // A message cut short still names its way out.
-                        bar.push(Side::Right, SHORT, style, false);
-                    }
-                }
-            } else if needed + bar.cells(&location, false) < room {
-                bar.push(Side::Right, &location, base, false);
-            }
-            bar.draw(frame);
-            let width = bar.left_edge().saturating_sub(footer.x);
-            frame.render_widget(
-                Paragraph::new(ui::clipped(&text, usize::from(width))).style(style),
-                Rect::new(footer.x, footer.y, width, 1),
-            );
-            return;
-        }
-        let dirty = if self.document.is_dirty() { " ●" } else { "" };
-        let name = format!("{}{dirty}", self.status_name());
-        // Segments claim space in priority order; each side keeps its order.
-        if !bar.push(Side::Left, &name, base.add_modifier(Modifier::BOLD), false) {
-            let mut clipped = String::new();
-            for grapheme in name.graphemes(true) {
-                if UnicodeWidthStr::width(clipped.as_str()) + UnicodeWidthStr::width(grapheme) + 3
-                    > usize::from(footer.width)
-                {
-                    break;
-                }
-                clipped.push_str(grapheme);
-            }
-            bar.push(
-                Side::Left,
-                &clipped,
-                base.add_modifier(Modifier::BOLD),
-                false,
-            );
-        }
-        if !bar.push(Side::Left, &location, base, false) {
-            bar.push(Side::Left, &format!("{line}:{col}"), base, false);
-        }
-        // On a link, the right side says where it leads and which key
-        // follows it: in the live view its destination is otherwise hidden,
-        // and a reference link's is somewhere else in the file.
-        if let Some((_, destination)) = self.link_at(self.document.selection().head) {
-            let key = if self.link_key.is_empty() {
-                String::new()
-            } else {
-                format!("{} opens", self.link_key)
-            };
-            for hint in [key.as_str(), ""] {
-                let mut trial = bar.clone();
-                if !hint.is_empty() && !trial.push(Side::Right, hint, base, false) {
-                    continue;
-                }
-                let whole = format!("→ {}", safe_text(&destination));
-                let shown = ui::clipped(&whole, trial.room());
-                // Too little of an address to tell it from another is noise.
-                if (shown == whole || UnicodeWidthStr::width(shown.as_str()) >= 16)
-                    && trial.push(Side::Right, &shown, base, false)
-                {
-                    trial.draw(frame);
-                    return;
-                }
-            }
-        }
-        let newline = match pica::editing::preferred_newline(self.document.text(), 0) {
-            "\r\n" => "CRLF",
-            "\r" => "CR",
-            _ => "LF",
-        };
-        let bom = self.document.text().starts_with('\u{feff}');
-        let encoding = format!("UTF-8{} · {newline}", if bom { " BOM" } else { "" });
-        let kind = self.status_kind();
-        let extent = self.extent();
-        let full = format!("{kind} · {extent} · {encoding}");
-        let sized = format!("{kind} · {extent}");
-        // The two keys that lead everywhere else, as the user has them: a
-        // key they took away is not offered.
-        let (commands, help) = match &self.custom_keys {
-            Some((commands, help, _)) => (commands.as_str(), help.as_str()),
-            None => ("Ctrl+E", "Ctrl+G"),
-        };
-        let hint = |short: bool, with_commands: bool| -> String {
-            let name = |key: &str| match key.strip_prefix("Ctrl+") {
-                Some(letter) if short && letter.chars().count() == 1 => format!("^{letter}"),
-                _ => key.to_owned(),
-            };
-            let mut parts = Vec::new();
-            if with_commands && !commands.is_empty() {
-                parts.push(format!("{} commands", name(commands)));
-            }
-            if !help.is_empty() {
-                parts.push(format!("{} help", name(help)));
-            }
-            parts.join(" · ")
-        };
-        let (long, short, least) = (hint(false, true), hint(true, true), hint(true, false));
-        // Shorten the key hints before dropping what the document is; one
-        // details segment shortens from its end so it keeps reading order.
-        for (hint, details) in [
-            (&long, Some(&full)),
-            (&long, Some(&sized)),
-            (&short, Some(&sized)),
-            (&short, Some(&kind)),
-            (&least, Some(&kind)),
-            (&short, None),
-            (&least, None),
-        ] {
-            let mut trial = bar.clone();
-            if (hint.is_empty() || trial.push(Side::Right, hint, base, false))
-                && details.is_none_or(|details| trial.push(Side::Right, details, base, false))
-            {
-                bar = trial;
-                break;
-            }
-        }
-        bar.draw(frame);
     }
 
     pub(crate) fn draw_overlay(&self, frame: &mut Frame) {
@@ -4095,136 +3707,28 @@ fn indent_guides(
     (unit, indents.into_iter().map(|i| i.unwrap_or(0)).collect())
 }
 
-/// Paint a row surface between the text column's margins; labels hanging
-/// into a margin too narrow for them are omitted.
+/// Paint a row's surface, to the window's edge so that it reads as one block.
 fn draw_fill(frame: &mut Frame, area: Rect, viewport: Rect, fill: &Fill, y: u16) {
-    let origin = viewport.x as isize + fill.from;
-    let left = origin.max(area.x as isize) as u16;
-    let right = viewport.right().min(area.right());
-    if left >= right {
-        return;
-    }
+    let left = viewport.x.saturating_add(fill.from as u16);
     let page = palette().background;
-    let buffer = frame.buffer_mut();
-    let (symbol, style) = match fill.kind {
-        FillKind::Band => (" ", Style::default().bg(fill.color)),
-        FillKind::Rule => ("─", Style::default().fg(fill.color).bg(page)),
+    let (symbol, style, right) = match fill.kind {
+        FillKind::Band => (" ", Style::default().bg(fill.color), area.right()),
+        FillKind::Rule => (
+            "─",
+            Style::default().fg(fill.color).bg(page),
+            viewport.right(),
+        ),
+        FillKind::Rail => ("▏", Style::default().fg(fill.color).bg(page), left + 1),
     };
+    let right = right.min(area.right());
+    let buffer = frame.buffer_mut();
     for x in left..right {
         buffer[(x, y)].set_symbol(symbol).set_style(style);
     }
-    if let Some((label, style)) = &fill.label
-        && origin >= area.x as isize
-    {
-        buffer.set_stringn(left, y, label, usize::from(right - left), *style);
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Side {
-    Left,
-    Right,
-}
-
-/// Status segments packed from both edges. Badges gain rounded caps when a
-/// Nerd Font is in use; plain segments are padded blocks.
-#[derive(Clone)]
-struct StatusBar {
-    area: Rect,
-    base: Style,
-    rounded: bool,
-    left: Vec<(String, Style, bool)>,
-    right: Vec<(String, Style, bool)>,
-    used: usize,
-}
-
-impl StatusBar {
-    fn new(area: Rect, base: Style) -> Self {
-        Self {
-            area,
-            base,
-            rounded: crate::icons::current() == crate::icons::IconSet::Nerd,
-            left: Vec::new(),
-            right: Vec::new(),
-            used: 0,
-        }
-    }
-
-    fn cells(&self, text: &str, badge: bool) -> usize {
-        UnicodeWidthStr::width(text) + 2 + 2 * usize::from(badge && self.rounded)
-    }
-
-    /// The widest plain text that still fits as one more segment.
-    fn room(&self) -> usize {
-        let gaps = usize::from(!self.left.is_empty()) + usize::from(!self.right.is_empty());
-        usize::from(self.area.width).saturating_sub(self.used + gaps + 3)
-    }
-
-    /// Room for the segment and a one-cell gap from its neighbours.
-    fn fits(&self, text: &str, badge: bool) -> bool {
-        let gaps = usize::from(!self.left.is_empty()) + usize::from(!self.right.is_empty());
-        self.used + gaps + self.cells(text, badge) < usize::from(self.area.width)
-    }
-
-    fn push(&mut self, side: Side, text: &str, style: Style, badge: bool) -> bool {
-        if !self.fits(text, badge) {
-            return false;
-        }
-        self.used += self.cells(text, badge) + 1;
-        let segment = (text.to_owned(), style, badge);
-        match side {
-            Side::Left => self.left.push(segment),
-            Side::Right => self.right.push(segment),
-        }
-        true
-    }
-
-    /// The first column right-hand segments occupy.
-    fn left_edge(&self) -> u16 {
-        let right: usize = self
-            .right
-            .iter()
-            .map(|(text, _, badge)| self.cells(text, *badge) + 1)
-            .sum();
-        self.area.right().saturating_sub(right as u16)
-    }
-
-    fn draw(&self, frame: &mut Frame) {
-        let y = self.area.y;
-        let mut x = self.area.x;
-        for (text, style, badge) in &self.left {
-            x = self.segment(frame, x, y, text, *style, *badge) + 1;
-        }
-        let mut x = self.left_edge() + 1;
-        for (text, style, badge) in self.right.iter().rev() {
-            x = self.segment(frame, x, y, text, *style, *badge) + 1;
-        }
-    }
-
-    fn segment(
-        &self,
-        frame: &mut Frame,
-        x: u16,
-        y: u16,
-        text: &str,
-        style: Style,
-        badge: bool,
-    ) -> u16 {
-        let buffer = frame.buffer_mut();
-        let mut x = x;
-        let cap = self.base.fg(style.bg.unwrap_or(Color::Reset));
-        if badge && self.rounded {
-            buffer.set_string(x, y, "\u{e0b6}", cap);
-            x += 1;
-        }
-        let padded = format!(" {text} ");
-        buffer.set_string(x, y, &padded, style);
-        x += UnicodeWidthStr::width(padded.as_str()) as u16;
-        if badge && self.rounded {
-            buffer.set_string(x, y, "\u{e0b4}", cap);
-            x += 1;
-        }
-        x
+    if let Some((label, style)) = &fill.label {
+        let left = left + 1;
+        let room = usize::from(viewport.right().saturating_sub(left));
+        buffer.set_stringn(left, y, label, room, *style);
     }
 }
 
@@ -4420,9 +3924,16 @@ fn is_markdown(path: &std::path::Path) -> bool {
 #[path = "app_save_as.rs"]
 mod save_as;
 
+#[path = "app_status.rs"]
+mod status;
+
 #[cfg(test)]
 #[path = "app_disk_tests.rs"]
 mod disk_tests;
+
+#[cfg(test)]
+#[path = "app_status_tests.rs"]
+mod status_tests;
 
 #[cfg(test)]
 #[path = "app_window_tests.rs"]
@@ -4519,201 +4030,19 @@ mod tests {
     }
 
     #[test]
-    fn status_segments_use_explicit_theme_pairs_without_body_color_bleed() {
-        for theme in [
-            Theme::Dark,
-            Theme::Light,
-            Theme::from_name("Dracula").unwrap(),
-            Theme::from_name("Nord").unwrap(),
-        ] {
-            let mut app = App::new("one two three".into(), None, true);
-            app.set_theme(theme);
-            let colors = theme.chrome_palette();
-            let terminal = draw(&mut app, 100, 24);
-            let buffer = terminal.backend().buffer();
-            // One flat bar: every cell, text or gap, shares the status pair.
-            for x in [0, 1, 50, 80, 98, 99] {
-                assert_eq!(
-                    (buffer[(x, 23)].fg, buffer[(x, 23)].bg),
-                    (colors.status.foreground, colors.status.background)
-                );
-            }
-            assert!(buffer[(1, 23)].modifier.contains(Modifier::BOLD));
-            assert_eq!(buffer[(50, 22)].bg, theme.palette().background);
-            app.set_message("Disk conflict; your edits are intact");
-            let terminal = draw(&mut app, 100, 24);
-            for x in 0..100 {
-                let cell = &terminal.backend().buffer()[(x, 23)];
-                assert_eq!(
-                    (cell.fg, cell.bg),
-                    (
-                        colors.status_warning.foreground,
-                        colors.status_warning.background
-                    )
-                );
-            }
-        }
-        theme::set_theme(Theme::Terminal);
-        let mut app = App::new("one two three".into(), None, true);
-        let terminal = draw(&mut app, 100, 24);
-        let buffer = terminal.backend().buffer();
-        for x in [0, 50, 99] {
-            assert!(buffer[(x, 23)].modifier.contains(Modifier::REVERSED));
-            assert_eq!(
-                (buffer[(x, 23)].fg, buffer[(x, 23)].bg),
-                (Color::Reset, Color::Reset)
-            );
-        }
-        assert!(!buffer[(50, 22)].modifier.contains(Modifier::REVERSED));
-        theme::set_theme(Theme::Dark);
-    }
-
-    #[test]
-    fn optional_icons_keep_textual_status_labels_and_never_enter_the_document() {
-        let source = "one two";
-        let mut app = App::new(source.into(), None, true);
-        crate::icons::set(crate::icons::IconSet::Plain);
-        let plain = status_text(&draw(&mut app, 100, 24), 23);
-        crate::icons::set(crate::icons::IconSet::Nerd);
-        let nerd = status_text(&draw(&mut app, 100, 24), 23);
-        for width in 0..=40 {
-            draw(&mut app, width, 4);
-        }
-        crate::icons::set(crate::icons::IconSet::Plain);
-        assert!(plain.contains(" markdown · "), "{plain}");
-        assert!(
-            !plain
-                .chars()
-                .any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))
-        );
-        assert!(nerd.contains(crate::icons::IconSet::Nerd.file(true)));
-        assert!(nerd.contains("markdown"));
-        assert!(nerd.contains("Ln 1, Col 1"));
-        assert_eq!(app.document.text(), source);
-        assert!(!app.document.is_dirty());
-    }
-
-    #[test]
     fn one_tab_row_leaves_the_first_document_row_visible_at_every_height() {
         for height in 0..=24 {
             let mut app = App::new("first line\nsecond line".into(), None, true);
             let terminal = draw(&mut app, 80, height);
             assert_eq!(app.viewport.y, u16::from(height > 0));
-            assert_eq!(app.viewport.height, height.saturating_sub(2));
+            assert_eq!(
+                app.viewport.height,
+                height.saturating_sub(2 + status::gap(height))
+            );
             if height >= 3 {
                 assert!(status_text(&terminal, 1).contains("first line"));
             }
         }
-    }
-
-    #[test]
-    fn idle_statusline_has_format_and_position_without_redundant_chrome() {
-        let mut app = App::new("one\r\n界e\u{301}".into(), None, true);
-        app.document.set_caret(app.document.text().len()).unwrap();
-        let terminal = draw(&mut app, 100, 24);
-        let footer = status_text(&terminal, 23);
-        assert!(footer.starts_with(" untitled "), "{footer}");
-        assert!(
-            footer.contains("markdown · 3 words · UTF-8 · CRLF"),
-            "{footer}"
-        );
-        assert!(footer.contains("Ln 2, Col 3"));
-        assert!(footer.trim_end().ends_with("Ctrl+E commands · Ctrl+G help"));
-        for redundant in ["Live", "MARKDOWN", "pica", "F1", "F2", "^S", "%"] {
-            assert!(!footer.contains(redundant), "{footer}");
-        }
-        key(&mut app, KeyCode::F(6), KeyModifiers::NONE);
-        let footer = status_text(&draw(&mut app, 100, 24), 23);
-        assert!(footer.contains("markdown source · "), "{footer}");
-        let mut plain = App::new("plain text".into(), None, false);
-        let footer = status_text(&draw(&mut plain, 100, 24), 23);
-        assert!(footer.contains(" text · "), "{footer}");
-        assert!(!footer.contains("markdown"));
-        // Narrow windows shorten the key hints before dropping the document's kind.
-        let footer = status_text(&draw(&mut plain, 60, 24), 23);
-        assert!(
-            footer.contains("^G help") && footer.contains("text"),
-            "{footer}"
-        );
-        let footer = status_text(&draw(&mut plain, 24, 24), 23);
-        assert!(footer.starts_with(" untitled "), "{footer}");
-    }
-
-    #[test]
-    fn statusline_counts_follow_edits_undo_and_redo() {
-        let mut app = App::new("one two".into(), None, true);
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("2 words"));
-        app.document.set_caret(app.document.text().len()).unwrap();
-        app.document.insert(" three");
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("3 words"));
-        app.document.undo();
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("2 words"));
-        app.document.redo();
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("3 words"));
-        app.document
-            .set_selection(Selection { anchor: 0, head: 7 })
-            .unwrap();
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("2 of 3 words"));
-    }
-
-    #[test]
-    fn statusline_prioritizes_messages_and_errors_over_metadata() {
-        let mut app = App::new("one two three".into(), None, true);
-        app.inform("Saved note.md");
-        let footer = status_text(&draw(&mut app, 80, 24), 23);
-        assert!(footer.contains("Saved note.md"));
-        assert!(footer.contains("Ln 1, Col 1"));
-        assert!(!footer.contains("markdown"));
-        app.set_message(
-            "Disk file changed; your local text is intact. Reload or Save As to continue.",
-        );
-        let footer = status_text(&draw(&mut app, 80, 24), 23);
-        assert!(footer.contains("Reload or Save As to continue."));
-        for optional in ["markdown", "words", "Ln 1", "UTF-8", "help"] {
-            assert!(!footer.contains(optional), "{footer}");
-        }
-        key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("Disk file changed"));
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains(" markdown"));
-    }
-
-    #[test]
-    fn problems_name_their_way_out_and_long_messages_end_in_an_ellipsis() {
-        let mut app = App::new("one two three".into(), None, true);
-        let footer = |app: &mut App| status_text(&draw(app, 80, 24), 23);
-        app.set_message("Could not save");
-        assert_eq!(
-            footer(&mut app).trim_end(),
-            format!(" Could not save{}Esc dismisses", " ".repeat(51))
-        );
-        // The hint shortens, then yields, before any of the message is lost.
-        app.set_message("x".repeat(70));
-        let row = footer(&mut app);
-        assert!(row.starts_with(&format!(" {} ", "x".repeat(70))), "{row}");
-        assert!(row.trim_end().ends_with(" Esc"), "{row}");
-        app.set_message("y".repeat(78));
-        assert_eq!(footer(&mut app), format!(" {} ", "y".repeat(78)));
-        // A message too long for the row is cut at an ellipsis, not mid-word
-        // without a sign, and still says how to dismiss it.
-        app.set_message("z".repeat(120));
-        let row = footer(&mut app);
-        assert!(row.starts_with(" zzz") && row.contains("z… "), "{row}");
-        assert!(row.trim_end().ends_with(" Esc"), "{row}");
-        // Esc closes Find before it dismisses anything, so Find shows no hint.
-        search(&mut app, "one", false);
-        app.set_message("Could not save");
-        assert!(!footer(&mut app).contains("Esc"));
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(footer(&mut app).contains("Esc dismisses"));
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(footer(&mut app).starts_with(" untitled "));
-        // A notice needs no way out: any key is one.
-        app.inform("n".repeat(120));
-        let row = footer(&mut app);
-        assert!(row.contains("n…") && !row.contains("Esc"), "{row}");
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert!(footer(&mut app).starts_with(" untitled "));
     }
 
     #[test]
@@ -4732,7 +4061,6 @@ mod tests {
         let footer = status_text(&terminal, 11);
         assert!(footer.contains("2/3"), "{footer}");
         assert!(footer.contains("Wrapped"), "{footer}");
-        assert!(footer.contains("Esc Close"), "{footer}");
         let screen: String = (0..12).map(|row| status_text(&terminal, row)).collect();
         assert_eq!(screen.matches("2/3").count(), 1);
         assert_eq!(app.terminal_width, 24);
@@ -4797,7 +4125,7 @@ mod tests {
                 .draw(|frame| app.draw_footer(frame, frame.area()))
                 .unwrap();
             let footer = status_text(&terminal, 23);
-            assert!(footer.starts_with(" untitled "), "{footer}");
+            assert!(footer.starts_with("untitled "), "{footer}");
             for duplicate in ["Esc", "Enter", "Reload", "Discard", "Scroll", "Save"] {
                 assert!(!footer.contains(duplicate), "{footer}");
             }
@@ -5632,26 +4960,6 @@ mod tests {
     }
 
     #[test]
-    fn code_files_name_their_language_and_count_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tool.py");
-        std::fs::write(&path, "def run():\n    return 1\n").unwrap();
-        let mut app = App::open(Some(path)).unwrap();
-        let footer = status_text(&draw(&mut app, 80, 24), 23);
-        assert!(footer.starts_with(" tool.py "), "{footer}");
-        assert!(footer.contains("python · 3 lines"), "{footer}");
-        app.document
-            .set_selection(Selection { anchor: 0, head: 5 })
-            .unwrap();
-        assert!(status_text(&draw(&mut app, 80, 24), 23).contains("1 of 3 lines"));
-        let plain = dir.path().join("notes.txt");
-        std::fs::write(&plain, "just words here\n").unwrap();
-        let mut app = App::open(Some(plain)).unwrap();
-        let footer = status_text(&draw(&mut app, 80, 24), 23);
-        assert!(footer.contains("text · 3 words"), "{footer}");
-    }
-
-    #[test]
     fn scroll_track_marks_matches_only_while_find_is_open() {
         let source = (0..60)
             .map(|line| if line % 20 == 5 { "needle\n" } else { "hay\n" })
@@ -5708,14 +5016,18 @@ mod tests {
         assert!(text(row(2)).starts_with("│   │"));
         assert!(text(row(3)).starts_with("│   │   run();"));
         assert!(text(row(5)).starts_with('}'));
-        assert_eq!(buffer[(x - 2, row(3))].symbol(), "4");
-        assert!(buffer[(x - 2, row(3))].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(x + 10, row(3))].bg, palette().cursorline);
+        // The caret's line is marked from edge to edge, number and all.
+        assert_eq!(buffer[(x - 3, row(3))].symbol(), "4");
+        assert_eq!(buffer[(x - 3, row(3))].fg, palette().foreground);
+        assert_eq!(buffer[(x - 3, row(1))].fg, palette().faint);
+        for x in [0, x - 1, x + 10, 59] {
+            assert_eq!(buffer[(x, row(3))].bg, palette().cursorline, "{x}");
+        }
         assert_eq!(app.document.text(), source);
     }
 
     #[test]
-    fn ruled_code_blocks_start_both_edges_at_the_code_column() {
+    fn code_blocks_without_a_surface_are_marked_down_their_edge() {
         theme::set_theme(Theme::Terminal);
         let source = "intro\n\n```rust\nfn main() {}\n```\n\n```\nplain\n```\n";
         let mut app = App::new(source.into(), None, true);
@@ -5723,22 +5035,17 @@ mod tests {
             let terminal = draw(&mut app, width, height);
             let buffer = terminal.backend().buffer();
             let row = |y: u16| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
-            // The column where a row's ink begins.
-            let ink = |y: u16| (0..width).find(|x| buffer[(*x, y)].symbol() != " ");
-            let text = app.viewport.x;
             let top = app.viewport.y + 2;
-            assert!(row(top).contains("rust ─"), "{}", row(top));
-            assert!(row(top + 1).contains("fn main() {}"));
-            // Label, code, and closing rule share a left edge; so does an
-            // unlabelled block's pair of rules.
-            for y in [top, top + 1, top + 2, top + 4, top + 5, top + 6] {
-                assert_eq!(ink(y), Some(text), "width {width}: {:?}", row(y));
-            }
-            // Both edges also end together, at the text column's right edge.
-            let end = |y: u16| (0..width).rev().find(|x| buffer[(*x, y)].symbol() == "─");
-            assert_eq!(end(top), Some(app.viewport.right() - 1));
-            for y in [top + 2, top + 4, top + 6] {
-                assert_eq!(end(y), end(top), "width {width}: {:?}", row(y));
+            for (offset, text) in [
+                (0, "▏rust"),
+                (1, "▏fn main() {}"),
+                (2, "▏"),
+                (3, ""),
+                (4, "▏"),
+                (5, "▏plain"),
+                (6, "▏"),
+            ] {
+                assert_eq!(row(top + offset).trim_end(), text, "width {width}");
             }
         }
         theme::set_theme(Theme::Dark);
@@ -6012,11 +5319,7 @@ mod tests {
             );
             let outside = MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: if column == 0 {
-                    app.viewport.x - 1
-                } else {
-                    app.viewport.right()
-                },
+                column: app.viewport.right(),
                 row: app.viewport.y + row as u16,
                 modifiers: KeyModifiers::NONE,
             };
@@ -6181,9 +5484,9 @@ mod tests {
         assert_eq!(app.document.text(), "keep this");
         assert_eq!(app.document.selection(), selection);
         assert!(!app.document.is_dirty());
-        // Nothing happened, and the status line says why until dismissed.
-        assert!(app.message.starts_with("Nothing copied in pica yet"));
-        assert!(app.message_is_error);
+        // Nothing happened, and the status line says why, in passing.
+        assert_eq!(app.message, "Nothing copied in pica yet");
+        assert!(!app.message_is_error);
     }
 
     #[test]
@@ -6223,20 +5526,20 @@ mod tests {
         key(&mut app, KeyCode::End, KeyModifiers::NONE);
         draw(&mut app, 12, 12);
         assert_eq!(app.document.selection().head, first_end);
-        assert_eq!(app.caret_position(), (0, 9));
+        assert_eq!(app.caret_position(), (0, 10));
         key(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
         draw(&mut app, 12, 12);
-        assert_eq!(app.caret_position(), (1, 9));
+        assert_eq!(app.caret_position(), (1, 10));
         assert_eq!(app.document.selection().anchor, first_end);
         key(&mut app, KeyCode::Up, KeyModifiers::NONE);
         draw(&mut app, 12, 12);
-        assert_eq!(app.caret_position(), (0, 9));
+        assert_eq!(app.caret_position(), (0, 10));
         key(&mut app, KeyCode::Home, KeyModifiers::NONE);
         draw(&mut app, 12, 12);
         assert_eq!(app.caret_position(), (0, 0));
         let event = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: app.viewport.x + 9,
+            column: app.viewport.x + 10,
             row: app.viewport.y,
             modifiers: KeyModifiers::NONE,
         };
@@ -6246,10 +5549,10 @@ mod tests {
             ..event
         }));
         let mut terminal = draw(&mut app, 12, 12);
-        assert_eq!(app.caret_position(), (0, 9));
+        assert_eq!(app.caret_position(), (0, 10));
         assert_eq!(
             terminal.get_cursor_position().unwrap(),
-            (app.viewport.x + 9, app.viewport.y).into()
+            (app.viewport.x + 10, app.viewport.y).into()
         );
     }
 
@@ -6265,7 +5568,7 @@ mod tests {
             .set_caret(app.document.text().find('-').unwrap())
             .unwrap();
         let moved = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-        assert!(moved.contains("Ln 3, Col 1"));
+        assert!(moved.contains("3:1"));
     }
 
     fn fake_clipboard(
@@ -6291,7 +5594,7 @@ mod tests {
     #[test]
     fn compact_search_keeps_usable_fields_one_count_and_more_document_rows() {
         for (width, height, find_rows, replace_rows, body_rows) in
-            [(80, 24, 1, 2, 22), (40, 12, 2, 3, 10)]
+            [(80, 24, 1, 2, 21), (40, 12, 2, 3, 10)]
         {
             let mut app = App::new("cat cat cat".into(), None, true);
             let idle = crate::simulation::snapshot(&mut app, width, height).unwrap();
@@ -6342,14 +5645,6 @@ mod tests {
             key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
             app.handle_event(Event::Paste("dog".into()));
             draw(&mut app, width, height);
-            let snapshot = crate::simulation::snapshot(&mut app, width, height).unwrap();
-            assert!(
-                snapshot
-                    .lines()
-                    .nth(usize::from(height - 1))
-                    .unwrap()
-                    .contains("Esc Close")
-            );
             click_button(&mut app, SearchAction::Replace);
             assert_eq!(app.document.text(), "dog cat cat");
             draw(&mut app, width, height);
@@ -6534,7 +5829,9 @@ mod tests {
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         let terminal = draw(&mut app, 80, 24);
         assert_eq!(app.message, error);
-        assert_eq!(terminal.backend().buffer()[(1, 23)].fg, palette().warning);
+        let said =
+            (0..80).filter(|x| terminal.backend().buffer()[(*x, 23)].fg == palette().warning);
+        assert!(said.count() >= 40);
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.message, error);
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -6623,121 +5920,67 @@ mod tests {
         app.document.select_all();
         key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), "");
-        assert_eq!(
-            app.message,
-            "Copied inside pica only · no system clipboard here"
-        );
+        assert_eq!(app.message, "Cut · only inside pica");
+        assert!(!app.message_is_error);
         native.lock().unwrap().error = None;
         native.lock().unwrap().text = "stale system text".into();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), "keep **source**");
-        assert!(app.message.starts_with("Pasted pica's own copy"));
+        // The text itself is the confirmation of a paste.
+        assert!(app.message.is_empty());
         assert_eq!(native.lock().unwrap().reads, 0);
     }
 
     #[test]
-    fn clipboard_fallback_warnings_survive_source_and_search_input() {
-        let mut app = App::new("recoverable source".into(), None, true);
-        let native = fake_clipboard(&mut app);
-        native.lock().unwrap().error = Some(crate::clipboard::Error::Unavailable("busy".into()));
-        app.set_message("An earlier file error");
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-        let warning = app.message.clone();
-        assert!(warning.starts_with("Copied inside pica only") && app.message_is_error);
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-        app.handle_event(Event::Paste("new text".into()));
-        draw(&mut app, 80, 24);
-        assert_eq!(app.message, warning);
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(app.message.is_empty() && !app.message_is_error);
-
-        for focus in [Focus::Query, Focus::Replacement] {
-            let mut app = App::new("cat cat".into(), None, true);
-            let native = fake_clipboard(&mut app);
-            native.lock().unwrap().error =
-                Some(crate::clipboard::Error::Unavailable("busy".into()));
-            search(&mut app, "cat", true);
-            if focus == Focus::Replacement {
-                key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-                app.handle_event(Event::Paste("dog".into()));
-            }
-            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-            key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-            let warning = app.message.clone();
-            assert!(warning.starts_with("Copied inside pica only") && app.message_is_error);
-            key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-            key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
-            app.handle_event(Event::Paste("at".into()));
-            draw(&mut app, 80, 24);
-            assert_eq!(app.message, warning);
-            assert_eq!(app.document.text(), "cat cat");
-            assert_eq!(native.lock().unwrap().reads, 0);
-        }
-    }
-
-    #[test]
-    fn empty_clipboard_warning_is_sticky_but_native_success_is_transient() {
-        let mut app = App::new("keep".into(), None, true);
-        let native = fake_clipboard(&mut app);
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-        let warning = app.message.clone();
-        assert!(warning.contains("no text") && app.message_is_error);
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert_eq!(app.message, warning);
-        assert_eq!(app.document.text(), "keep");
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(!app.message_is_error);
-        assert!(app.message.contains("system clipboard"));
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert!(app.message.is_empty());
-        assert_eq!(native.lock().unwrap().writes, ["keep"]);
-    }
-
-    #[test]
-    fn successful_clipboard_retry_replaces_only_a_clipboard_warning() {
+    fn copies_are_confirmed_in_a_word_that_the_next_key_clears() {
         for field in [None, Some(Focus::Query), Some(Focus::Replacement)] {
-            for command in ['c', 'v'] {
-                let mut app = App::new("cat dog".into(), None, true);
-                let native = fake_clipboard(&mut app);
-                if let Some(focus) = field {
-                    search(&mut app, "cat", true);
-                    if focus == Focus::Replacement {
-                        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-                        app.handle_event(Event::Paste("replacement".into()));
-                    }
+            let mut app = App::new("cat dog".into(), None, true);
+            let native = fake_clipboard(&mut app);
+            if let Some(focus) = field {
+                search(&mut app, "cat", true);
+                if focus == Focus::Replacement {
+                    key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+                    app.handle_event(Event::Paste("bird".into()));
                 }
-                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-                key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-                assert!(app.message_is_error && app.message.contains("no text"));
-                native.lock().unwrap().text = "dog".into();
-                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
-                assert!(!app.message_is_error);
-                assert!(!app.message.contains("no text"));
-                assert!(app.message.contains("system clipboard"));
-                if command == 'v' {
-                    let text = field.map_or_else(
-                        || app.document.text(),
-                        |focus| app.search.input(focus).text(),
-                    );
-                    assert_eq!(text, "dog");
-                }
-                if field.is_some() {
-                    assert_eq!(app.document.text(), "cat dog");
-                }
-                key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-                assert!(app.message.is_empty());
-
-                app.set_message("File changed; use Save As");
-                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
-                assert!(app.message_is_error);
-                assert_eq!(app.message, "File changed; use Save As");
             }
+            let text = |app: &App| {
+                field
+                    .map_or(&app.document, |focus| app.search.input(focus))
+                    .text()
+                    .to_owned()
+            };
+            let original = text(&app);
+            // An empty clipboard says so, takes nothing, and is no problem.
+            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+            assert_eq!(app.message, "Nothing to paste");
+            assert!(!app.message_is_error);
+            assert_eq!(text(&app), original);
+            for (command, said, left) in [
+                ('c', "Copied", original.as_str()),
+                ('x', "Cut", ""),
+                ('v', "", &original),
+            ] {
+                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
+                assert_eq!(app.message, said, "{field:?} {command}");
+                assert!(!app.message_is_error);
+                assert_eq!(text(&app), left, "{field:?} {command}");
+                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+                assert!(app.message.is_empty());
+            }
+            assert_eq!(
+                native.lock().unwrap().writes,
+                [original.as_str(), &original]
+            );
+            if field.is_some() {
+                assert_eq!(app.document.text(), "cat dog");
+            }
+            // It never takes the place of a real problem.
+            app.set_message("File changed; use Save As");
+            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+            assert!(app.message_is_error);
+            assert_eq!(app.message, "File changed; use Save As");
         }
     }
 
@@ -6853,20 +6096,18 @@ mod tests {
         native.lock().unwrap().text = "dog".into();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.contains("Pasted from the system clipboard"));
         assert_eq!(app.document.selected_text(), "dog");
         key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
         native.lock().unwrap().text.clear();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.contains("no text"));
+        assert_eq!(app.message, "Nothing to paste");
         native.lock().unwrap().error = Some(crate::clipboard::Error::Unavailable("offline".into()));
         key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "");
-        assert!(app.message.starts_with("Copied inside pica only"));
+        assert_eq!(app.message, "Cut · only inside pica");
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.starts_with("Pasted pica's own copy"));
         assert_eq!(app.document.text(), "cat dog");
     }
 
@@ -6943,7 +6184,7 @@ mod tests {
         assert!(narrow.contains('×'));
         app.handle_event(Event::Resize(80, 4));
         let short = crate::simulation::snapshot(&mut app, 80, 4).unwrap();
-        assert!(short.contains("Resize to search"));
+        assert!(short.contains("No room for Find here"));
         assert_eq!(app.search.focus, Focus::Query);
         key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -7251,8 +6492,7 @@ mod tests {
         key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert_eq!(app.search.replacement.text(), "dog");
         assert_eq!(app.document.text(), "cat cat cat");
-        let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-        assert!(snapshot.contains("Enter: replace + next"));
+        draw(&mut app, 80, 24);
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.document.text(), "dog cat cat");
         key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
@@ -7498,8 +6738,8 @@ mod tests {
                 .unwrap();
         };
         render(&mut app, &mut terminal);
-        assert_eq!(app.viewport.width, 88);
-        assert_eq!(app.viewport.x, 29);
+        // The text fills its slice, up to the scrollbar's column.
+        assert_eq!((app.viewport.x, app.viewport.width), (26, 93));
         assert_eq!(terminal.backend().buffer()[(25, 20)].bg, Color::Magenta);
         assert_eq!(
             terminal.backend().buffer()[(26, 20)].bg,
@@ -7603,7 +6843,7 @@ mod tests {
             );
             assert_eq!(
                 source_cell(&app, &terminal, text.find("Heading").unwrap()).fg,
-                theme.palette().headings[0]
+                theme.palette().heading
             );
             assert_eq!(
                 source_cell(&app, &terminal, text.find("link").unwrap()).fg,

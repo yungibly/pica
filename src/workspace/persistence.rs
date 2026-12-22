@@ -288,9 +288,8 @@ impl Workspace {
     }
 
     pub fn tick(&mut self) -> bool {
-        // Work deferred from typing, such as the word count, runs in pauses.
-        // So does an outline change that typing held back.
-        let idle = self.editor_mut().idle() | (self.sidebar.held && !self.typing());
+        // An outline change that typing held back waits for a pause.
+        let idle = self.sidebar.held && !self.typing();
         let idle = self.tick_picker() | idle;
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             return idle;

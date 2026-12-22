@@ -413,7 +413,8 @@ fn the_mouse_opens_switches_and_scrolls_the_side_it_is_over() {
     assert!(screen[2].contains("line 1"), "{screen:?}");
     bench.pointer(MouseEventKind::ScrollDown, 80, 5);
     let screen = bench.screen(120, 20);
-    assert!(screen[2].starts_with("▌ file16.txt") && screen[2].contains("line 4"));
+    assert!(screen[2].starts_with("▌ file16.txt"), "{screen:?}");
+    assert!(screen[2].contains("line 4"), "{screen:?}");
     bench.press(KeyCode::Up, KeyModifiers::SHIFT);
     assert!(bench.screen(120, 20)[2].contains("line 3"));
     // The words at the top right switch.
@@ -432,13 +433,11 @@ fn the_mouse_opens_switches_and_scrolls_the_side_it_is_over() {
 }
 
 #[test]
-fn the_query_is_an_ordinary_field_and_unknown_command_keys_type_nothing() {
+fn the_query_is_an_ordinary_field_and_other_keys_move_in_the_list() {
     let dir = small();
     let mut bench = open(&dir, Mode::Files, &mut Memory::default());
-    let command = KeyModifiers::SUPER;
     bench.type_text("one two");
     bench.press(KeyCode::Left, KeyModifiers::ALT);
-    bench.press(KeyCode::Char('g'), command);
     bench.press(KeyCode::Char('g'), KeyModifiers::ALT);
     bench.control('g');
     assert_eq!(bench.picker.query.text(), "one two");
@@ -446,16 +445,15 @@ fn the_query_is_an_ordinary_field_and_unknown_command_keys_type_nothing() {
     assert_eq!(bench.picker.query.text(), "two");
     bench.control('z');
     assert_eq!(bench.picker.query.text(), "one two");
-    bench.press(KeyCode::Char('a'), command);
-    bench.press(KeyCode::Char('c'), command);
+    bench.control('a');
+    bench.control('c');
     assert!(bench.picker.note.as_ref().unwrap().starts_with("Copied"));
     bench.key(KeyCode::End);
-    bench.press(KeyCode::Char('v'), command);
+    bench.control('v');
     assert_eq!(bench.picker.query.text(), "one twoone two");
     assert!(bench.picker.note.is_none());
-    bench.press(KeyCode::Backspace, command);
+    bench.control('u');
     assert_eq!(bench.picker.query.text(), "");
-    // Moving in the list, not in the field.
     bench.key(KeyCode::Down);
     assert_eq!(bench.picker.selected, 1);
     bench.control('p');
@@ -464,21 +462,13 @@ fn the_query_is_an_ordinary_field_and_unknown_command_keys_type_nothing() {
     assert_eq!(bench.picker.selected, 3);
     bench.press(KeyCode::Home, KeyModifiers::CONTROL);
     assert_eq!(bench.picker.selected, 0);
-    bench.press(
-        KeyCode::Char('F'),
-        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
-    );
+    let both = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+    bench.press(KeyCode::Char('f'), both);
     assert_eq!(bench.picker.mode, Mode::Text);
     bench.control('o');
     assert_eq!(bench.picker.mode, Mode::Files);
-    assert!(matches!(
-        bench.press(KeyCode::Char('w'), command),
-        Action::Close
-    ));
-    assert!(matches!(
-        bench.press(KeyCode::Char('q'), command),
-        Action::Quit
-    ));
+    assert!(matches!(bench.control('w'), Action::Close));
+    assert!(matches!(bench.control('q'), Action::Quit));
 }
 
 #[cfg(unix)]

@@ -64,6 +64,18 @@ impl Session {
     }
 
     fn start_with_state(source: &str, state: Option<&std::path::Path>) -> Self {
+        // SSH keeps every copy away from the clipboard of the machine that
+        // runs the tests.
+        Self::start_with(source, state, |command| {
+            command.env("SSH_CONNECTION", "terminal-protocol-test");
+        })
+    }
+
+    fn start_with(
+        source: &str,
+        state: Option<&std::path::Path>,
+        environment: impl FnOnce(&mut Command),
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let fixture = directory.path().join("protocol.md");
         fs::write(&fixture, source).unwrap();
@@ -124,12 +136,10 @@ impl Session {
         command
             .arg(&fixture)
             .env("TERM", "xterm-ghostty")
-            // Force the existing internal clipboard path without any network
-            // connection or changes to the editor's clipboard implementation.
-            .env("SSH_CONNECTION", "terminal-protocol-test")
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave.try_clone().unwrap()));
+        environment(&mut command);
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
@@ -219,6 +229,8 @@ impl Session {
     fn finish(mut self) {
         self.send(QUIT);
         self.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        // The cursor's shape (`CSI Ps SP q`) is the user's, start to end.
+        assert_eq!(count(&self.transcript, b" q"), 0);
         assert_eq!(count(&self.transcript, POP), 1);
         assert_eq!(count(&self.transcript, LEAVE), 1);
         assert!(position(&self.transcript, POP) < position(&self.transcript, LEAVE));
@@ -359,15 +371,15 @@ fn word_selection_formatting_indentation_and_typing_undo_reach_the_core() {
 #[test]
 fn sgr_clicks_and_drags_on_a_lone_documents_top_row_reach_the_text() {
     // A lone document has no tab row, so its first line is terminal row 1.
-    // At 100 columns the live prose column starts six cells in.
+    // Text starts at the left edge.
     let source = "alpha beta\ngamma\n";
     let mut session = Session::start(source);
-    session.send(b"\x1b[<0;13;1M\x1b[<32;17;1M\x1b[<0;17;1m\x1b[98;5u");
+    session.send(b"\x1b[<0;7;1M\x1b[<32;11;1M\x1b[<0;11;1m\x1b[98;5u");
     session.save_and_expect("alpha **beta**\ngamma\n");
     session.send(b"\x1b[122;5u");
     session.save_and_expect(source);
     // A plain click on the top row places the caret there for typing.
-    session.send(b"\x1b[<0;12;1M\x1b[<0;12;1m!");
+    session.send(b"\x1b[<0;6;1M\x1b[<0;6;1m!");
     session.save_and_expect("alpha! beta\ngamma\n");
     session.finish();
 }
@@ -396,6 +408,116 @@ fn copying_over_ssh_sends_the_selection_to_the_terminal_as_osc52() {
     // Only ever a write: pica never asks the terminal for the clipboard.
     assert_eq!(count(&session.transcript, b"\x1b]52;"), 2);
     assert_eq!(count(&session.transcript, b"\x1b]52;c;?"), 0);
+    session.finish();
+}
+
+/// A remote terminal that says nothing of SSH, on a machine with no display:
+/// nothing native to try, and nothing to report but the copy. macOS always
+/// has a clipboard of its own, which a test must leave alone.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn without_a_display_a_copy_goes_to_the_terminal_and_says_only_copied() {
+    let mut session = Session::start_with("text\n", None, |command| {
+        for name in [
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "SSH_TTY",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+        ] {
+            command.env_remove(name);
+        }
+    });
+    session.send(b"\x1b[97;9u\x1b[99;9u");
+    session.until("the copy as OSC 52", |s| {
+        count(&s.transcript, b"\x1b]52;c;dGV4dAo=\x1b\\") == 1
+    });
+    session.until("the confirmation", |s| count(&s.transcript, b"Copied") > 0);
+    assert_eq!(count(&session.transcript, b"clipboard"), 0);
+    assert_eq!(count(&session.transcript, b"only inside pica"), 0);
+    session.finish();
+}
+
+#[test]
+fn cmd_keys_do_their_jobs_and_never_type() {
+    let source = "one two\nthree four\n";
+    let mut session = Session::start(source);
+    // Cmd+A, Cmd+C: exactly the selection, once, and it stays as it was.
+    session.send(b"\x1b[97;9u\x1b[99;9u");
+    let copied = b"\x1b]52;c;b25lIHR3bwp0aHJlZSBmb3VyCg==\x1b\\";
+    session.until("the copy as OSC 52", |s| count(&s.transcript, copied) == 1);
+    // With everything selected, a Cmd key that means nothing would show at
+    // once if it typed: j, k, 1, a comma, é, Cmd+Shift+J, Cmd+Ctrl+C, Enter.
+    session.send(
+        b"\x1b[106;9u\x1b[107;9u\x1b[49;9u\x1b[44;9u\x1b[233;9u\x1b[106;10u\x1b[99;13u\x1b[13;9u",
+    );
+    // Cmd+Down, a word, Cmd+S.
+    session.send(b"\x1b[1;9Bfive\x1b[115;9u");
+    session.until("Cmd+S", |s| {
+        fs::read_to_string(&s.fixture).unwrap() == "one two\nthree four\nfive"
+    });
+    // Cmd+Z takes the word back and Cmd+Shift+Z, in either case, returns it.
+    session.send(b"\x1b[122;9u");
+    session.save_and_expect(source);
+    session.send(b"\x1b[122;10u");
+    session.save_and_expect("one two\nthree four\nfive");
+    session.send(b"\x1b[122;9u\x1b[90;10u");
+    session.save_and_expect("one two\nthree four\nfive");
+    session.send(b"\x1b[122;9u");
+    // Cmd+Up, Cmd+Right, Cmd+Backspace: the first line emptied.
+    session.send(b"\x1b[1;9A\x1b[1;9C\x1b[127;9u");
+    session.save_and_expect("\nthree four\n");
+    // Cmd+Down, Up, Cmd+Shift+Right, Cmd+X, Cmd+Up, Cmd+V: the line moved.
+    session.send(b"\x1b[1;9B\x1b[A\x1b[1;10C\x1b[120;9u\x1b[1;9A\x1b[118;9u");
+    session.save_and_expect("three four\n\n");
+    session.finish();
+}
+
+#[test]
+fn cmd_keys_never_type_into_a_field() {
+    let source = "word and word\n";
+    let mut session = Session::start(source);
+    // Cmd+F, a query with Cmd keys among it, Enter, Esc, and a word over the
+    // match: had one typed, nothing would have been found.
+    session.send(b"\x1b[102;9uwo\x1b[106;9u\x1b[99;9u\x1b[107;10urd\r\x1b[27u");
+    session.send(b"term");
+    session.save_and_expect("word and term\n");
+    // Cmd+A and Cmd+X empty the query and send it out; Cmd+V brings it back.
+    session.send(b"\x1b[102;9u\x1b[97;9u\x1b[118;9u");
+    session.send(b"\x1b[97;9uand\x1b[97;9u\x1b[120;9u");
+    session.until("the query as OSC 52", |s| {
+        count(&s.transcript, b"\x1b]52;c;YW5k\x1b\\") == 1
+    });
+    session.send(b"\x1b[118;9u\r\x1b[27uor");
+    session.save_and_expect("word or term\n");
+    // The command list: a filter that finds one command, which Enter runs.
+    session.send(b"\x1b[101;5uduplicate line or\x1b[106;9u\x1b[49;9u\r");
+    session.save_and_expect("word or term\nword or term\n");
+    session.finish();
+}
+
+#[test]
+fn option_arrows_move_by_word_in_each_form_terminals_send() {
+    let source = "one two three";
+    let mut session = Session::start(source);
+    let mut expected = source.to_owned();
+    // Alt+Left and Alt+Right, then Esc b and Esc f, then the same letters in
+    // the enhanced protocol: to the last word, a mark, and back to the end.
+    for (left, right) in [
+        (&b"\x1b[1;3D"[..], &b"\x1b[1;3C"[..]),
+        (b"\x1bb", b"\x1bf"),
+        (b"\x1b[98;3u", b"\x1b[102;3u"),
+    ] {
+        session.send(b"\x1b[1;5F");
+        session.send(left);
+        session.send(b"-\x1b[D");
+        session.send(right);
+        session.send(b"\x1b[1;5F");
+        session.send(left);
+        session.send(b"+");
+        expected = expected.replacen("three", "-+three", 1);
+        session.save_and_expect(&expected);
+    }
     session.finish();
 }
 
@@ -511,12 +633,8 @@ fn recovery_restart(legacy: bool) {
     restored.until("recovery notice", |s| {
         count(&s.transcript, b"1 document can be recovered") > 0
     });
-    // The notice stands in for the status line only until a key is pressed.
-    assert_eq!(count(&restored.transcript, b"protocol.md"), 0);
-    restored.send(b"\x1b[C");
-    restored.until("status line after a keypress", |s| {
-        count(&s.transcript, b"protocol.md") > 0
-    });
+    // The notice shares the bottom line with the document's name.
+    assert!(count(&restored.transcript, b"protocol.md") > 0);
     restored.send(b"\x05recover\r");
     restored.until("recovery picker", |s| {
         count(&s.transcript, b"recover copy") > 0
@@ -565,13 +683,11 @@ fn clicks_in_an_unwrapped_view_scrolled_sideways_reach_the_text_under_them() {
     let source = format!("short\n{long}\nend\n");
     let mut session = Session::start(&source);
     session.send(b"\x1b[114;5u");
-    session.until("source view", |s| {
-        count(&s.transcript, b"markdown source") > 0
-    });
+    session.until("source view", |s| count(&s.transcript, b"  1  short") > 0);
     // Alt+Z turns word wrap off; the long line then ends in the mark.
     session.send(b"\x1b[122;3u");
     session.until("word wrap off", |s| {
-        count(&s.transcript, b"Word wrap off") > 0 && count(&s.transcript, "›".as_bytes()) > 0
+        count(&s.transcript, b"Word") > 0 && count(&s.transcript, "›".as_bytes()) > 0
     });
     // A click on the long line, then End: the view scrolls to the line's end
     // and rows cut off on the left say so.
@@ -610,11 +726,11 @@ fn ctrl_click_on_a_relative_link_opens_that_file_in_a_tab() {
     let mut session = Session::start(source);
     let other = session.fixture.with_file_name("other.md");
     fs::write(&other, "target\n").unwrap();
-    // The live prose column starts six cells in, and the caret's own block
-    // shows its source, so terminal column 13 is the "t" of the label.
+    // Text starts at the left edge, and the caret's own block shows its
+    // source, so terminal column 7 is the "t" of the label.
     // Button 16 is a left press with Ctrl held.
     let named = count(&session.transcript, b"other.md");
-    session.send(b"\x1b[<16;13;1M\x1b[<16;13;1m");
+    session.send(b"\x1b[<16;7;1M\x1b[<16;7;1m");
     session.until("the linked file's tab", |s| {
         count(&s.transcript, b"other.md") > named
     });
