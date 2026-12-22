@@ -51,7 +51,7 @@ pub enum Mode {
 pub enum Action {
     None,
     Close,
-    /// Close, and quit pica.
+    /// Open this file at that place.
     Open(PathBuf, Spot),
 }
 

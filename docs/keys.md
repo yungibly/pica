@@ -132,8 +132,8 @@ folder; `--no-state` leaves that out.
 
 Enter copies the spaces and tabs at the start of the current line, up to the
 caret, in every kind of file, including fenced code in Markdown. A line left
-holding only that indentation is cleared, as micro does, so no trailing
-whitespace stays behind. New lines use the line ending around them (LF, CRLF
+holding only that indentation is cleared, so no trailing whitespace stays
+behind. New lines use the line ending around them (LF, CRLF
 or CR), and so do pasted ones, whatever they were copied from.
 
 Tab follows the file. A file whose lines start with tabs gets a tab; a file
