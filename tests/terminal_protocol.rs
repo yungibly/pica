@@ -411,16 +411,19 @@ fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     session.until("save as dialog", |s| {
         count(&s.transcript, b"Tab completes names") > 0
     });
-    // Frames are sent as differences, so wait for one word of the question
-    // that nothing drawn there before could supply.
+    // Frames are sent as differences, so a word drawn over the path misses
+    // any letter the temporary folder's name already put there. The answers
+    // are drawn on a row that was blank, and so arrive whole.
     session.send(b"ta\t\r");
     session.until("question before replacing", |s| {
-        count(&s.transcript, b"exists") > 0
+        count(&s.transcript, b"Choose another name") > 0
     });
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs\n");
     // N returns to the path without touching the file; Enter asks again.
     session.send(b"n\r");
-    session.until("second question", |s| count(&s.transcript, b"exists") > 1);
+    session.until("second question", |s| {
+        count(&s.transcript, b"Choose another name") > 1
+    });
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs\n");
     session.send(b"y");
     session.until("replaced file", |_| {
