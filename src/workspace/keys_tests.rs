@@ -148,10 +148,6 @@ fn line_entries_parse_lines_and_columns_strictly() {
 fn old_keys_no_longer_open_workspace_commands() {
     let mut app = Workspace::open(None).unwrap();
     app.handle_event(Event::Paste("text".into()));
-    // Ctrl+P is Find previous; with no query it opens Find, not commands.
-    ctrl(&mut app, 'p');
-    assert!(app.palette.is_none());
-    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     // Ctrl+G is help, not Go to line.
     ctrl(&mut app, 'g');
     assert!(app.palette.is_none());
@@ -188,17 +184,37 @@ fn ctrl_t_and_alt_comma_period_manage_tabs() {
 }
 
 #[test]
-fn palette_hints_name_primary_keys_and_never_function_keys() {
+fn the_picker_keys_and_commands_open_files() {
+    let (control, shift) = (KeyModifiers::CONTROL, KeyModifiers::SHIFT);
+    for (code, modifiers) in [
+        (KeyCode::Char('p'), control),
+        (KeyCode::Char('o'), control),
+        // Terminals report a shifted letter in either case.
+        (KeyCode::Char('f'), control | shift),
+        (KeyCode::Char('F'), control | shift),
+    ] {
+        let mut app = Workspace::open(None).unwrap();
+        key(&mut app, code, modifiers);
+        assert!(app.browser.is_some(), "{code:?} {modifiers:?}");
+        assert!(!app.editor().document.is_dirty());
+    }
+    for command in [Command::Open, Command::FindInFiles] {
+        let mut app = Workspace::open(None).unwrap();
+        app.run_command(command);
+        assert!(app.browser.is_some(), "{command:?}");
+    }
+    // Ctrl+Shift+P lists the commands, as Ctrl+E does.
+    for c in ['p', 'P'] {
+        let mut app = Workspace::open(None).unwrap();
+        key(&mut app, KeyCode::Char(c), control | shift);
+        assert!(app.palette.is_some());
+        assert!(app.browser.is_none());
+    }
+}
+
+#[test]
+fn palette_hints_name_primary_keys() {
     for markdown in [false, true] {
-        for command in Command::ALL {
-            let hint = command.shortcut(markdown);
-            assert!(
-                !hint.split(['+', ' ']).any(|part| part.len() > 1
-                    && part.starts_with('F')
-                    && part[1..].bytes().all(|b| b.is_ascii_digit())),
-                "{command:?}: {hint}"
-            );
-        }
         assert_eq!(Command::View.shortcut(markdown).is_empty(), !markdown);
         assert_eq!(Command::Ruler.shortcut(markdown).is_empty(), markdown);
     }
@@ -207,8 +223,10 @@ fn palette_hints_name_primary_keys_and_never_function_keys() {
         (Command::Close, "Ctrl+Q"),
         (Command::GoToLine, "Ctrl+L"),
         (Command::Help, "Ctrl+G"),
-        (Command::FindNext, "Ctrl+N"),
-        (Command::FindPrevious, "Ctrl+P"),
+        (Command::Open, "Ctrl+P"),
+        (Command::FindInFiles, "Ctrl+Shift+F"),
+        (Command::FindNext, "F3"),
+        (Command::FindPrevious, "Shift+F3"),
         (Command::CutLine, "Ctrl+K"),
         (Command::Duplicate, "Ctrl+D"),
         (Command::Comment, "Ctrl+/"),

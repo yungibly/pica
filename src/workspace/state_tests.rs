@@ -244,7 +244,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
         let (_dir, mut app) = launch(keys);
         let page = screen(&mut app, 100, 12);
         assert!(
-            page.contains("Ctrl+E commands   Ctrl+O open   Ctrl+G help"),
+            page.contains("Ctrl+E commands   Ctrl+P open   Ctrl+G help"),
             "{keys:?}: {page}"
         );
         app.finish_state().unwrap();
@@ -252,14 +252,14 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     // Each given another job, and its own moved to another key: the page
     // names the keys that work, not ones that now duplicate a line or find.
     let (_dir, mut app) = launch(
-        "alt+p = ctrl+e\nctrl+e = duplicate\nalt+h = help\nctrl+g = find\nalt+o = open\nctrl+o = none\n",
+        "alt+p = ctrl+e\nctrl+e = duplicate\nalt+h = help\nctrl+g = find\nalt+o = open\nctrl+p = none\n",
     );
     let page = screen(&mut app, 100, 12);
     assert!(
         page.contains("Alt+P commands   Alt+O open   Alt+H help"),
         "{page}"
     );
-    for old in ["Ctrl+E", "Ctrl+O", "Ctrl+G"] {
+    for old in ["Ctrl+E", "Ctrl+P", "Ctrl+G"] {
         assert!(!page.contains(old), "{old} in {page}");
     }
     // The keys it names do what it says.
@@ -270,7 +270,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     assert!(app.browser.is_some());
     app.finish_state().unwrap();
     // Taken away with nothing in their place: not offered.
-    let (_dir, mut app) = launch("ctrl+e = none\nctrl+o = duplicate\n");
+    let (_dir, mut app) = launch("ctrl+e = none\nctrl+p = duplicate\n");
     let page = screen(&mut app, 100, 12);
     assert!(page.contains("Start writing"), "{page}");
     assert!(page.contains("Ctrl+G help"), "{page}");

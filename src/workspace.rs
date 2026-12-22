@@ -369,6 +369,19 @@ impl Workspace {
         self.sidebar.invalidate();
     }
 
+    /// Ctrl+P and Ctrl+O, and the command behind them: choose a file. The
+    /// picker's files view belongs here; until it exists, the file browser.
+    fn open_files(&mut self) {
+        self.open_browser();
+    }
+
+    /// Ctrl+Shift+F, and the command behind it: find text in the project's
+    /// files. The picker's text view belongs here; until it exists, the
+    /// file browser.
+    fn open_text_search(&mut self) {
+        self.open_browser();
+    }
+
     fn open_browser(&mut self) {
         self.editor_mut().deactivate();
         let directory = self
@@ -662,7 +675,14 @@ impl Workspace {
                 self.new_tab();
                 return;
             }
-            Command::Open => (KeyCode::Char('o'), KeyModifiers::CONTROL),
+            Command::Open => {
+                self.open_files();
+                return;
+            }
+            Command::FindInFiles => {
+                self.open_text_search();
+                return;
+            }
             Command::Save => (KeyCode::Char('s'), KeyModifiers::CONTROL),
             Command::SaveAs => (KeyCode::F(4), KeyModifiers::NONE),
             Command::Close => {
@@ -670,8 +690,8 @@ impl Workspace {
                 return;
             }
             Command::Find => (KeyCode::Char('f'), KeyModifiers::CONTROL),
-            Command::FindNext => (KeyCode::Char('n'), KeyModifiers::CONTROL),
-            Command::FindPrevious => (KeyCode::Char('p'), KeyModifiers::CONTROL),
+            Command::FindNext => (KeyCode::F(3), KeyModifiers::NONE),
+            Command::FindPrevious => (KeyCode::F(3), KeyModifiers::SHIFT),
             Command::Replace => {
                 // Ctrl+R inside Find expands it to Replace.
                 self.send(KeyCode::Char('f'), KeyModifiers::CONTROL);
@@ -1189,9 +1209,14 @@ impl Workspace {
             if let Event::Key(key) = &event {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
-                // Function keys are silent aliases for the micro-aligned keys.
+                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                 match key.code {
                     KeyCode::F(2) if key.modifiers.is_empty() => {
+                        self.open_palette(false);
+                        return;
+                    }
+                    // Ctrl+Shift with a letter arrives in either case.
+                    KeyCode::Char('p' | 'P') if ctrl && shift => {
                         self.open_palette(false);
                         return;
                     }
@@ -1255,8 +1280,12 @@ impl Workspace {
                         self.new_tab();
                         return;
                     }
-                    KeyCode::Char('o') if ctrl => {
-                        self.open_browser();
+                    KeyCode::Char('o' | 'p') if ctrl => {
+                        self.open_files();
+                        return;
+                    }
+                    KeyCode::Char('f' | 'F') if ctrl && shift => {
+                        self.open_text_search();
                         return;
                     }
                     // Like micro: close this tab, and quit after the last.
@@ -1512,7 +1541,7 @@ impl Workspace {
             (
                 self.bindings.key_for("Ctrl+E"),
                 self.bindings.shortcut(Command::Help, "Ctrl+G"),
-                self.bindings.shortcut(Command::Open, "Ctrl+O"),
+                self.bindings.shortcut(Command::Open, "Ctrl+P"),
             )
         });
         let editor = self.editor_mut();
