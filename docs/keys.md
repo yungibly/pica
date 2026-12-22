@@ -55,7 +55,7 @@ working folder.
 | Left / Right, Home / End, Shift with them | Move and select in the path; with Ctrl or Alt, Left / Right move by word |
 | Ctrl+A, Ctrl+U | Select the whole path; clear it |
 | Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+Z / Ctrl+Y | Copy, cut and paste; undo and redo, in the path |
-| Esc | Cancel |
+| Esc or Ctrl+W | Cancel |
 
 `~` is your home folder. A path that starts with `/` or `~`, pasted, or
 typed over the selected name, replaces the whole path. Saving onto a file
@@ -83,7 +83,6 @@ columns wide, is the file you are on.
 | Ctrl+P or Ctrl+O | Choose the next file; from text, go back to files |
 | Ctrl+F | Find text |
 | Esc or Ctrl+W | Close the picker |
-| Ctrl+Q | Quit |
 
 **Files** are those of the Git repository around the folder pica was started
 in, or of that folder when there is none. `pica folder` looks in that folder
@@ -135,7 +134,7 @@ Enter copies the spaces and tabs at the start of the current line, up to the
 caret, in every kind of file, including fenced code in Markdown. A line left
 holding only that indentation is cleared, as micro does, so no trailing
 whitespace stays behind. New lines use the line ending around them (LF, CRLF
-or CR).
+or CR), and so do pasted ones, whatever they were copied from.
 
 Tab follows the file. A file whose lines start with tabs gets a tab; a file
 indented with spaces gets spaces to its own width, read from the most common
@@ -198,6 +197,7 @@ selects the word first clicked.
 | Tab | Switch between the Find and With fields |
 | Enter, in With | Replace this match and go to the next |
 | Alt+R / Alt+A | Replace one / replace all |
+| Ctrl+S, in Find | Save, and stay in Find |
 | Esc | Close Find |
 
 Find matches text literally and ignores letter case: `pica` finds `Pica` and
@@ -261,7 +261,7 @@ Some terminals keep Ctrl+click for themselves; Alt+L always works.
 | Key | Action |
 | --- | --- |
 | Ctrl+E or Ctrl+Shift+P | Every command. Type to filter; a bare number such as `42` or `42:7` goes to that line. |
-| F1 | A short reference; F1 or Esc closes it |
+| F1 | A short reference; F1, Enter or Esc closes it |
 | Ctrl+R | Line numbers on or off in code and plain text |
 | Alt+Z | Word wrap on or off |
 
@@ -279,8 +279,14 @@ generated files quick to edit.
 
 The list also holds the commands without a key of their own: Reload, the
 outline sidebar, Switch document, Go to heading, themes, icons, indentation,
-tab width and Recover lost text. Esc or Ctrl+W closes a list or the
-go-to-line prompt without doing anything, and Ctrl+Q quits from there too.
+tab width and Recover lost text.
+
+These work from the text and also from the picker, any other list, Find and
+Save as: Ctrl+E, F1, Ctrl+G, Ctrl+P, Ctrl+Shift+F, Ctrl+N and Ctrl+Q. What
+they open comes up over what was there, and Esc, Ctrl+W or a click beside it
+goes back to that, so the letters you type next never end up in the document.
+Only choosing something closes what was underneath. A question takes its
+answer and nothing else.
 
 Questions such as "Save changes before closing?", "Replace file?" and
 "Replace local edits with disk text?" take one plain press of Y or N, and
@@ -327,8 +333,9 @@ you bind needs Ctrl, Alt or Cmd, or must be a function key, so typing and plain
 movement always work. If a key appears twice, the later line wins.
 
 A default key keeps its job until you give that key another one. Your keys
-apply in the text and in Find, not while the command palette, a picker or a
-prompt has the keyboard. Ctrl+E shows every command with
+apply in the text and in Find. While a list or Save as has the keyboard, only
+those for help, the command list, going to a line, opening or finding files, a
+new tab and quitting do. Ctrl+E shows every command with
 the key it has now, as do the hints on an empty page; the help sheet
 itself always lists the defaults, and says so once you have changed any.
 
