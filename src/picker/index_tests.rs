@@ -161,6 +161,38 @@ fn a_repository_inside_has_its_own_rules_and_outside_one_gitignore_means_nothing
 }
 
 #[test]
+fn another_worktree_of_the_project_is_left_out_and_a_submodule_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    put(&root, ".git/HEAD", "ref: refs/heads/main\n");
+    put(&root, "main.rs", "x");
+    // A worktree, as Git lays one out.
+    let own = root.join(".git/worktrees/agent");
+    put(&own, "commondir", "../..\n");
+    let agent = root.join(".claude/worktrees/agent");
+    put(&agent, ".git", &format!("gitdir: {}\n", own.display()));
+    put(&agent, "main.rs", "x");
+    put(&root, ".git/modules/sub/HEAD", "x");
+    put(&root, "sub/.git", "gitdir: ../.git/modules/sub\n");
+    put(&root, "sub/main.rs", "x");
+    put(&root, "nested/.git/HEAD", "x");
+    put(&root, "nested/main.rs", "x");
+    assert_eq!(listed(&root), ["main.rs", "nested/main.rs", "sub/main.rs"]);
+    // Opened itself, or in a folder that is no repository, it is all there.
+    assert_eq!(listed(&agent), ["main.rs"]);
+    fs::rename(root.join(".claude/worktrees"), dir.path().join("trees")).unwrap();
+    assert_eq!(
+        listed(dir.path()),
+        [
+            "project/main.rs",
+            "project/nested/main.rs",
+            "project/sub/main.rs",
+            "trees/agent/main.rs"
+        ]
+    );
+}
+
+#[test]
 fn the_project_is_the_repository_around_a_folder_or_the_folder() {
     let dir = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();

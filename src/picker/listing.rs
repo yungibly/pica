@@ -22,6 +22,9 @@ use std::{
 /// How long files may gather before the list takes them in, at least. A large
 /// list takes longer, so that sorting it never crowds out the keys.
 const GATHER: Duration = Duration::from_millis(30);
+/// The largest project whose files are listed by when somebody changed them,
+/// however long ago. In larger folders it is mostly programs that write.
+const BY_CHANGE: usize = 20_000;
 
 pub struct Listing {
     pub root: PathBuf,
@@ -34,7 +37,9 @@ pub struct Listing {
     /// Files opened before, and how much, by their path below the root.
     opened: HashMap<PathBuf, f64>,
     signals: HashMap<u32, Signal>,
+    /// What somebody changed lately, newest first, and at any time.
     changed: Vec<u32>,
+    earlier: Vec<u32>,
     /// `None` once every file is here.
     walk: Option<Walk>,
     cut: bool,
@@ -92,6 +97,7 @@ impl Listing {
             opened,
             signals: HashMap::new(),
             changed: vec![],
+            earlier: vec![],
             cut: false,
             next: Instant::now(),
         }
@@ -126,6 +132,8 @@ impl Listing {
             self.moves.extend(found.moves);
             self.add(found.files);
             self.next = Instant::now() + (start.elapsed() * 8).max(GATHER);
+        } else if finished {
+            self.weigh();
         }
         news || finished
     }
@@ -199,6 +207,20 @@ impl Listing {
             let age = now - self.files[*file as usize].modified;
             self.signals.entry(*file).or_default().changed = Some(age);
         }
+        self.earlier.clear();
+        // Not while files still come in, or the list would not hold still.
+        if self.complete() && self.files.len() <= BY_CHANGE {
+            self.earlier = changes::changed_since(&self.files, &self.moves, now, 0);
+            let written = |file: &u32| !rank::made_by_a_program(self.files[*file as usize].name());
+            self.earlier.retain(written);
+            // Those written together are in the plain order: which of them was
+            // the last by a moment means nothing.
+            let time = |file: u32| self.files[file as usize].modified;
+            let together = |a: &u32, b: &u32| time(*a) - time(*b) <= changes::GAP;
+            for run in self.earlier.chunk_by_mut(together) {
+                run.sort_unstable_by_key(|file| self.position[*file as usize]);
+            }
+        }
     }
 
     /// The place of the file at `path` below the root.
@@ -217,9 +239,10 @@ impl Listing {
             .is_some_and(|signal| signal.changed.is_some())
     }
 
-    /// Every file, what matters most first.
+    /// Every file in the order its text is looked for: what stands out, and
+    /// the rest by path, so that files side by side have their results so.
     pub fn order(&self) -> Vec<u32> {
-        order::before_typing(&self.plain, &self.changed, &self.signals, None)
+        order::before_typing(&self.plain, &self.changed, &[], &self.signals, None)
     }
 
     /// Whether `other` holds the same files, none of them changed since.
@@ -234,7 +257,14 @@ impl Listing {
     /// What `query` finds, or everything when it is empty, best first.
     pub fn search(&self, query: &Query, current: Option<u32>) -> Vec<u32> {
         if query.is_empty() {
-            return order::before_typing(&self.plain, &self.changed, &self.signals, current);
+            let Self {
+                plain,
+                changed,
+                earlier,
+                signals,
+                ..
+            } = self;
+            return order::before_typing(plain, changed, earlier, signals, current);
         }
         let signal = |file: u32| self.signals.get(&file).copied().unwrap_or_default();
         let mut found = rank::rank(&self.files, query, signal, &self.position);

@@ -277,6 +277,15 @@ fn a_folder_opens_the_picker_there() {
     let text = snapshot(&[directory.path().as_os_str()]);
     assert!(text.contains("Go to file"), "{text}");
     assert!(text.contains("inside.md"), "{text}");
+    // One that is not there is said to be missing, not opened as a new file.
+    let output = binary()
+        .arg("--snapshot")
+        .arg(directory.path().join("missing/"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(error.contains("missing/: No such folder"), "{error}");
 }
 
 #[test]

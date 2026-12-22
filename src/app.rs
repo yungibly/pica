@@ -111,7 +111,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 const TOO_LARGE_TO_RELOAD: &str = "Too large to undo";
 
 /// Presses on one cell this close together are one double or triple click.
-const MULTI_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+pub(crate) const MULTI_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// A left press on the text: when and where, the caret it placed, the text
 /// it saw, and its place in a run of clicks.

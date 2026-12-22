@@ -6,8 +6,8 @@
 //!
 //! - Git keeps a log of where `HEAD` has been, with the second of each move.
 //!   Files written in one unbroken run up to such a move were written by it.
-//! - Many files written at once, whatever did it, are not somebody at work:
-//!   an unpacked archive, a copied folder, a formatter.
+//! - Many files written within seconds, whatever did it, are not somebody at
+//!   work: an unpacked archive, a copied folder, a formatter.
 //!
 //! A pull, a merge or a rebase brings in changes somebody made, so the files
 //! it writes count, unless there are many.
@@ -23,9 +23,12 @@ use std::{
 const RECENT: i64 = 24 * 60 * 60 * 1000;
 /// Files written closer together than this belong to one run, in
 /// milliseconds. Some file systems keep whole seconds.
-const GAP: i64 = 1000;
-/// A run longer than this is a program's doing.
+pub const GAP: i64 = 1000;
+/// More files than this in one run within `BURST` are a program's doing.
 const MANY: usize = 12;
+/// In milliseconds. Several agents at work write a few files a second at most,
+/// and may go on for hours. What unpacks, copies or formats is much faster.
+const BURST: i64 = 3000;
 /// The end of Git's log that is read.
 const LOG_BYTES: u64 = 32 * 1024;
 
@@ -119,8 +122,15 @@ fn parse(log: &str) -> Moves {
 /// `moves` pairs each repository's folder, ending in a slash or empty, with
 /// what Git did there.
 pub fn changed(files: &[File], moves: &[(String, Moves)], now: i64) -> Vec<u32> {
-    // A file from the future, past what clocks disagree by, says nothing.
-    let window = now - RECENT..now + 60_000;
+    changed_since(files, moves, now, now - RECENT)
+}
+
+/// The same for changes after `since`. Further back it is a good guess, as
+/// Git's log is only read so far.
+pub fn changed_since(files: &[File], moves: &[(String, Moves)], now: i64, since: i64) -> Vec<u32> {
+    // A file from the future, past what clocks disagree by, says nothing, and
+    // neither does one without a time.
+    let window = since.max(1)..now + 60_000;
     let mut recent: Vec<u32> = files
         .iter()
         .enumerate()
@@ -151,18 +161,21 @@ pub fn changed(files: &[File], moves: &[(String, Moves)], now: i64) -> Vec<u32> 
             }
         }
     }
-    let mut start = 0;
-    while start < recent.len() {
-        let mut end = start + 1;
-        while end < recent.len() && time(recent[end]) - time(recent[end - 1]) <= GAP {
+    let (mut end, mut filled) = (0, 0);
+    for start in 0..recent.len() {
+        end = end.max(start + 1);
+        while end < recent.len()
+            && time(recent[end]) - time(recent[end - 1]) <= GAP
+            && time(recent[end]) - time(recent[start]) <= BURST
+        {
             end += 1;
         }
         let run = end - start;
         // All of a small project at once is a copy of it, too.
         if run > MANY || run >= 4 && run * 2 > files.len() {
-            ours[start..end].fill(false);
+            ours[filled.max(start)..end].fill(false);
+            filled = end;
         }
-        start = end;
     }
     recent
         .into_iter()

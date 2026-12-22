@@ -91,6 +91,10 @@ impl FileState {
             }
             None => read_optional_with_limit(&path, max_bytes)?,
         };
+        // A name that ends in a slash is a folder's, and no new file's.
+        if baseline.is_none() && path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "No such folder"));
+        }
         Self::from_baseline(path, link_target, baseline)
     }
 
