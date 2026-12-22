@@ -11,6 +11,7 @@ homepage = "https://github.com/yungibly/pica"
 [dependencies]
 arboard = { version = "3.6", default-features = false }
 crossterm = { version = "0.28", features = ["use-dev-tty"] }
+ignore = "0.4"
 memchr = "2"
 pulldown-cmark = "0.13"
 ratatui = "0.29"

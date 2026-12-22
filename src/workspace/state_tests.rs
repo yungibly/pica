@@ -239,7 +239,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     assert!(app.palette.is_some());
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut app, KeyCode::Char('o'), KeyModifiers::ALT);
-    assert!(app.browser.is_some());
+    assert!(app.files.picker.is_some());
     app.finish_state().unwrap();
     // Taken away with nothing in their place: not offered.
     let (_dir, mut app) = launch("ctrl+e = none\nctrl+p = duplicate\n");
@@ -289,7 +289,7 @@ fn a_keys_conf_with_mistakes_says_so_and_keeps_its_good_lines() {
 }
 
 #[test]
-fn bound_keys_stay_out_of_prompts_pickers_and_the_browser() {
+fn bound_keys_stay_out_of_prompts_and_pickers() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("config")).unwrap();
     fs::write(dir.path().join("config/keys.conf"), "ctrl+a = duplicate\n").unwrap();

@@ -8,7 +8,7 @@ use std::{
 /// Entries read from one folder when completing a name.
 const MAX_ENTRIES: usize = 4096;
 
-fn home() -> Option<PathBuf> {
+pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)

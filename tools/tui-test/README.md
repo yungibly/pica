@@ -44,12 +44,12 @@ session that looks local would copy to the Mac's real clipboard.
 ## The suites
 
 ```sh
-python3 tests/ui/visual/run.py                                # all nine, dark
+python3 tests/ui/visual/run.py                                # all ten, dark
 python3 tests/ui/visual/run.py chrome themes --palette light
 ```
 
 The suites are `captures`, `protocol`, `unicode`, `workspace`, `themes`,
-`reliability`, `chrome`, `workflows`, and `rendering`. A failing suite does not
+`reliability`, `chrome`, `workflows`, `rendering`, and `picker`. A failing suite does not
 stop the others. Each leaves a folder under `target/visual` with its PNGs, the
 cells and state behind each one, `assertions.json`, `actions.jsonl`, and
 `terminal.log`, which holds every byte both ways. After a failure,

@@ -20,6 +20,7 @@ impl SnapshotTarget for App {
 
 impl SnapshotTarget for Workspace {
     fn draw_snapshot(&mut self, frame: &mut Frame) {
+        self.settle();
         self.draw(frame);
     }
     fn snapshot_editor(&self) -> &App {

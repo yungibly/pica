@@ -13,16 +13,16 @@ Usage: pica [OPTIONS] [+LINE[:COL]] [FILE]...
 
 Each FILE opens in a tab; the first is active. +LINE[:COL] before or after
 a file puts the caret there, and so does FILE:LINE[:COL] when no file has
-that exact name. A folder opens the file browser there. \"-\", or input
-piped in, opens as an unsaved plain-text buffer. Without a FILE, pica
-opens an untitled Markdown document. Files must be UTF-8 text, at most
-8 MiB. Put -- before names that start with a dash or a plus.
+that exact name. Without a FILE, pica lists the files of the project to
+choose from, over a blank page; a folder lists the files in it. \"-\", or
+input piped in, opens as an unsaved plain-text buffer. Files must be UTF-8
+text, at most 8 MiB. Put -- before names that start with a dash or a plus.
 
 Options:
   --theme NAME            Choose a built-in theme (name or ID)
   --icons plain|nerd      Optional Nerd Font icons (default: plain)
   --list-themes           List built-in theme IDs and names
-  --no-state              Disable preferences and crash recovery
+  --no-state              Disable preferences, history and crash recovery
   --source                Open Markdown with its source visible
   --no-wrap               Keep each line on one row; the view scrolls sideways
   --snapshot              Print the real renderer without opening a terminal

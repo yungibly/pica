@@ -728,10 +728,9 @@ def workflows(session):
     other_source = b"# Secondary document\n\nSecond file stays exact.\n"
     other.write_bytes(other_source)
     session.key("Ctrl+o")
-    session.key("Tab")
     session.paste(str(other))
     session.key("Enter")
-    session.check("Secondary document" in session.state()["text"], "Browser opens the scratch path as a third tab")
+    session.check("Secondary document" in session.state()["text"], "The picker opens the scratch path as a third tab")
     chooser("F10", "unt2")
     count("Open documents", 1)
     session.key("Enter")
@@ -957,6 +956,60 @@ def rendering(session):
     session.check(not any(c["png_error"] for c in session.captures), "Rendering captures export as PNGs")
 
 
+def picker(session):
+    project = session.output / "project"
+    for path, text in {
+        "README.md": "# Example\n",
+        "docs/keys.md": "Keys.\n",
+        "src/app.rs": "fn main() {\n    send();\n}\n",
+        "src/clipboard.rs": "// Copies through OSC 52.\nfn send() {}\n",
+        ".github/workflows/ci.yml": "on: push\n",
+        ".gitignore": "built/\n",
+        "built/app.rs": "fn built() {}\n",
+    }.items():
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text(text)
+    (project / ".git").mkdir()
+    session.key("Ctrl+q")
+    session.start(*session.app_args, str(project))
+
+    def rows():
+        return session.state()["text"].splitlines()
+
+    session.call("expect", "text", "Go to file", "--timeout", 3000)
+    state, cells = session.capture("01-files")
+    session.check("ci.yml" in state["text"] and "built" not in state["text"],
+                  "Hidden files are listed and ignored ones are not")
+    session.check(state["cursor"]["visible"] and state["cursor"]["y"] == 0, "The caret is in the query")
+    session.type("cpb")
+    state, cells = session.capture("02-typed")
+    session.check("1 of 6" in rows()[0] and "clipboard.rs" in rows()[2], "Three letters find the file")
+    name = next(find_cells([c for c in cells if c["y"] == 2], "clipboard"))
+    session.check(name[0]["fg"] != name[1]["fg"], "The letters that matched stand out")
+    session.check("Copies through" in rows()[2], "The preview shows the file")
+    session.key("Ctrl+a")
+    session.type("osc 52")
+    session.key("Tab")
+    session.call("expect", "text", "1 in 1 file", "--timeout", 3000)
+    state, cells = session.capture("03-text")
+    session.check(len(list(find_cells(cells, "osc 52", casefold=True))) == 3, "Query, result and preview show the match")
+    session.key("Enter")
+    state, cells = session.capture("04-opened")
+    session.check("clipboard.rs" in state["text"] and "Go to file" not in state["text"], "Enter opens the file")
+    session.key("Ctrl+p")
+    session.call("resize", 60, 16)
+    state, cells = session.capture("05-narrow")
+    session.check("│" not in state["text"], "A narrow window has no preview")
+    row = next(index for index, text in enumerate(rows()) if "keys.md" in text)
+    session.click(5, row)
+    session.check("Keys." in session.state()["text"], "A click opens the row under it")
+    session.key("Ctrl+o")
+    session.type("./src/")
+    session.capture("06-folder")
+    session.check([text.strip(" ▌") for text in rows()[2:4]] == ["app.rs", "clipboard.rs"], "A path lists its folder")
+    session.key("Escape")
+
+
 SUITES = {  # name: (scenario, fixture, size, text that shows it has opened)
     "captures": (captures, "screenshots.md", (80, 24), "Terminal acceptance"),
     "protocol": (protocol, "screenshots.md", (80, 24), "Terminal acceptance"),
@@ -967,6 +1020,7 @@ SUITES = {  # name: (scenario, fixture, size, text that shows it has opened)
     "chrome": (chrome, "chrome.md", (160, 45), "Chrome acceptance"),
     "workflows": (workflows, "workflows.md", (160, 45), "Workflow acceptance"),
     "rendering": (rendering, "rendering.md", (120, 40), "Rendering acceptance"),
+    "picker": (picker, "workflows.md", (120, 30), "Workflow acceptance"),
 }
 
 
@@ -976,10 +1030,10 @@ def leave(session):
     session.key("Escape")
     session.key("Ctrl+q")
     for _ in range(50):
-        if b"\x1b[?1049l" in session.traffic("READ"):
+        output = session.traffic("READ", session.begun)
+        if b"\x1b[?1049l" in output:
             break
         time.sleep(0.1)
-    output = session.traffic("READ")
     session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),
                   "Graceful exit pops keyboard enhancement once before leaving alternate screen")
 

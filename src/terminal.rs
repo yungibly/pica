@@ -176,7 +176,7 @@ fn edit(app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) ->
         // With `use-dev-tty`, a closed terminal ends this wait. Crossterm's
         // default reader would try to read it forever. A wait of zero reads
         // nothing at all.
-        if event::poll(Duration::from_millis(200))? {
+        if event::poll(app.patience())? {
             app.handle_event(event::read()?);
             redraw = true;
         }

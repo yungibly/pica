@@ -402,6 +402,11 @@ impl App {
         !self.message.is_empty()
     }
 
+    /// What the bottom line has to say, if anything.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Poll the file on disk. A buffer without unsaved edits follows its
     /// file: a changed file is reloaded in place, keeping the reader's place.
     /// A buffer with edits is never touched: the change is reported, and
@@ -903,6 +908,26 @@ impl App {
         self.follow_cursor = true;
         self.reveal = true;
         self.layout_key = None;
+    }
+
+    /// Select the first match of `query` on a line, as the picker found it,
+    /// or go to the start of the line if the file has changed since.
+    pub(crate) fn go_to_match(&mut self, line: usize, query: &str) {
+        self.go_to(line, 1);
+        let text = self.document.text();
+        let start = self.document.selection().head;
+        let end = text[start..]
+            .find(['\n', '\r'])
+            .map_or(text.len(), |length| start + length);
+        let found = crate::needle::Needle::new(query)
+            .and_then(|needle| needle.matches(text, start).next())
+            .filter(|found| found.end <= end);
+        if let Some(found) = found {
+            self.move_to(found.start, false);
+            self.move_to(found.end, true);
+        }
+        // Find next goes on from here.
+        self.last_query = query.to_owned();
     }
 
     /// The caret's row and column in `projection`, which must hold it; see
