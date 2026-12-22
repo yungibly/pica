@@ -458,7 +458,7 @@ impl App {
         draw_field(
             frame,
             Rect::new(area.x, area.y, area.width, 1),
-            "❯ ",
+            "› ",
             &state.path,
             Focus::Query,
             true,

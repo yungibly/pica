@@ -2,23 +2,23 @@
 # Project-local developer tool; official release digests from GitHub's assets API.
 set -eu
 
-version=0.1.0-beta.5
+version=0.1.2
 case "$(uname -s)-$(uname -m)" in
     Darwin-arm64)
         platform=aarch64-apple-darwin
-        expected=4ff9a72e891c9643ed1c126510def9a8f348aa0c20d535d7283ae831e762235a
+        expected=0b73383a047d5947fc8280b696b0561fb90625d67d89bc2b89c70007f5af9b52
         ;;
     Darwin-x86_64)
         platform=x86_64-apple-darwin
-        expected=8744d5b4a34c8bd58e85352c85b9fe5421cc01da8d67c7d8609cd8c8bd9f40ef
+        expected=8f8839b392dcd989a2c2aa31ea5ae4c8e62eddaf76176e608ebe21fc5f1ed77e
         ;;
     Linux-x86_64)
         platform=x86_64-unknown-linux-gnu
-        expected=4788539cf313fe6d30b321de5bbe7ac8b5830c84b2aa6f6815335686da19dc83
+        expected=18fe66f24d8a3ac86c4d3590caba4c61a87dad02e9db673ae05014eb3f0dc128
         ;;
     Linux-aarch64 | Linux-arm64)
         platform=aarch64-unknown-linux-gnu
-        expected=557aa41e585205c0a1d7dfbe1786842e63360d9a4ccb2bd7096f7d4af275706b
+        expected=d2182d9a318829233241982de791a20e385782e5d0b80a56b856d42779967987
         ;;
     *)
         echo "This bootstrap supports macOS and Linux on arm64 and x86_64." >&2
