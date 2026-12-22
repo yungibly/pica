@@ -216,6 +216,8 @@ fn a_late_look_at_the_input_still_reads_what_is_there() {
     // However long the last frame took, input is looked for once more.
     let wait = colors.patience(Duration::from_millis(200), start + GAP * 3);
     assert_eq!(wait, Duration::from_millis(1));
+    let quiet = asked(start);
+    assert_eq!(quiet.patience(Duration::ZERO, start), wait);
     let rest = "1;rgb:0/0/0\x07\x1b]10;rgb:f/f/f\x07";
     assert_eq!(feed(&mut colors, rest, start + GAP * 3), []);
     assert!(colors.report().is_some());
