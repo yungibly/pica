@@ -112,6 +112,8 @@ struct Rules {
     top: Option<[Gitignore; 2]>,
     /// Whether this folder is in a repository at all.
     repository: bool,
+    /// Where that repository keeps what its worktrees share.
+    common: Option<Arc<Path>>,
 }
 
 impl Rules {
@@ -138,9 +140,14 @@ impl Rules {
         {
             return above;
         }
+        let common = if top {
+            common(folder)
+        } else {
+            above.as_ref().and_then(|rules| rules.common.clone())
+        };
         let top = top.then(|| {
             let mut exclude = GitignoreBuilder::new(folder);
-            if let Some(common) = changes::common_directory(folder) {
+            if let Some(common) = &common {
                 let path = common.join("info/exclude");
                 if fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
                     exclude.add(path);
@@ -157,6 +164,7 @@ impl Rules {
             git,
             top,
             repository,
+            common,
         })
     }
 
@@ -206,6 +214,13 @@ impl Rules {
         }
         false
     }
+}
+
+/// Where the repository checked out in `folder` keeps what all its worktrees
+/// share, with links resolved, so that two of them can be told to be one.
+fn common(folder: &Path) -> Option<Arc<Path>> {
+    let common = changes::common_directory(folder)?;
+    Some(fs::canonicalize(&common).unwrap_or(common).into())
 }
 
 /// A folder to read.
@@ -470,6 +485,15 @@ impl Shared {
                 _ => {}
             }
             entries.push((name, entry));
+        }
+        // Agents work in checkouts of their own, often kept inside the project.
+        // Each would list every file of it once more.
+        if repository
+            && !at_root
+            && let Some(around) = folder.rules.as_ref().and_then(|r| r.common.as_ref())
+            && common(&path).as_ref() == Some(around)
+        {
+            return vec![];
         }
         let rules = if repository || rules {
             Some(Rules::read(&path, folder.rules, repository))
