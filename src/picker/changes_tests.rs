@@ -147,6 +147,33 @@ fn many_files_written_at_once_are_a_programs_doing() {
 }
 
 #[test]
+fn several_agents_writing_all_the_time_are_not_a_program() {
+    // Thirty files in fifteen seconds, never a whole second apart.
+    let mut ages: Vec<(String, i64)> = (0..30)
+        .map(|index| (format!("work{index}.rs"), index * 500))
+        .collect();
+    ages.extend((0..40).map(|index| (format!("old{index}.rs"), NOW)));
+    let shown = |ages: &[(String, i64)]| {
+        let ages: Vec<_> = ages
+            .iter()
+            .map(|(path, age)| (path.as_str(), *age))
+            .collect();
+        let files = files(&ages);
+        let names = names(&files, &[]).into_iter().map(str::to_owned);
+        names.collect::<Vec<_>>()
+    };
+    let changed = shown(&ages);
+    assert_eq!(changed.len(), 30);
+    assert_eq!(changed[..2], ["work0.rs", "work1.rs"]);
+    // A formatter in the middle of it hides what it wrote, and little else.
+    ages.extend((0..50).map(|index| (format!("format{index}.rs"), 7_250 + index)));
+    let changed = shown(&ages);
+    assert!(!changed.iter().any(|name| name.starts_with("format")));
+    assert!((15..30).contains(&changed.len()), "{changed:?}");
+    assert_eq!(changed[0], "work0.rs");
+}
+
+#[test]
 fn a_damaged_log_is_read_as_far_as_it_makes_sense() {
     let good = format!(
         "{} {} N <e> 1700000000 +0000\tcheckout: moving from a to b",
