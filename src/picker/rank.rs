@@ -33,6 +33,8 @@ const FULL: i32 = 1000;
 const FOLDER: i32 = 800;
 /// What a name taken from the folder is worth less than one of its own.
 const NAMED_AFTER: i32 = 30;
+/// How long the usual ending of a name is.
+const ENDING: usize = 3;
 /// What a slip costs.
 /// The same for a letter that should not be there, by how much of the word
 /// it was.
@@ -469,10 +471,14 @@ impl Desk {
         let mut best = None;
         if !slash {
             let spelled = &text.letters[name..];
+            // A name without an ending is no better than the same with one, or
+            // a `README` deep in the project would come before the `README.md`
+            // that tells of it.
+            let bare = text.stem == spelled.len() && spelled.first() != Some(&'.');
+            let length = spelled.len() + if bare { ENDING } else { 0 };
             best = align(letters, text, name..end, cells, places.as_deref_mut()).map(|quality| {
-                let mut score =
-                    FULL * quality / 1000 + 60 * letters.len() as i32 / spelled.len() as i32;
-                if letters == spelled {
+                let mut score = FULL * quality / 1000 + 60 * letters.len() as i32 / length as i32;
+                if letters == spelled && !bare {
                     score += 200;
                 } else if letters == &spelled[..text.stem] {
                     score += 150;
