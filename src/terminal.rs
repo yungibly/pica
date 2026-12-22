@@ -1,4 +1,9 @@
-use crate::{closing, workspace::Workspace as App};
+use crate::{
+    closing,
+    terminal_colors::{Colors, truecolor},
+    theme,
+    workspace::Workspace as App,
+};
 #[cfg(unix)]
 use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::{
@@ -146,9 +151,18 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
-    let result = edit(app, &mut terminal);
+    let mut colors = Colors::new(env);
+    let result = edit(app, &mut terminal, &mut colors);
     if app.should_exit {
-        app.finish_state()?;
+        let finished = app.finish_state();
+        // Answers still on their way would land in the shell.
+        while let Some(wait) = colors.farewell(Instant::now())
+            && matches!(event::poll(wait), Ok(true))
+            && let Ok(event) = event::read()
+        {
+            colors.take(event, Instant::now());
+        }
+        finished?;
         return Ok(true);
     }
     match result {
@@ -163,7 +177,15 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     }
 }
 
-fn edit(app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn edit(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    colors: &mut Colors,
+) -> io::Result<()> {
     let mut redraw = true;
     while !app.should_exit && !closing::closing() {
         if redraw {
@@ -172,32 +194,57 @@ fn edit(app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) ->
             terminal.draw(|frame| app.draw(frame))?;
             execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
         }
+        // The first frame is out before anything is asked.
+        if theme::current_theme() == theme::Theme::Terminal
+            && let Some(question) = colors.question(redraw, Instant::now())
+        {
+            let output = terminal.backend_mut();
+            output.write_all(question.as_bytes())?;
+            Write::flush(output)?;
+        }
         redraw = false;
         // With `use-dev-tty`, a closed terminal ends this wait. Crossterm's
         // default reader would try to read it forever. A wait of zero reads
-        // nothing at all.
-        if event::poll(app.patience())? {
-            app.handle_event(event::read()?);
+        // nothing at all, and `patience` never asks for one.
+        let patience = colors.patience(app.patience(), Instant::now());
+        let events = if event::poll(patience)? {
+            colors.take(event::read()?, Instant::now())
+        } else {
+            colors.expire(Instant::now())
+        };
+        for event in events {
+            if !app.should_exit {
+                app.handle_event(event);
+            }
             redraw = true;
         }
-        if closing::closing() {
-            catch_up(app);
-        } else {
-            redraw |= app.tick();
+        if let Some(report) = colors.report() {
+            redraw |= theme::set_reported(Some(report), truecolor(env));
         }
+        if closing::closing() {
+            break;
+        }
+        redraw |= app.tick();
+    }
+    // Out here, because the window can close at any point above.
+    if !app.should_exit {
+        catch_up(app, colors);
     }
     Ok(())
 }
 
-/// What was typed before the window closed still counts, if it is here.
-fn catch_up(app: &mut App) {
+/// What was typed before the window closed still counts, if it is here. An
+/// answer about colors is still not typing.
+fn catch_up(app: &mut App, colors: &mut Colors) {
     let end = Instant::now() + Duration::from_millis(50);
     while !app.should_exit
         && Instant::now() < end
         && event::poll(Duration::from_millis(1)).unwrap_or(false)
         && let Ok(event) = event::read()
     {
-        app.handle_event(event);
+        for event in colors.take(event, Instant::now()) {
+            app.handle_event(event);
+        }
     }
 }
 

@@ -2,10 +2,7 @@
 //! page's own colors, so a view names what a piece of text is and never has
 //! to ask whether the theme has a surface or only the terminal's colors.
 use super::{current_theme, document_style, palette, reversed};
-use ratatui::{
-    buffer::Buffer,
-    style::{Color, Modifier, Style},
-};
+use ratatui::style::{Modifier, Style};
 
 /// Stands left of the selected row, in `accent`.
 pub const BAR: &str = "▌";
@@ -80,30 +77,12 @@ pub fn field_selection() -> Style {
     }
 }
 
-/// The terminal theme's secondary ink is the terminal's own text drawn
-/// faint. Its "bright black" is not used for that: some palettes make it the
-/// color of the background, where the text would vanish. `Color::DarkGray`
-/// stands for it while drawing, and this turns it into the attribute.
-pub fn settle(buffer: &mut Buffer) {
-    if current_theme().is_rgb() {
-        return;
-    }
-    for cell in &mut buffer.content {
-        if cell.fg == Color::DarkGray {
-            // Bold with it would be lost on the next bold cell, since one
-            // code ends both.
-            cell.fg = Color::Reset;
-            cell.modifier.remove(Modifier::BOLD);
-            cell.modifier.insert(Modifier::DIM);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::settle;
     use crate::theme::{Theme, contrast, set_theme};
-    use ratatui::layout::Rect;
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
 
     #[test]
     fn list_roles_are_readable_on_the_page_and_on_the_selected_row() {
@@ -122,6 +101,14 @@ mod tests {
                     let ratio = contrast(ink, surface);
                     assert!(ratio >= 4.5, "{name} {role} on the {place}: {ratio:.2}");
                 }
+            }
+            // What steps back never stands out more than the text itself, but
+            // for a trace where that is only just readable.
+            for (role, ink) in [("comment", p.syntax.comment), ("quote", p.quote)] {
+                assert!(
+                    contrast(ink, p.background) <= 1.25 * contrast(p.foreground, p.background),
+                    "{name} {role}"
+                );
             }
             flat += usize::from(contrast(p.row, p.background) < 1.08);
             assert!(
