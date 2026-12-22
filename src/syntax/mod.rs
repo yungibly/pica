@@ -105,6 +105,11 @@ impl Language {
         self.icon
     }
 
+    /// Whether its text is mostly sentences, which read best when wrapped.
+    pub fn is_prose(&self) -> bool {
+        matches!(self.lexer, Lexer::Markdown)
+    }
+
     /// Detect by exact file name, then by case-insensitive extension. Plain
     /// text and unknown files have no language.
     pub fn for_path(path: &Path) -> Option<&'static Language> {

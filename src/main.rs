@@ -7,8 +7,14 @@ mod file_io;
 mod icons;
 mod keys;
 mod links;
+#[allow(dead_code)] // Used by the picker.
+mod needle;
 mod opener;
 mod paths;
+#[allow(dead_code)] // Used by the picker.
+mod peek;
+#[allow(dead_code)] // Used by the picker.
+mod preview;
 mod projection;
 mod recovery;
 mod search;
@@ -17,6 +23,8 @@ mod settings;
 mod simulation;
 mod syntax;
 mod terminal;
+#[allow(dead_code)] // Used by the picker.
+mod text_search;
 mod theme;
 mod ui;
 mod workspace;
