@@ -16,6 +16,7 @@ use ratatui::{
 use std::{
     collections::HashSet,
     path::{Component, Path, PathBuf},
+    sync::mpsc::TryRecvError,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -23,6 +24,10 @@ use std::{
 /// type into. A letter answers it only after the keyboard has been still this
 /// long with the question on screen.
 const STILL: Duration = Duration::from_millis(400);
+
+/// How long the list of what was kept may take to come up. The user asked for
+/// it, so this is the one place that waits.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 const KEYS: &[(&str, &str)] = &[("R", "Restore"), ("D", "Discard"), ("Esc", "Later")];
 const WIDTH: u16 = 64;
@@ -41,9 +46,10 @@ pub(super) struct Offer {
 
 impl Workspace {
     /// Bring up what earlier sessions kept, if this is the moment. Runs after
-    /// every event, so whatever opens a file gets the question for free: it is
-    /// asked once the file's tab is in front with nothing over it. Returns
-    /// whether there is something new to draw.
+    /// every event and in between, so whatever opens a file gets the question
+    /// for free: it is asked once the file's tab is in front with nothing over
+    /// it, and the keeper has had a look. Returns whether there is something new
+    /// to draw.
     pub(super) fn offer_kept(&mut self) -> bool {
         if self.offer.is_some()
             || self.files.picker.is_some()
@@ -57,43 +63,63 @@ impl Workspace {
         let Some(state) = &mut self.persistence else {
             return false;
         };
-        let Some(store) = &mut state.store else {
+        let Some(keeper) = &state.keeper else {
             return false;
         };
         let tab = &mut self.tabs[self.active];
-        if std::mem::take(&mut tab.unasked) {
-            let mut found = store
-                .find(|path| path.is_some_and(|path| tab.is_named(path)))
-                .into_iter()
-                .filter(|kept| tab.plausible(&kept.snapshot))
-                .collect::<Vec<_>>();
-            // Edits that made it to disk after all, and copies of a newer one.
-            let mut texts = HashSet::from([tab.editor.document.text().to_owned()]);
-            found.retain(|kept| {
-                let news = texts.insert(kept.snapshot.source.clone());
-                if !news {
-                    let _ = store.discard(kept);
-                }
-                news
-            });
-            // The newest speaks for the others, also when it was dealt with
-            // before and only they are left.
-            if found.first().is_some_and(|newest| !newest.seen) {
-                let kept = found.remove(0);
-                self.offer = Some(Offer::new(tab, kept, found));
-                return true;
-            }
+        if std::mem::take(&mut tab.unasked)
+            && let Some(names) = tab.names()
+        {
+            tab.asking = Some(keeper.find(move |path| path.is_some_and(|path| names.lead(path))));
         }
-        if state.news && !self.tabs[self.active].editor.has_message() {
-            state.news = false;
-            for kept in store.find(|path| path.is_none()) {
-                let _ = store.mark_seen(&kept);
+        let found = match tab.asking.as_ref().map(|asking| asking.try_recv()) {
+            Some(Err(TryRecvError::Empty)) => return false,
+            Some(Ok(found)) => found,
+            _ => vec![],
+        };
+        tab.asking = None;
+        let (mut news, mut old) = (vec![], vec![]);
+        for kept in found {
+            if !tab.plausible(&kept.snapshot) {
+                continue;
             }
-            self.editor_mut()
-                .inform("Untitled text was kept from a crash · Ctrl+E, Recover");
+            // Edits that made it to disk after all, and copies of a newer one.
+            let text = &kept.snapshot.source;
+            let known = tab.editor.document.text() == text
+                || (tab.editor.disk_text()).is_some_and(|disk| **disk == *text.as_bytes())
+                || news
+                    .iter()
+                    .any(|newer: &Candidate| newer.snapshot.source == *text);
+            if known { &mut old } else { &mut news }.push(kept);
+        }
+        old.into_iter().for_each(|kept| keeper.discard(kept));
+        // The newest speaks for the others, also when it was dealt with
+        // before and only they are left.
+        if news.first().is_some_and(|newest| !newest.seen) {
+            let kept = news.remove(0);
+            self.offer = Some(Offer::new(tab, kept, news));
             return true;
         }
-        false
+        if !state.has_tidied() || self.tabs[self.active].editor.has_message() {
+            return false;
+        }
+        let words = if let Some(notice) = state.notice.take() {
+            notice
+        } else if std::mem::take(&mut state.news) {
+            if let Some(keeper) = &state.keeper {
+                keeper.announced();
+            }
+            "Untitled text was kept from a crash · Ctrl+E, Recover".to_owned()
+        } else {
+            return false;
+        };
+        self.editor_mut().inform(words);
+        true
+    }
+
+    /// Whether the keeper is looking for edits to the file in front.
+    pub(super) fn awaits_kept(&self) -> bool {
+        self.tabs[self.active].asking.is_some()
     }
 
     fn kept_question(&self) -> Option<Vec<Line<'static>>> {
@@ -164,61 +190,49 @@ impl Workspace {
         self.tabs[self.active]
             .editor
             .restore(&snapshot.source, snapshot.selection.head);
-        self.adopt(&offer.kept);
-        self.pass_over(&offer.older);
+        self.adopt(offer.kept);
+        self.pass_over(offer.older);
         self.editor_mut().inform("Restored");
     }
 
     fn discard_kept(&mut self) {
-        let (Some(offer), Some(store)) = (self.offer.take(), self.store()) else {
+        let (Some(offer), Some(keeper)) = (self.offer.take(), self.keeper()) else {
             return;
         };
-        let result = store.discard(&offer.kept);
-        self.pass_over(&offer.older);
-        self.editor_mut().inform(match result {
-            Ok(()) => "Discarded".to_owned(),
-            Err(error) => format!("Could not discard them: {error}"),
-        });
+        keeper.discard(offer.kept);
+        self.pass_over(offer.older);
+        self.editor_mut().inform("Discarded");
     }
 
-    fn pass_over(&mut self, older: &[Candidate]) {
-        if let Some(store) = self.store() {
-            for kept in older {
-                let _ = store.mark_seen(kept);
-            }
+    fn pass_over(&self, older: Vec<Candidate>) {
+        if let Some(keeper) = self.keeper() {
+            older.into_iter().for_each(|kept| keeper.seen(kept));
         }
     }
 
-    /// Checkpoint the active tab, which now holds the text of `kept`, and let
-    /// go of the old copy. If either fails the old copy stays, and is offered
-    /// again another time.
-    fn adopt(&mut self, kept: &Candidate) {
-        let Some(state) = &mut self.persistence else {
-            return;
-        };
-        if state.keep(&self.tabs[self.active]).is_ok()
-            && let Some(store) = &mut state.store
-        {
-            let _ = store.consume(kept);
+    /// Have a copy of the active tab, which now holds the text of `kept`, take
+    /// its place.
+    fn adopt(&mut self, kept: Candidate) {
+        if let Some(state) = &mut self.persistence {
+            state.adopt(&self.tabs[self.active], kept);
         }
     }
 
     /// Ctrl+E, Recover: text that never had a file, and what is still kept for
     /// the files that are open.
     pub(super) fn open_recovery(&mut self) {
-        let tabs = &self.tabs;
-        let Some(store) = self
-            .persistence
-            .as_ref()
-            .and_then(|state| state.store.as_ref())
-        else {
+        let Some(keeper) = self.keeper() else {
             self.editor_mut().inform("Nothing is kept in this session");
             return;
         };
-        let mut found = store.find(|path| match path {
-            Some(path) => tabs.iter().any(|tab| tab.is_named(path)),
-            None => true,
-        });
+        let open: Vec<_> = self.tabs.iter().filter_map(Tab::names).collect();
+        let answer = keeper
+            .find(move |path| path.is_none_or(|path| open.iter().any(|names| names.lead(path))));
+        let Ok(mut found) = answer.recv_timeout(PATIENCE) else {
+            self.editor_mut().inform("The disk is busy · try again");
+            return;
+        };
+        let tabs = &self.tabs;
         found.retain(|kept| match self.tab_of(kept) {
             Some(index) => tabs[index].editor.document.text() != kept.snapshot.source,
             None => kept.snapshot.original_path.is_none(),
@@ -271,7 +285,7 @@ impl Workspace {
         } = &kept.snapshot;
         let editor = App::recovered(source.clone(), *selection, *live, *markdown);
         self.add_tab(editor, None);
-        self.adopt(&kept);
+        self.adopt(kept);
     }
 
     /// Time passes, as while someone reads the question.
@@ -285,7 +299,7 @@ impl Workspace {
 
 impl Offer {
     fn new(tab: &Tab, kept: Candidate, older: Vec<Candidate>) -> Self {
-        let now = Baseline::of(tab.editor.disk_text());
+        let now = Baseline::of(tab.editor.disk_text().map(|text| &**text));
         let same = match kept.snapshot.baseline {
             // pica 0.4 did not note it. A file written later than the edits
             // is the best sign there is.
@@ -309,20 +323,26 @@ impl Offer {
     }
 }
 
-impl Tab {
-    /// Whether `path`, from a kept record, names this tab's file. Records hold
+/// What a tab's file is called, to recognize a kept record's path by.
+struct Names {
+    /// Its real path.
+    identity: PathBuf,
+    /// Its path as it was opened.
+    opened: PathBuf,
+}
+
+impl Names {
+    /// Whether `path`, from a kept record, leads to this file. Records hold
     /// the file's real path. pica 0.4 kept the path as it was typed: through
     /// links, or without the folder it was typed in.
-    fn is_named(&self, path: &Path) -> bool {
-        let (Some(identity), Some(opened)) = (&self.identity, self.editor.path()) else {
-            return false;
-        };
+    fn lead(&self, path: &Path) -> bool {
+        let identity = &self.identity;
         if path == identity {
             return true;
         }
         // Do not go looking through folders for files of another name.
         let name = path.file_name();
-        if name.is_none() || name != identity.file_name() && name != opened.file_name() {
+        if name.is_none() || name != identity.file_name() && name != self.opened.file_name() {
             return false;
         }
         if path.is_absolute() {
@@ -330,6 +350,19 @@ impl Tab {
         } else {
             identity.ends_with(lexical(path)) || path_identity(path).is_ok_and(|p| p == *identity)
         }
+    }
+}
+
+impl Tab {
+    fn names(&self) -> Option<Names> {
+        Some(Names {
+            identity: self.identity.clone()?,
+            opened: self.editor.path()?.to_owned(),
+        })
+    }
+
+    fn is_named(&self, path: &Path) -> bool {
+        self.names().is_some_and(|names| names.lead(path))
     }
 
     /// A relative path names a file in any number of folders. Take kept text
