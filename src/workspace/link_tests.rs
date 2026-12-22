@@ -141,7 +141,7 @@ fn the_command_hands_web_and_mail_links_to_the_opener_only_when_asked() {
     assert_eq!(opened(), ["https://example.com/docs?q=1&r=2#part"]);
     // The help sheet covers the text: nothing is followed from behind it.
     caret(&mut app, "the site", 2);
-    key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
+    key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     follow(&mut app);
     assert_eq!(opened(), Vec::<String>::new());
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -404,10 +404,7 @@ fn the_status_line_says_where_the_link_under_the_caret_leads() {
     );
     let (_directory, mut app) = workspace("notes.md", &source);
     let plain = status(&mut app);
-    assert!(
-        plain.contains("Ctrl+G help") && !plain.contains('→'),
-        "{plain}"
-    );
+    assert!(plain.contains("F1 help") && !plain.contains('→'), "{plain}");
     caret(&mut app, "the site", 2);
     let row = status(&mut app);
     assert!(row.contains("→ https://example.com/docs"), "{row}");

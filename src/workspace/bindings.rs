@@ -453,7 +453,7 @@ mod tests {
             (Command::CutLine, "Ctrl+K", ""),
             // Untouched defaults stay, including a key another key imitates.
             (Command::Undo, "Ctrl+Z", "Ctrl+Z"),
-            (Command::Close, "Ctrl+Q", "Ctrl+Q"),
+            (Command::Quit, "Ctrl+Q", "Ctrl+Q"),
             (Command::SaveAs, "", ""),
         ] {
             assert_eq!(bindings.shortcut(command, default), shown, "{command:?}");
@@ -467,7 +467,9 @@ mod tests {
         assert_eq!(swapped.shortcut(Command::Save, "Ctrl+S"), "Alt+S");
         assert_eq!(swapped.shortcut(Command::Find, "Ctrl+F"), "Ctrl+S");
         assert_eq!(swapped.key_for("Ctrl+E"), "Alt+P");
-        assert_eq!(swapped.key_for("Ctrl+G"), "Ctrl+G");
+        assert_eq!(swapped.key_for("F1"), "F1");
+        // A command without a key of its own shows none.
+        assert_eq!(swapped.key_for(""), "");
         let (gone, _) = Bindings::parse("ctrl+e = none\n");
         assert_eq!(gone.key_for("Ctrl+E"), "");
     }

@@ -470,7 +470,7 @@ impl Workspace {
         self.pending = Some(pending);
     }
 
-    /// Close the active tab. Like micro, closing the last tab quits.
+    /// Close the active tab. Closing the last one quits.
     fn close_active(&mut self) {
         self.clear_recovery(self.tabs[self.active].number);
         if self.tabs.len() == 1 {
@@ -721,7 +721,7 @@ impl Workspace {
                 self.open_headings();
                 return;
             }
-            Command::Help => (KeyCode::Char('g'), KeyModifiers::CONTROL),
+            Command::Help => (KeyCode::F(1), KeyModifiers::NONE),
             Command::Quit => {
                 self.request(Intent::Quit);
                 return;
@@ -892,8 +892,7 @@ impl Workspace {
     fn handle_choice(&mut self, event: Event) {
         let mut choice = self.choice.take().expect("open picker");
         match choice.picker.handle(event, &mut self.clipboard) {
-            // Ctrl+Q aborts a picker, as it aborts micro's prompts.
-            ChoiceAction::Cancel | ChoiceAction::Quit => {
+            ChoiceAction::Cancel => {
                 if let ChoiceMode::Theme { original, .. } = choice.mode {
                     self.editor_mut().set_theme(original);
                 }
@@ -1039,6 +1038,36 @@ impl Workspace {
         }
     }
 
+    /// In front of the text, whatever list or field is open: Ctrl+Q quits,
+    /// and a key that opens another list opens it in this one's place.
+    /// Returns whether the key was one of those.
+    fn key_leaves_the_list(&mut self, key: &KeyEvent) -> bool {
+        let list = self.choice.is_some() || self.palette.is_some() || self.browser.is_some();
+        if !list && !(self.editor().saving_as() && self.pending.is_none()) {
+            return false;
+        }
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let quit = key.code == KeyCode::Char('q');
+        let files = matches!(key.code, KeyCode::Char('p' | 'o')) && !shift;
+        let text = key.code == KeyCode::Char('f') && shift;
+        if !(quit || ((files || text) && self.browser.is_none())) {
+            return false;
+        }
+        // Esc puts back what the list was previewing, such as a theme.
+        self.send(KeyCode::Esc, KeyModifiers::NONE);
+        self.palette = None;
+        self.browser = None;
+        // A Ctrl+Q the user gave another job only closes the list.
+        if quit && (self.synthetic || self.bindings.lookup(key).is_none()) {
+            self.request(Intent::Quit);
+        } else if files {
+            self.open_files();
+        } else if text {
+            self.open_text_search();
+        }
+        true
+    }
+
     /// Whether the user's own keys count now: wherever commands are
     /// available, so not in the palette, pickers, the browser or prompts.
     fn takes_bindings(&self) -> bool {
@@ -1117,6 +1146,12 @@ impl Workspace {
         if matches!(event, Event::Mouse(_)) && !self.layout_valid {
             return;
         }
+        if let Event::Key(key) = &event
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+            && self.key_leaves_the_list(key)
+        {
+            return;
+        }
         if self.choice.is_some() {
             self.handle_choice(event);
             return;
@@ -1135,21 +1170,11 @@ impl Workspace {
             return;
         }
         if self.browser.is_some()
-            && matches!(&event, Event::Key(key) if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q'))
+            && matches!(&event, Event::Key(key) if key.code != KeyCode::Esc && keys::closes_list(key))
         {
-            // Ctrl+Q closes what is in front. Behind a browser opened from a
-            // directory argument or an empty tab, there is nothing left.
             self.browser = None;
             self.tab_hits.clear();
             self.sidebar.invalidate();
-            let editor = self.editor();
-            if self.tabs.len() == 1
-                && editor.path().is_none()
-                && editor.document.text().is_empty()
-                && !editor.document.is_dirty()
-            {
-                self.should_exit = true;
-            }
             return;
         }
         if let Some(browser) = &mut self.browser {
@@ -1249,7 +1274,7 @@ impl Workspace {
                         self.open_palette(false);
                         return;
                     }
-                    KeyCode::Char('l') if ctrl => {
+                    KeyCode::Char('g' | 'l') if ctrl => {
                         self.open_palette(true);
                         return;
                     }
@@ -1301,7 +1326,7 @@ impl Workspace {
                     }
                 }
                 match key.code {
-                    KeyCode::Char('t') if ctrl => {
+                    KeyCode::Char('n' | 't') if ctrl => {
                         self.new_tab();
                         return;
                     }
@@ -1313,9 +1338,18 @@ impl Workspace {
                         self.open_text_search();
                         return;
                     }
-                    // Like micro: close this tab, and quit after the last.
-                    KeyCode::Char('q') if ctrl => {
+                    // What is in front closes first: the help sheet, then
+                    // the tab. pica quits after the last one.
+                    KeyCode::Char('w') if ctrl && self.editor().has_modal() => {
+                        self.send(KeyCode::Esc, KeyModifiers::NONE);
+                        return;
+                    }
+                    KeyCode::Char('w') if ctrl => {
                         self.request(Intent::Close);
+                        return;
+                    }
+                    KeyCode::Char('q') if ctrl => {
+                        self.request(Intent::Quit);
                         return;
                     }
                     KeyCode::Char(',') if alt && !ctrl => {
@@ -1565,7 +1599,7 @@ impl Workspace {
         let custom_keys = (!self.bindings.is_empty()).then(|| {
             (
                 self.bindings.key_for("Ctrl+E"),
-                self.bindings.shortcut(Command::Help, "Ctrl+G"),
+                self.bindings.shortcut(Command::Help, "F1"),
                 self.bindings.shortcut(Command::Open, "Ctrl+P"),
             )
         });
@@ -1784,7 +1818,7 @@ mod tests {
         app.handle_event(Event::Paste("copied".into()));
         ctrl(&mut app, 'a');
         ctrl(&mut app, 'c');
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         plain(&mut app, 'n');
         assert_eq!(app.tabs.len(), 1);
         assert!(!app.should_exit);
@@ -1823,7 +1857,7 @@ mod tests {
     fn close_save_as_cancel_and_failure_keep_document() {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("unsaved".into()));
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         plain(&mut app, 'y');
         assert!(app.editor().saving_as());
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -1835,7 +1869,7 @@ mod tests {
         let mut app = Workspace::open(Some(path.clone())).unwrap();
         app.handle_event(Event::Paste("local".into()));
         std::fs::write(&path, "external").unwrap();
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         plain(&mut app, 'y');
         assert!(!app.should_exit);
         assert!(app.pending.is_none());
@@ -1856,7 +1890,7 @@ mod tests {
         assert!(app.editor().saving_as());
         assert!(!target.exists());
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         plain(&mut app, 'y');
         let other = dir.path().join("other.md");
         app.handle_event(Event::Paste(other.display().to_string()));
@@ -2169,7 +2203,7 @@ mod tests {
     fn modified_or_repeated_confirmation_keys_never_discard_or_save() {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("valuable".into()));
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
             key(&mut app, KeyCode::Char('n'), modifiers);
             key(&mut app, KeyCode::Char('y'), modifiers);
@@ -2370,7 +2404,7 @@ mod tests {
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         let third = dir.path().join("third.md");
         std::fs::write(&third, "third").unwrap();
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         plain(&mut app, 'y');
         app.handle_event(Event::Paste(third.display().to_string()));
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -2406,15 +2440,20 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_q_in_the_browser_closes_it_and_quits_only_over_an_empty_tab() {
+    fn ctrl_w_closes_the_browser_and_ctrl_q_quits_from_it() {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("draft".into()));
         ctrl(&mut app, 'o');
+        ctrl(&mut app, 'w');
+        assert!(app.browser.is_none());
+        assert!(app.pending.is_none() && !app.should_exit);
+        assert_eq!(app.editor().document.text(), "draft");
+        // Quitting still asks about the text behind the browser.
+        ctrl(&mut app, 'o');
         ctrl(&mut app, 'q');
         assert!(app.browser.is_none());
-        assert!(app.pending.is_none());
+        assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
         assert!(!app.should_exit);
-        assert_eq!(app.editor().document.text(), "draft");
         // A browser opened over nothing, as `pica folder/` does, quits.
         let mut app = Workspace::open(None).unwrap();
         ctrl(&mut app, 'o');
@@ -2937,7 +2976,7 @@ mod tests {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("valuable".into()));
         draw(&mut app, 8, 3);
-        ctrl(&mut app, 'q');
+        ctrl(&mut app, 'w');
         plain(&mut app, 'n');
         assert!(!app.should_exit);
         assert_eq!(app.editor().document.text(), "valuable");

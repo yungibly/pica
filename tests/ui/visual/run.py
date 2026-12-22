@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
@@ -101,17 +102,15 @@ def check_matches(session):
 
 
 def help_sheet(session, label):
-    """Ctrl+G opens the key reference, which never advertises function keys."""
+    """F1 opens the key reference and closes it again."""
     before = session.state()["text"]
-    session.key("Ctrl+g")
+    session.key("F1")
     state, _ = session.capture(label)
     text = state["text"]
     session.check("Help" in text and "Ctrl+E" in text and "Ctrl+Q" in text,
-                  "Ctrl+G opens the micro-aligned key reference: " + label, text=text)
-    session.check(not re.search(r"\bF(?:[1-9]|1[0-2])\b", text),
-                  "The key reference lists no function keys: " + label, text=text)
-    session.key("Ctrl+g")
-    session.check(session.state()["text"] == before, "Ctrl+G closes the reference again: " + label)
+                  "F1 opens the key reference: " + label, text=text)
+    session.key("F1")
+    session.check(session.state()["text"] == before, "F1 closes the reference again: " + label)
 
 
 def open_find(session):
@@ -570,8 +569,8 @@ def chrome(session):
                   "Compact header preserves the current buffer and its dirty marker")
     session.call("resize", 160, 45)
     for _ in range(8):
-        # Ctrl+Q closes the current tab, asking first when it is unsaved.
-        session.key("Ctrl+q")
+        # Ctrl+W closes the current tab, asking first when it is unsaved.
+        session.key("Ctrl+w")
         session.call("expect", "text", "Unsaved document", "--timeout", 3000)
         session.key("n")
     session.key("Ctrl+Home")
@@ -878,12 +877,12 @@ def workflows(session):
     chooser("F10", "unt2")
     session.key("Enter")
     session.check(draft in session.state()["text"], "Unsaved draft survives all navigation and source editing")
-    session.key("Ctrl+q")
+    session.key("Ctrl+w")
     session.call("expect", "text", "Unsaved document", "--timeout", 3000)
     session.key("n")
     chooser("F10", "pjbt nmd")
     session.key("Enter")
-    session.key("Ctrl+q")
+    session.key("Ctrl+w")
     chooser("F10")
     count("Open documents", 1)
     session.key("Escape")
@@ -1042,12 +1041,12 @@ def main():
             else:
                 unicode_and_edits(session)
             session.key("Escape")
-            # Like micro, Ctrl+Q closes one tab at a time and quits after the
-            # last; every suite leaves only clean tabs behind.
-            for _ in range(10):
-                session.key("Ctrl+q")
+            # Every suite leaves only clean tabs behind, so nothing is asked.
+            session.key("Ctrl+q")
+            for _ in range(50):
                 if b"\x1b[?1049l" in session.traffic("READ"):
                     break
+                time.sleep(0.1)
             output = session.traffic("READ")
             if args.keyboard == "enhanced":
                 session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),

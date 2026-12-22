@@ -1,10 +1,8 @@
 # Keys
 
-pica's default keys are micro-aligned: someone who uses micro with its
-default settings should find the same keys doing the same things. It is not a
-clone of micro, and the differences are listed at the end. Ctrl+G shows this
-reference inside the editor, and Ctrl+E opens a searchable list of every
-command with its key.
+pica uses the keys of an editor with windows and menus: what Ctrl+S, Ctrl+C,
+Ctrl+W or Ctrl+Q does elsewhere, it does here. F1 shows a short reference
+inside the editor, and Ctrl+E lists every command with its key.
 
 ## Cmd on a Mac
 
@@ -17,7 +15,7 @@ some of these for themselves; the keys below always work.
 | --- | --- |
 | Cmd+C, X, V, A | Ctrl+C, X, V, A |
 | Cmd+Z / Cmd+Shift+Z | Ctrl+Z / Ctrl+Y |
-| Cmd+S / Cmd+Shift+S | Ctrl+S / Save as |
+| Cmd+S / Cmd+Shift+S | Ctrl+S / Ctrl+Shift+S |
 | Cmd+F, then Cmd+G / Cmd+Shift+G | Ctrl+F, F3 / Shift+F3 |
 | Cmd+P, Cmd+O, Cmd+Shift+F, Cmd+Shift+P | The same with Ctrl |
 | Cmd+N, T, W, Q, B, I, / | The same with Ctrl |
@@ -32,19 +30,19 @@ Shift with the arrows selects. Any other key with Cmd does nothing.
 | Key | Action |
 | --- | --- |
 | Ctrl+S | Save |
+| Ctrl+Shift+S | Save under another name or in another place; see below |
 | Ctrl+P or Ctrl+O | Open a file in a new tab |
 | Ctrl+Shift+F | Find in files |
-| Ctrl+T | New untitled Markdown tab |
+| Ctrl+N or Ctrl+T | New untitled Markdown tab |
 | Alt+, / Alt+. | Previous / next tab |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
-| Ctrl+Q | Close the current tab, asking first if it has unsaved changes. Closing the last tab quits. |
-| Ctrl+E, then "Quit pica" | Quit, checking every unsaved tab |
-| Ctrl+E, then "Save as" | Save under another name or in another place; see below |
+| Ctrl+W | Close the current tab, asking first if it has unsaved changes. Closing the last tab quits. |
+| Ctrl+Q | Quit, asking about every tab with unsaved changes |
 | Ctrl+E, then "Reload" | Reload the file from disk. A file that changes while you have no unsaved edits, and none undone that Ctrl+Y could redo, reloads by itself; such reloads one after another, with no edit of yours between them, undo as one step. |
 
 ## Save as
 
-Ctrl+S in a document that has no file yet, or "Save as" from Ctrl+E, asks
+Ctrl+S in a document that has no file yet, or Ctrl+Shift+S in any, asks
 for a path. It starts from the document's own path with the name selected,
 so typing renames it in the same folder; an untitled document starts in the
 working folder.
@@ -84,7 +82,7 @@ Ctrl+P lists the folder of the current file: folders first, then text files.
 | Tab | Switch between the listing and the path field, where a whole path can be typed, pasted or edited |
 | Alt+H | Show or hide hidden (dot) files. A filter that starts with a dot finds them either way. |
 | Alt+A | Show every file, or only those that look like text |
-| Esc or Ctrl+Q | Close the browser |
+| Esc or Ctrl+W | Close the browser |
 
 The folder and what you have typed read as one path at the top. The same
 controls are along the second row for the mouse.
@@ -149,7 +147,7 @@ indentation. The whole change is one undo step.
 | End | End of the row |
 | Ctrl+Home / Ctrl+End | Start / end of the file |
 | PageUp / PageDown | Scroll a screen. The caret moves with the view and keeps its row on screen; at either end of the file it goes on to the first or last line. |
-| Ctrl+L | Go to a line, or `line:column` |
+| Ctrl+G or Ctrl+L | Go to a line, or `line:column` |
 | Ctrl+A | Select all |
 | Click, Shift+click, drag | Place the caret, extend the selection to the pointer, select |
 | Double click | Select the word; dragging on extends word by word |
@@ -170,7 +168,7 @@ selects the word first clicked.
 | Ctrl+F | Find, ignoring letter case. The selection, if any, becomes the query. |
 | Alt+C, in Find | Match case, or ignore it again; the **Aa** toggle beside the count does the same |
 | F3 / Shift+F3 | Next / previous match. With Find closed, they reuse the last query; with no query yet, they open Find. |
-| Enter / Shift+Enter | Next / previous match, in Find |
+| Enter / Shift+Enter, or Down / Up | Next / previous match, in Find |
 | PageUp / PageDown, in Find | Scroll the text a screen without leaving the current match |
 | Ctrl+R, in Find | Expand Find to Replace |
 | Tab | Switch between the Find and With fields |
@@ -238,9 +236,9 @@ Some terminals keep Ctrl+click for themselves; Alt+L always works.
 
 | Key | Action |
 | --- | --- |
-| Ctrl+E | Command palette. Type to filter; a bare number such as `42` or `42:7` goes to that line. |
-| Ctrl+G | This reference; Ctrl+G or Esc closes it |
-| Ctrl+R | Line numbers on or off (micro's ruler) in code and plain text |
+| Ctrl+E or Ctrl+Shift+P | Every command. Type to filter; a bare number such as `42` or `42:7` goes to that line. |
+| F1 | A short reference; F1 or Esc closes it |
+| Ctrl+R | Line numbers on or off in code and plain text |
 | Alt+Z | Word wrap on or off |
 
 Long lines wrap between words, and only a word longer than a row is broken
@@ -255,10 +253,10 @@ remembered; `--no-wrap` turns wrap off for one launch. A line longer than
 4,000 columns still continues on the next row, which keeps minified and
 generated files quick to edit.
 
-The palette also holds the commands without a key of their own: Save as,
-Reload, Quit pica (all tabs), the outline sidebar, Switch document, Go to
-heading, themes, icons, indentation, tab width and document recovery. In the palette, pickers and
-the go-to-line prompt, Esc or Ctrl+Q closes them without doing anything.
+The list also holds the commands without a key of their own: Reload, the
+outline sidebar, Switch document, Go to heading, themes, icons, indentation,
+tab width and document recovery. Esc or Ctrl+W closes a list or the
+go-to-line prompt without doing anything, and Ctrl+Q quits from there too.
 
 Questions such as "Save changes before closing?", "Replace file?" and
 "Replace local edits with disk text?" take one plain press of Y or N, and
@@ -287,7 +285,7 @@ writes to it. Each line gives one key a new job:
 ```
 # comments start with a hash
 ctrl+j = duplicate      # a command, by the names below
-alt+w  = ctrl+q         # whatever another key does by default
+alt+w  = ctrl+w         # whatever another key does by default
 ctrl+k = none           # nothing at all
 cmd+d  = duplicate      # the Cmd key, where the terminal sends it
 ```
@@ -306,8 +304,8 @@ commands and the help, as do the hints on an empty page; the help sheet
 itself always lists the defaults, and says so once you have changed any.
 
 In Find your key wins over Find's own, so a binding on one of them changes
-what it does there too: Find uses Enter, Tab, Esc, PageUp, PageDown, F3,
-Ctrl+R, Ctrl+F, Alt+R, Alt+A and Alt+C. Lines pica cannot use are skipped and named in the
+what it does there too: Find uses Enter, Tab, Esc, Up, Down, PageUp, PageDown,
+F3, Ctrl+R, Ctrl+F, Alt+R, Alt+A and Alt+C. Lines pica cannot use are skipped and named in the
 status line at startup; `--no-state` ignores the file. The terminal notes
 below apply to your keys too: some combinations never reach a program.
 
@@ -363,11 +361,10 @@ point your key at its default key: `alt+a = ctrl+a`.
 
 ## Function keys
 
-Function keys from earlier versions still work but are not shown anywhere:
-F1 help, F2 commands, F4 save as, F5
+F1 is help and F3 finds again. These work too: F2 commands, F4 save as, F5
 reload, F6 live or source view, F7 / F8 previous / next tab, F9 outline
 sidebar, F10 switch document and F11 go to heading. Inside the file browser,
-F2 and F5 are Alt+H and Alt+A. Nano's Ctrl+W also opens Find.
+F2 and F5 are Alt+H and Alt+A.
 
 ## Terminal notes
 
@@ -392,8 +389,9 @@ F2 and F5 are Alt+H and Alt+A. Nano's Ctrl+W also opens Find.
 - On a Wayland desktop the system clipboard needs `wl-copy` and `wl-paste`
   from wl-clipboard. Without them pica uses X11 through XWayland where
   that exists, and otherwise the terminal as over SSH.
-- Ctrl+Shift+S (Save as) only differs from Ctrl+S with the enhanced
-  keyboard protocol; the palette's Save as works everywhere.
+- Ctrl+Shift with a letter only differs from Ctrl with it in terminals with
+  the enhanced keyboard protocol. Elsewhere, choose Save as and Find in files
+  from Ctrl+E.
 
 ## Command line
 
@@ -412,22 +410,3 @@ replaces the file the link pointed to when it was opened, keeping its
 permissions and the link. pica refuses to save if the link now points
 somewhere else, if the file has other hard links, or if saving would hand
 another user's file to you.
-
-## Differences from micro
-
-- Ctrl+E opens a command palette rather than micro's command line. It lists
-  every command with its key; a number goes to that line.
-- Ctrl+B makes text bold in Markdown instead of opening a shell prompt.
-- Ctrl+W opens Find, as in nano; pica has no splits.
-- Ctrl+C and Ctrl+X act on the selection only; use Ctrl+K to cut a line.
-- Alt+Shift+Up / Down duplicate lines; pica has no multiple cursors.
-- Ctrl+R toggles the live view in Markdown files, where the source view is
-  the numbered one.
-- Tab follows each file's own indentation, where micro uses its `tabstospaces`
-  and `tabsize` options.
-- Find matches literal text and ignores case until Alt+C asks for an exact
-  match; micro's find takes a regular expression.
-- Long lines wrap until Alt+Z turns wrapping off; micro leaves them
-  unwrapped until its `softwrap` option is set.
-- There are no macros; Ctrl+U deletes to the start of the line. Keys are rebound in `keys.conf`,
-  described above, not in micro's `bindings.json`.

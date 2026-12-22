@@ -192,24 +192,24 @@ fn hints_name_the_keys_that_now_open_commands_and_help() {
         |app: &mut Workspace, width: u16| screen(app, width, 12).lines().last().unwrap().to_owned();
     // Untouched, and with bindings that leave both keys alone.
     let (_dir, mut app) = launch("");
-    assert!(status(&mut app, 100).contains("Ctrl+E commands · Ctrl+G help"));
-    key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
+    assert!(status(&mut app, 100).contains("Ctrl+E commands · F1 help"));
+    key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     assert!(!screen(&mut app, 100, 30).contains("default keys"));
     app.finish_state().unwrap();
     let (_dir, mut app) = launch("ctrl+j = duplicate\n");
-    assert!(status(&mut app, 100).contains("Ctrl+E commands · Ctrl+G help"));
-    assert!(status(&mut app, 70).contains("^E commands · ^G help"));
-    assert!(status(&mut app, 44).ends_with("^G help "));
+    assert!(status(&mut app, 100).contains("Ctrl+E commands · F1 help"));
+    assert!(status(&mut app, 70).contains("^E commands · F1 help"));
+    assert!(status(&mut app, 44).ends_with("F1 help "));
     // The help sheet says its keys are the defaults once some have changed.
-    key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
+    key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     assert!(screen(&mut app, 100, 30).contains("default keys"));
     app.finish_state().unwrap();
     // Both moved: one to a key pointed at the old one, one to a command.
-    let (_dir, mut app) = launch("alt+p = ctrl+e\nctrl+e = none\nalt+h = help\nctrl+g = none\n");
+    let (_dir, mut app) = launch("alt+p = ctrl+e\nctrl+e = none\nalt+h = help\nf1 = none\n");
     let shown = status(&mut app, 100);
     assert!(shown.contains("Alt+P commands · Alt+H help"), "{shown}");
     assert!(
-        !shown.contains("Ctrl+E") && !shown.contains("Ctrl+G"),
+        !shown.contains("Ctrl+E") && !shown.contains("F1"),
         "{shown}"
     );
     key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
@@ -221,7 +221,7 @@ fn hints_name_the_keys_that_now_open_commands_and_help() {
     let (_dir, mut app) = launch("ctrl+e = none\n");
     let shown = status(&mut app, 100);
     assert!(
-        shown.contains("Ctrl+G help") && !shown.contains("commands"),
+        shown.contains("F1 help") && !shown.contains("commands"),
         "{shown}"
     );
     app.finish_state().unwrap();
@@ -244,7 +244,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
         let (_dir, mut app) = launch(keys);
         let page = screen(&mut app, 100, 12);
         assert!(
-            page.contains("Ctrl+E commands   Ctrl+P open   Ctrl+G help"),
+            page.contains("Ctrl+E commands   Ctrl+P open   F1 help"),
             "{keys:?}: {page}"
         );
         app.finish_state().unwrap();
@@ -252,14 +252,14 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     // Each given another job, and its own moved to another key: the page
     // names the keys that work, not ones that now duplicate a line or find.
     let (_dir, mut app) = launch(
-        "alt+p = ctrl+e\nctrl+e = duplicate\nalt+h = help\nctrl+g = find\nalt+o = open\nctrl+p = none\n",
+        "alt+p = ctrl+e\nctrl+e = duplicate\nalt+h = help\nf1 = find\nalt+o = open\nctrl+p = none\n",
     );
     let page = screen(&mut app, 100, 12);
     assert!(
         page.contains("Alt+P commands   Alt+O open   Alt+H help"),
         "{page}"
     );
-    for old in ["Ctrl+E", "Ctrl+P", "Ctrl+G"] {
+    for old in ["Ctrl+E", "Ctrl+P", "F1"] {
         assert!(!page.contains(old), "{old} in {page}");
     }
     // The keys it names do what it says.
@@ -273,7 +273,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     let (_dir, mut app) = launch("ctrl+e = none\nctrl+p = duplicate\n");
     let page = screen(&mut app, 100, 12);
     assert!(page.contains("Start writing"), "{page}");
-    assert!(page.contains("Ctrl+G help"), "{page}");
+    assert!(page.contains("F1 help"), "{page}");
     assert!(
         !page.contains("commands") && !page.contains(" open"),
         "{page}"

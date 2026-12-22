@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/yungibly/pica/actions/workflows/ci.yml/badge.svg)](https://github.com/yungibly/pica/actions/workflows/ci.yml)
 
-A small terminal text editor in the nano and micro family: micro's keys, nano's quiet, and Markdown rendered as you write.
+A small, quiet terminal text editor with the keys you use everywhere else, and Markdown rendered as you write.
 
 ```sh
 brew install yungibly/tap/pica
 pica notes.md
 ```
 
-It opens however you launch it, uses the keys you already know from micro, takes your terminal's own colors, and stays out of the way. Configs, scripts, and commit messages get a plain, fast editor. Markdown also gets rendered headings, tables, code, and checklists that turn back into their exact source as soon as you edit them.
+It opens however you launch it, takes your terminal's own colors and cursor, and stays out of the way. Configs, scripts, and commit messages get a plain, fast editor. Markdown also gets rendered headings, tables, code, and checklists that turn back into their exact source as soon as you edit them.
 
 ## Install
 
@@ -30,15 +30,15 @@ With no arguments, `pica` opens an untitled Markdown buffer. A missing file open
 
 ## Keys
 
-The defaults follow micro's. Press **Ctrl+G** for help and **Ctrl+E** for every command with its key; the status line always shows both.
+The keys are the ones other apps use, and in terminals that pass it on, Cmd works as in a Mac app. Press **F1** for help and **Ctrl+E** for every command with its key.
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
 | Ctrl+S | Save | Ctrl+F | Find (F3 / Shift+F3: next / previous) |
 | Ctrl+P | Open a file; type to filter | Ctrl+R / Alt+C in Find | Replace / match case |
-| Ctrl+T | New tab | Ctrl+L | Go to line |
+| Ctrl+N | New tab | Ctrl+G | Go to line |
 | Alt+, / Alt+. | Previous / next tab | Ctrl+K | Cut line; repeat to collect more |
-| Ctrl+Q | Close tab; the last one quits | Ctrl+D | Duplicate line or selection |
+| Ctrl+W / Ctrl+Q | Close tab / quit | Ctrl+D | Duplicate line or selection |
 | Ctrl+Z / Ctrl+Y | Undo / redo | Ctrl+/ or Alt+/ | Comment or uncomment |
 | Ctrl+C / X / V | Copy / cut / paste | Alt+↑ / Alt+↓ | Move lines |
 | Ctrl+A | Select all | Home | Line text, then line start |
@@ -48,7 +48,7 @@ Enter keeps the current line's indentation and continues Markdown lists. Tab ind
 
 The mouse places the caret and drags select; a double click selects a word and a triple click a line. PageUp and PageDown scroll a screen at a time.
 
-To change a key, add a line such as `ctrl+j = duplicate` to `~/.config/pica/keys.conf`. [The full key reference](docs/keys.md) lists every key, the command names for that file, the differences from micro, and terminal quirks. Function keys from earlier versions still work but are not shown.
+To change a key, add a line such as `ctrl+j = duplicate` to `~/.config/pica/keys.conf`. [The full key reference](docs/keys.md) lists every key, the command names for that file, and terminal quirks.
 
 ## Markdown
 

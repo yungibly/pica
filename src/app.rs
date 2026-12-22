@@ -50,8 +50,7 @@ fn chrome_focus() -> Style {
     chrome_style().fg(palette().accent)
 }
 
-/// The keyboard reference, grouped the way people look for it. Function
-/// keys still work as silent aliases but are never listed here.
+/// The keyboard reference, grouped the way people look for it.
 const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Files and tabs",
@@ -59,10 +58,11 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+S", "Save"),
             ("Ctrl+P / Ctrl+O", "Open a file"),
             ("Ctrl+Shift+F", "Find in files"),
-            ("Ctrl+T", "New tab"),
+            ("Ctrl+N / Ctrl+T", "New tab"),
+            ("Ctrl+W", "Close tab"),
             ("Alt+, / Alt+.", "Previous / next tab"),
-            ("Ctrl+Q", "Close tab; the last quits"),
-            ("Ctrl+E", "Commands: Save as, more"),
+            ("Ctrl+Q", "Quit"),
+            ("Ctrl+E", "Every command"),
         ],
     ),
     (
@@ -85,7 +85,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Home", "Line text, then line start"),
             ("Ctrl+Home / End", "Start / end of file"),
-            ("Ctrl+L", "Go to line"),
+            ("Ctrl+G / Ctrl+L", "Go to line"),
             ("Ctrl+← / →", "Move by word"),
             ("Shift+arrows", "Extend the selection"),
             ("Ctrl+Backspace", "Delete a word"),
@@ -96,7 +96,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Finding",
         &[
             ("Ctrl+F", "Find"),
-            ("F3 / Shift+F3", "Next / previous match"),
+            ("Enter / ↓ / F3", "Next match"),
+            ("Shift+Enter / ↑", "Previous match"),
             ("Ctrl+R in Find", "Replace"),
             ("Alt+R / Alt+A", "Replace one / all"),
             ("Alt+C in Find", "Match or ignore case"),
@@ -122,7 +123,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Alt+Z", "Word wrap on or off"),
             ("Alt+L", "Open link; or Ctrl+click"),
             ("Ctrl+E", "Outline, headings, themes"),
-            ("Ctrl+G", "This help"),
+            ("F1", "This help"),
         ],
     ),
 ];
@@ -308,7 +309,7 @@ pub struct App {
     /// Consecutive Ctrl+K cuts collect into one clipboard entry: the revision
     /// and caret the last cut left behind, and everything cut so far.
     cut_chain: Option<(u64, usize, String)>,
-    /// The last Find query, kept for Ctrl+N and Ctrl+P after Find closes.
+    /// The last Find query, kept for F3 and Shift+F3 after Find closes.
     last_query: String,
     search: Search,
     search_geometry: SearchGeometry,
@@ -1612,7 +1613,6 @@ impl App {
                         self.save(false);
                     }
                 }
-                KeyCode::Char('g') => self.open_help(),
                 KeyCode::Char('r') => {
                     if self.markdown {
                         self.toggle_view();
@@ -1630,10 +1630,7 @@ impl App {
                     self.document.redo();
                 }
                 KeyCode::Char('a') => self.document.select_all(),
-                // Ctrl+W is nano's "Where Is"; it stays a silent alias.
-                KeyCode::Char('f' | 'w') => self.open_search(false),
-                KeyCode::Char('n') => self.find_adjacent(false),
-                KeyCode::Char('p') => self.find_adjacent(true),
+                KeyCode::Char('f') => self.open_search(false),
                 KeyCode::Char('k') => self.cut_line(),
                 KeyCode::Char('d') => {
                     pica::editing::duplicate(&mut self.document);
@@ -1851,7 +1848,7 @@ impl App {
         self.jump_to_source(offset);
     }
 
-    /// Ctrl+N and Ctrl+P: the next or previous match of the current or last
+    /// F3 and Shift+F3: the next or previous match of the current or last
     /// query, even with Find closed. Without any query, open Find.
     fn find_adjacent(&mut self, backwards: bool) {
         if self.search.query.text().is_empty() {
@@ -2406,7 +2403,7 @@ impl App {
             self.key(key);
             return;
         }
-        if control && matches!(key.code, KeyCode::Char('f' | 'r' | 'w')) {
+        if control && matches!(key.code, KeyCode::Char('f' | 'r')) {
             self.overlay = Overlay::Search {
                 replace: key.code == KeyCode::Char('r'),
             };
@@ -2414,7 +2411,7 @@ impl App {
             self.search.query.select_all();
             return;
         }
-        if key.code == KeyCode::F(1) || (control && key.code == KeyCode::Char('g')) {
+        if key.code == KeyCode::F(1) {
             self.open_help();
             return;
         }
@@ -2443,10 +2440,6 @@ impl App {
                 self.find_next(shift);
                 return;
             }
-            KeyCode::Char('n' | 'p') if control => {
-                self.find_next(key.code == KeyCode::Char('p'));
-                return;
-            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.search
                     .cycle(replace, shift || key.code == KeyCode::BackTab);
@@ -2459,12 +2452,8 @@ impl App {
                 self.scroll_rows(key.code == KeyCode::PageUp, rows);
                 return;
             }
-            KeyCode::Up if replace => {
-                self.search.focus_keyboard(Focus::Query);
-                return;
-            }
-            KeyCode::Down if replace => {
-                self.search.focus_keyboard(Focus::Replacement);
+            KeyCode::Up | KeyCode::Down => {
+                self.find_next(key.code == KeyCode::Up);
                 return;
             }
             KeyCode::Enter => {
@@ -2638,9 +2627,6 @@ impl App {
             Overlay::Help => {
                 match key.code {
                     KeyCode::F(1) | KeyCode::Enter => self.overlay = Overlay::None,
-                    KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        self.overlay = Overlay::None
-                    }
                     KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
                     KeyCode::Down => self.help_scroll += 1,
                     KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(8),
@@ -2921,7 +2907,7 @@ impl App {
             // does: one the user gave another job is not offered.
             let (commands, help, open) = match &self.custom_keys {
                 Some((commands, help, open)) => (commands.as_str(), help.as_str(), open.as_str()),
-                None => ("Ctrl+E", "Ctrl+G", "Ctrl+P"),
+                None => ("Ctrl+E", "F1", "Ctrl+P"),
             };
             if height > 2 {
                 let mut x = self.viewport.x;
@@ -3644,7 +3630,7 @@ impl App {
         // key they took away is not offered.
         let (commands, help) = match &self.custom_keys {
             Some((commands, help, _)) => (commands.as_str(), help.as_str()),
-            None => ("Ctrl+E", "Ctrl+G"),
+            None => ("Ctrl+E", "F1"),
         };
         let hint = |short: bool, with_commands: bool| -> String {
             let name = |key: &str| match key.strip_prefix("Ctrl+") {
@@ -4404,8 +4390,11 @@ mod tests {
         let keys: Vec<_> = HELP.iter().flat_map(|(_, keys)| keys.iter()).collect();
         for key in [
             "Ctrl+E",
-            "Ctrl+G",
-            "Ctrl+L",
+            "F1",
+            "Ctrl+G / Ctrl+L",
+            "Ctrl+N / Ctrl+T",
+            "Ctrl+W",
+            "Ctrl+Q",
             "Ctrl+K",
             "Ctrl+D",
             "Ctrl+/ or Alt+/",
@@ -4531,8 +4520,8 @@ mod tests {
             "{footer}"
         );
         assert!(footer.contains("Ln 2, Col 3"));
-        assert!(footer.trim_end().ends_with("Ctrl+E commands · Ctrl+G help"));
-        for redundant in ["Live", "MARKDOWN", "pica", "F1", "F2", "^S", "%"] {
+        assert!(footer.trim_end().ends_with("Ctrl+E commands · F1 help"));
+        for redundant in ["Live", "MARKDOWN", "pica", "F2", "^S", "%"] {
             assert!(!footer.contains(redundant), "{footer}");
         }
         key(&mut app, KeyCode::F(6), KeyModifiers::NONE);
@@ -5676,7 +5665,7 @@ mod tests {
     #[test]
     fn help_shows_every_key_and_action_whole_from_80_columns_up() {
         let mut app = App::new("Keep this source".into(), None, true);
-        key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
         let entries: usize = HELP.iter().map(|(_, keys)| keys.len()).sum();
         let mut two_columns = None;
         for width in (80..=112).chain([120, 137, 160, 200]) {
@@ -6392,10 +6381,10 @@ mod tests {
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), text);
-        // Ctrl+N with Find closed reuses the query under the current choice.
+        // F3 with Find closed reuses the query under the current choice.
         crate::search::set_match_case(true);
         key(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
-        key(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
         assert_eq!(app.document.selection().range(), 10..14);
         crate::search::set_match_case(false);
     }
