@@ -111,7 +111,8 @@ fn indentation_preserves_mixed_newlines_bom_and_direction() {
             doc.text(),
             "\u{feff}    alpha\r\n    beta\n    gamma\rdelta"
         );
-        assert_eq!(doc.selection().range(), 7..end + 12);
+        // Whole lines stay selected whole, with their new indentation.
+        assert_eq!(doc.selection().range(), 3..end + 12);
         assert_eq!(doc.selection().anchor > doc.selection().head, reversed);
         doc.outdent_lines();
         assert_eq!(doc.text(), original);

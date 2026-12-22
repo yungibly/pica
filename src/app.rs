@@ -1769,21 +1769,37 @@ impl App {
                 self.affinity = Affinity::Downstream;
                 self.preferred_column = None;
             }
-            KeyCode::Up => self.vertical(-1, shift),
-            KeyCode::Down => self.vertical(1, shift),
+            KeyCode::Up => self.one_row(false, shift),
+            KeyCode::Down => self.one_row(true, shift),
             KeyCode::PageUp => self.page(false, shift),
             KeyCode::PageDown => self.page(true, shift),
             KeyCode::Home => {
-                // Smart Home works on source lines: first non-blank, then
-                // column zero, alternating.
-                let head = self.document.selection().head;
-                self.move_to(pica::editing::smart_home(self.document.text(), head), shift);
+                // The start of the row, where a wrapped line has more than
+                // one; from there, and on a line's first row, the line's
+                // first non-blank and its column zero, alternating.
+                let (row, _) = self.prepare_caret();
+                let start = self.projection.row(row).start;
+                let (text, head) = (self.document.text(), self.document.selection().head);
+                let line = pica::editing::line_range(text, head);
+                let target = if start > line.start && head > start {
+                    start
+                } else {
+                    pica::editing::smart_home(text, head)
+                };
+                self.move_to(target, shift);
                 self.preferred_column = None;
             }
             KeyCode::End => {
                 let (row, _) = self.prepare_caret();
-                let row = self.projection.row(row);
-                self.move_to(row.end, shift);
+                let end = self.projection.row(row).end;
+                let head = self.document.selection().head;
+                // The end of the row, then of the line.
+                let target = if head != end {
+                    end
+                } else {
+                    pica::editing::line_range(self.document.text(), head).end
+                };
+                self.move_to(target, shift);
                 self.affinity = Affinity::Upstream;
                 self.preferred_column = None;
             }
@@ -2030,7 +2046,20 @@ impl App {
         });
     }
 
-    fn vertical(&mut self, delta: isize, extend: bool) {
+    /// Up and Down. From the first row Up goes to the start of the text, and
+    /// from the last Down goes to its end, so Shift with them takes in the
+    /// rest of the line.
+    fn one_row(&mut self, down: bool, extend: bool) {
+        if !self.vertical(if down { 1 } else { -1 }, extend) {
+            let end = if down { self.document.text().len() } else { 0 };
+            self.move_to(end, extend);
+            self.preferred_column = None;
+        }
+    }
+
+    /// Move by `delta` rows, keeping the column. Returns whether there was a
+    /// row to go to.
+    fn vertical(&mut self, delta: isize, extend: bool) -> bool {
         // Lay out the rows the move crosses beyond the viewport.
         let (row, _) = self.prepare_caret();
         let target = row as isize - self.scroll as isize + delta;
@@ -2048,6 +2077,7 @@ impl App {
         if target_row >= self.scroll && target_row < self.scroll + self.viewport.height as usize {
             self.anchor_screen_row = Some(target_row - self.scroll);
         }
+        target_row != row
     }
 
     /// PageUp and PageDown move the caret a screen of rows and the view

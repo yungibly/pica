@@ -162,12 +162,12 @@ indentation. The whole change is one undo step.
 
 | Key | Action |
 | --- | --- |
-| Arrows | Move |
+| Arrows | Move. Up on the first row goes to the start of the text, and Down on the last to its end. |
 | Shift+arrows | Extend the selection |
 | Ctrl+Left / Ctrl+Right | Move by word (Alt also works, as do Alt+B / Alt+F) |
-| Home | First non-blank character of the line; press again for the line start |
+| Home | Start of the row. On a line's first row, or pressed again from the start of a later one: the first non-blank character of the line, then the line start. |
 | Shift+Home | Extend the selection the same way |
-| End | End of the row |
+| End | End of the row; press again for the end of the line |
 | Ctrl+Home / Ctrl+End | Start / end of the file |
 | PageUp / PageDown | Scroll a screen. The caret moves with the view and keeps its row on screen; at either end of the file it goes on to the first or last line. |
 | Ctrl+G or Ctrl+L | Go to a line, or `line:column` |
