@@ -314,7 +314,15 @@ impl Drop for Session {
             unsafe {
                 libc::kill(-(self.child.id() as i32), libc::SIGKILL);
             }
-            let _ = self.child.wait();
+            // On macOS even a killed process stays until its output has been
+            // read. Waiting for it without reading would hang the whole run
+            // and hide what failed.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut unread = [0; 8192];
+            while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                while matches!(self.master.read(&mut unread), Ok(size) if size > 0) {}
+                thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }
@@ -412,13 +420,13 @@ fn answers_about_colors_never_become_text_however_they_are_split() {
 fn answers_that_come_while_quitting_do_not_reach_the_shell() {
     let mut session = Session::start("text\n");
     session.send(QUIT);
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(50));
     session.send(COLORS);
     session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
     // The terminal echoes what the shell is given.
     session.pump();
     assert_eq!(count(&session.transcript, b"rgb:"), 0);
-    session.send(b"\n");
+    session.left_in_order(EXITED);
 }
 
 #[test]
