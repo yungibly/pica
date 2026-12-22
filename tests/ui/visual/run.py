@@ -61,6 +61,14 @@ def highlighted(cells, word, page):
     return any(all(c["bg"].lower() != page.lower() for c in chunk) for chunk in find_cells(cells, word))
 
 
+def caret_at(session, line, column=1):
+    """Whether the bottom line ends with this position."""
+    cells = session.cells()
+    footer = max(c["y"] for c in cells)
+    row = "".join(c["char"] for c in sorted((c for c in cells if c["y"] == footer), key=lambda c: c["x"]))
+    return row.split()[-1:] == [f"{line}:{column}"]
+
+
 def click_button(session, word):
     """Click a search panel button; the footer may repeat its label as guidance."""
     cells = session.cells()
@@ -89,8 +97,8 @@ def check_matches(session):
         occurrences = list(find_cells(cells, phrase))
         session.check(len(occurrences) == 1, "Visible document match: " + phrase)
         chunks.append(occurrences[0][:len("probe")])
-    active = [v for v in chunks if all(c["bold"] and c["underline"] and c["bg"] != "default" for c in v)]
-    passive = [v for v in chunks if all(c["bg"] != "default" and not c["underline"] for c in v)]
+    active = [v for v in chunks if all(c["bold"] and c["bg"] != "default" for c in v)]
+    passive = [v for v in chunks if all(c["bg"] != "default" and not c["bold"] for c in v)]
     session.check(len(active) == 1 and len(passive) == 2,
                   "Actual cells distinguish one active and two passive match backgrounds",
                   active=len(active), passive=len(passive))
@@ -105,8 +113,8 @@ def help_sheet(session, label):
     text = state["text"]
     session.check("Help" in text and "Ctrl+E" in text and "Ctrl+Q" in text,
                   "Ctrl+G opens the micro-aligned key reference: " + label, text=text)
-    session.check(not re.search(r"\bF(?:[1-9]|1[0-2])\b", text),
-                  "The key reference lists no function keys: " + label, text=text)
+    session.check(not re.search(r"\bF(?:[24-9]|1[0-2])\b", text),
+                  "The key reference lists no function keys but F1 and F3: " + label, text=text)
     session.key("Ctrl+g")
     session.check(session.state()["text"] == before, "Ctrl+G closes the reference again: " + label)
 
@@ -244,20 +252,20 @@ def workspace(session):
     target = outline_target(session, heading, cells)[1]
     session.call("mouse", "click", target["x"], target["y"])
     heading_line = source.splitlines().index("## " + heading) + 1
-    session.check(f"Ln {heading_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, heading_line),
                   "Outline pointer jumps to the exact source heading")
     session.capture("02-outline-navigation")
     session.key("F9")
     session.key("End")
     session.key("Enter")
-    session.check(f"Ln {heading_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, heading_line),
                   "Sidebar is also keyboard accessible")
 
     session.key("Ctrl+l")
     session.call("type", "3")
     session.capture("03-go-to-line")
     session.key("Enter")
-    session.check("Ln 3, Col 1" in session.state()["text"], "Go to line uses source lines")
+    session.check(caret_at(session, 3), "Go to line uses source lines")
 
     def command(query):
         session.key("Ctrl+e")
@@ -431,8 +439,9 @@ def chrome(session):
             headings = list(find_cells(cells, title))
             session.check(bool(headings), "First document heading is visible: " + label)
             body = max(headings, key=lambda chunk: chunk[0]["x"])
-            session.check(body[0]["y"] == int(header),
-                          "Document begins on the first row, or just below a shared header: " + label,
+            # A blank row parts the header from the text where there is room.
+            session.check(body[0]["y"] == (0 if not header else 2 if state["rows"] >= 16 else 1),
+                          "Document begins on the first row, or below a shared header: " + label,
                           header=header, body_row=body[0]["y"])
         session.check(any(private_use(c["char"]) for c in cells) == nerd,
                       "Nerd icons are opt-in and plain mode emits no private-use glyphs: " + label,
@@ -444,15 +453,11 @@ def chrome(session):
             ratios = [contrast_ratio(c["fg"], c["bg"]) for c in chunk]
             if all(ratio > 0 for ratio in ratios):
                 session.check(min(ratios) >= 3, f"Readable explicit {part} colors: {label}", minimum_contrast=min(ratios))
-        if state["cols"] >= 80:
-            positions = list(find_cells(cells, "Ln "))
-            session.check(len(positions) == 1 and positions[0][0]["y"] == footer_y,
-                          "Cursor position remains visible in the status line: " + label)
-            session.check(footer.count("markdown") == 1 and len(re.findall(r"\b\d+ words\b", footer)) == 1,
-                          "Footer file type and word count each appear only once: " + label, footer=footer)
-            session.check("help" in footer, "The status line names its way to help: " + label, footer=footer)
-            backgrounds = {(c["bg"], c.get("inverse")) for c in footer_cells}
-            session.check(len(backgrounds) == 1, "The status line is one flat bar: " + label)
+        session.check(re.fullmatch(re.escape(name) + r"(?: ●)?\s+\d+:\d+", footer.rstrip()),
+                      "The bottom line holds the name and the position, nothing else: " + label, footer=footer)
+        page = {(c["bg"], c.get("inverse")) for c in cells if (c["x"], c["y"]) == (state["cols"] - 1, 3)}
+        backgrounds = {(c["bg"], c.get("inverse")) for c in footer_cells}
+        session.check(backgrounds == page, "The bottom line sits on the page itself: " + label)
         return state, cells
 
     session.key("Ctrl+Home")
@@ -474,7 +479,7 @@ def chrome(session):
     session.key("Down")
     session.key("Enter")
     alpha_line = source.splitlines().index("## Section Alpha") + 1
-    session.check(f"Ln {alpha_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, alpha_line),
                   "Outline Home/Down selects the second heading with no document entries ahead of it")
     saved_exact("Keyboard outline navigation preserves every source byte")
     session.key("F9")
@@ -486,7 +491,7 @@ def chrome(session):
     session.call("mouse", "click", target["x"], target["y"])
     session.settle()
     final_line = source.splitlines().index("## Final Section") + 1
-    session.check(f"Ln {final_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, final_line),
                   "Outline pointer jumps to the exact offscreen source heading")
     session.capture("03-outline-pointer-focus")
     saved_exact("Pointer outline navigation preserves exact source")
@@ -671,9 +676,8 @@ def workflows(session):
         session.key("Enter")
 
     def position(line, column=1):
-        text = session.state()["text"]
-        session.check(f"Ln {line}, Col {column}" in text,
-                      f"Source caret is at line {line}, column {column}", text=text)
+        session.check(caret_at(session, line, column),
+                      f"Source caret is at line {line}, column {column}", text=session.state()["text"])
 
     def save(expected, message):
         session.key("Ctrl+s")
@@ -806,7 +810,7 @@ def workflows(session):
 
     # Source mode gives line selection an unambiguous physical-row boundary.
     session.key("Ctrl+r")
-    session.check("markdown source" in session.state()["text"], "Line workflows run in source mode")
+    session.check(re.search(r"(?m)^ *\d+ +Bravo", session.state()["text"]), "Line workflows run in source mode")
 
     def edited_lines(operation, selected):
         start, end = 3, 5 if selected else 4  # Bravo; optionally Charlie, excluding Delta.
@@ -885,8 +889,8 @@ def rendering(session):
     session.key("Ctrl+End")
     _, cells = session.capture("01-rendered-120x40")
     text = session.state()["text"]
-    for glyph in ["╭", "┼", "╰", "▎", "▌"]:
-        session.check(any(c["char"] == glyph for c in cells), f"Rendered frame draws {glyph}")
+    session.check(any(c["char"] == "▎" for c in cells), "Quotes and callouts stand beside a rail")
+    session.check(not any(c["char"] in "╭╮╰╯┼├┤" for c in cells), "Nothing on the page is boxed")
     for literal in ["[x]", "[!NOTE]", "```", "| :---", "**bold**", "`code`", "badge.svg", "![", "]("]:
         session.check(literal not in text, f"Rendered frame conceals {literal}")
     code = next(find_cells(cells, "code"))
@@ -899,7 +903,10 @@ def rendering(session):
     session.check(all(c["italic"] and not c["underline"] for c in diagram),
                   "An image shows its alt text, not as a link")
     header = next(find_cells(cells, "Name"))
-    session.check(all(c["bold"] for c in header), "Table header is bold")
+    session.check(all(c["bold"] or c["dim"] for c in header), "Table header stands apart from its rows")
+    column_rules = re.compile(r"─+(?:\s+─+)+")  # One per column, unlike a thematic break.
+    session.check(column_rules.fullmatch(row_of(cells, header[0]["y"] + 1).split("│")[-1].strip()),
+                  "A rule runs under each column of the table header")
     count = next(find_cells(cells, "Count"))
     number = next(chunk for chunk in find_cells(cells, "42") if chunk[0]["y"] > count[0]["y"])
     session.check(number[-1]["x"] == count[-1]["x"], "Right-aligned column ends under its header")
@@ -907,23 +914,11 @@ def rendering(session):
     page = next(find_cells(cells, "Plain"))[0]["bg"]
     beside = [c for c in cells if c["y"] == tab[0]["y"] and tab[-1]["x"] < c["x"] <= tab[-1]["x"] + 6]
     flat = bool(beside) and all(c["bg"] != page for c in beside)
-    session.check(flat or "─" in row_of(cells, tab[0]["y"]),
-                  "Code surface opens with a labelled flat edge, or a rule without a surface color")
-    if not flat:
-        # Rules have no surface to pad: the label, the code, and both rules
-        # share the code's column, and the two rules end together.
-        def rule(y):
-            return [c["x"] for c in cells if c["y"] == y and c["char"] == "─" and c["x"] >= tab[0]["x"]]
-        opening = rule(tab[0]["y"])
-        closing_row = min(c["y"] for c in cells
-                          if c["y"] > tab[0]["y"] and c["char"] == "─" and c["x"] >= tab[0]["x"])
-        closing = rule(closing_row)
-        before = [c for c in cells if c["y"] == closing_row and c["x"] < tab[0]["x"] and c["char"] == "─"]
-        code = next(find_cells(cells, "fn main"))
-        session.check(min(closing) == tab[0]["x"] == code[0]["x"] and not before,
-                      "Ruled code edges and their label start at the code's column",
-                      label=tab[0]["x"], code=code[0]["x"], closing=min(closing))
-        session.check(max(closing) == max(opening), "Ruled code edges end at the same column")
+    code = next(find_cells(cells, "fn main"))
+    rail = {c["char"] for c in cells if c["x"] == code[0]["x"] - 1 and tab[0]["y"] <= c["y"] <= code[0]["y"]}
+    session.check(flat or rail == {"│"}, "Code sits on a surface, or beside a rail without a surface color")
+    session.check(tab[0]["x"] == code[0]["x"], "The label starts at the code's column",
+                  label=tab[0]["x"], code=code[0]["x"])
     session.check(not any(c["char"] in "▄▀" for c in cells), "Code surfaces have no half-block bars")
     keyword = next(find_cells(cells, "fn"))
     name = next(find_cells(cells, "main"))
@@ -936,8 +931,7 @@ def rendering(session):
     session.check(all(c["bold"] for c in title), "Alert marker becomes a bold title")
     # The outline repeats the title on the same row; take the document's.
     heading = max(find_cells(cells, "Rendering acceptance"), key=lambda chunk: chunk[0]["x"])
-    mark = [c for c in cells if c["y"] == heading[0]["y"] and c["x"] == heading[0]["x"] - 2]
-    session.check(mark and mark[0]["char"] == "▌", "Top heading carries a margin mark")
+    session.check(heading[0]["x"] == prose["x"], "Headings start where the text starts")
     session.check(any(set(row.strip()) == {"─"} for row in document_rows(cells)),
                   "Thematic break draws a rule")
     saved_exact("Rendering never changes saved source")
@@ -945,15 +939,15 @@ def rendering(session):
     click_word(session, "apples")
     _, cells = session.capture("02-table-disclosed")
     session.check("| apples | 42 |" in session.state()["text"], "Clicking a table cell reveals its source")
-    session.check(not any(c["char"] == "╭" for c in cells), "Disclosed table draws no grid")
+    session.check(not any(column_rules.fullmatch(row.strip()) for row in document_rows(cells)),
+                  "Disclosed table draws no rule")
 
     session.key("Ctrl+r")
     _, cells = session.capture("03-source-view")
     text = session.state()["text"]
     session.check("# Rendering acceptance" in text and "```rust" in text, "Source view shows exact Markdown")
-    session.check(any(row.strip().startswith("1 # Rendering") for row in document_rows(cells)),
+    session.check(any(re.match(r" *1 +# Rendering", row) for row in document_rows(cells)),
                   "Source view numbers its lines")
-    session.check("markdown source" in text, "Status line names source view")
     session.key("Ctrl+r")
     session.call("resize", 80, 24)
     session.key("Ctrl+End")

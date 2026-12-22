@@ -1,5 +1,9 @@
-//! One-row tab strip. Keep the active document visible when the row overflows.
-use crate::{theme::chrome_palette, ui::clipped};
+//! One-row tab strip: names on the page itself, the active one bold and the
+//! others dim. Keep the active document visible when the row overflows.
+use crate::{
+    theme::{self, dim, document_style},
+    ui::clipped,
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -10,6 +14,8 @@ use unicode_width::UnicodeWidthStr;
 
 /// Unsaved documents keep this mark even when their name is clipped.
 pub(super) const DIRTY: &str = "●";
+/// Blank cells after each label. They belong to the tab before them.
+const GAP: usize = 3;
 
 pub(super) struct TabLabel {
     pub name: String,
@@ -18,10 +24,10 @@ pub(super) struct TabLabel {
 }
 
 impl TabLabel {
-    /// Indicator, icon, name, unsaved mark, and trailing space.
+    /// Icon, name, unsaved mark, and the gap after them.
     fn width(&self) -> usize {
         let icon = if self.icon.is_empty() { 0 } else { 2 };
-        1 + icon + UnicodeWidthStr::width(self.name.as_str()) + 2 * usize::from(self.dirty) + 1
+        icon + UnicodeWidthStr::width(self.name.as_str()) + 2 * usize::from(self.dirty) + GAP
     }
 }
 
@@ -43,11 +49,10 @@ pub(super) fn draw(
     if area.width == 0 || area.height == 0 || labels.is_empty() {
         return hits;
     }
-    let colors = chrome_palette();
     let rail_width = rail_width.min(area.width);
     let area = Rect::new(area.x + rail_width, area.y, area.width - rail_width, 1);
     frame.render_widget(Clear, area);
-    frame.render_widget(Block::default().style(colors.tab_inactive.style()), area);
+    frame.render_widget(Block::default().style(document_style()), area);
     let mut width = usize::from(area.width);
     if width == 0 {
         return hits;
@@ -77,10 +82,9 @@ pub(super) fn draw(
     } else {
         0
     };
-    let buffer_style = colors.tab_inactive.style();
     let mut x = area.x;
     if left > 0 {
-        frame.buffer_mut().set_string(x, area.y, "‹ ", buffer_style);
+        frame.buffer_mut().set_string(x, area.y, "‹ ", dim());
         hits.push((Rect::new(x, area.y, 2, 1), Target::Activate(start - 1)));
         x += 2;
     }
@@ -94,13 +98,12 @@ pub(super) fn draw(
         let cells = desired[index].min(available) as u16;
         let selected = index == active;
         let style = if selected {
-            colors.tab_active.style().add_modifier(Modifier::BOLD)
+            document_style().add_modifier(Modifier::BOLD)
         } else {
-            colors.tab_inactive.style()
+            dim()
         };
         let rect = Rect::new(x, area.y, cells, 1);
-        frame.render_widget(Block::default().style(style), rect);
-        draw_label(frame, rect, tab, selected, style);
+        draw_label(frame, rect, tab, style);
         hits.push((rect, Target::Activate(index)));
         last = index;
         x += cells;
@@ -108,58 +111,36 @@ pub(super) fn draw(
     if right > 0 {
         let target = (last + 1).min(labels.len() - 1);
         let rect = Rect::new(end, area.y, 2, 1);
-        frame
-            .buffer_mut()
-            .set_string(end, area.y, " ›", buffer_style);
+        frame.buffer_mut().set_string(end, area.y, " ›", dim());
         hits.push((rect, Target::Activate(target)));
     }
     if new_width > 0 {
         let x = if right > 0 { area.right() } else { x };
         let rect = Rect::new(x, area.y, new_width as u16, 1);
-        frame.buffer_mut().set_string(
-            x,
-            area.y,
-            " + ",
-            buffer_style
-                .fg(colors.sidebar_muted)
-                .add_modifier(Modifier::BOLD),
-        );
+        frame.buffer_mut().set_string(x, area.y, "+", dim());
         hits.push((rect, Target::NewDocument));
     }
     hits
 }
 
 /// The name yields space first; the unsaved mark stays visible down to a
-/// single cell, and the active indicator down to four.
-fn draw_label(frame: &mut Frame, rect: Rect, tab: &TabLabel, selected: bool, style: Style) {
-    let colors = chrome_palette();
+/// single cell.
+fn draw_label(frame: &mut Frame, rect: Rect, tab: &TabLabel, style: Style) {
+    let unsaved = document_style().fg(theme::palette().unsaved);
     let cells = usize::from(rect.width);
     let buffer = frame.buffer_mut();
-    if cells < 4 {
-        let text = if tab.dirty {
-            DIRTY.to_owned()
+    if cells <= GAP + 2 * usize::from(tab.dirty) {
+        if tab.dirty {
+            buffer.set_stringn(rect.x, rect.y, DIRTY, cells, unsaved);
         } else {
-            clipped(&tab.name, cells)
-        };
-        buffer.set_stringn(rect.x, rect.y, text, cells, style);
+            buffer.set_stringn(rect.x, rect.y, clipped(&tab.name, cells), cells, style);
+        }
         return;
     }
     let mut x = rect.x;
-    let indicator = if selected {
-        style.fg(colors.tab_indicator)
-    } else {
-        style
-    };
-    buffer.set_string(x, rect.y, if selected { "▎" } else { " " }, indicator);
-    x += 1;
-    let mut room = cells - 2 - 2 * usize::from(tab.dirty);
+    let mut room = cells - GAP - 2 * usize::from(tab.dirty);
     if !tab.icon.is_empty() && room >= 4 {
-        let icon_style = if selected {
-            style.fg(colors.tab_indicator)
-        } else {
-            style
-        };
-        buffer.set_string(x, rect.y, tab.icon, icon_style);
+        buffer.set_string(x, rect.y, tab.icon, style);
         x += 2;
         room -= 2;
     }
@@ -167,12 +148,7 @@ fn draw_label(frame: &mut Frame, rect: Rect, tab: &TabLabel, selected: bool, sty
     buffer.set_string(x, rect.y, &name, style);
     x += UnicodeWidthStr::width(name.as_str()) as u16;
     if tab.dirty {
-        let mark = if selected {
-            style.fg(colors.tab_indicator)
-        } else {
-            style.fg(colors.sidebar_muted)
-        };
-        buffer.set_string(x + 1, rect.y, DIRTY, mark);
+        buffer.set_string(x + 1, rect.y, DIRTY, unsaved);
     }
 }
 
@@ -205,11 +181,11 @@ mod tests {
             let button = hits
                 .iter()
                 .find(|(_, target)| *target == Target::NewDocument);
-            assert_eq!(button.is_some(), width >= 12, "width {width}");
+            assert_eq!(button.is_some(), width >= 13, "width {width}");
             if let Some((rect, _)) = button {
-                assert_eq!(rect.x, 9);
-                assert_eq!(terminal.backend().buffer()[(rect.x + 1, 0)].symbol(), "+");
-                assert_eq!(row(&terminal, 0..rect.x), "▎note.md ");
+                assert_eq!(rect.x, 10);
+                assert_eq!(terminal.backend().buffer()[(rect.x, 0)].symbol(), "+");
+                assert_eq!(row(&terminal, 0..rect.x), "note.md   ");
             }
         }
     }
@@ -228,7 +204,7 @@ mod tests {
             })
             .unwrap();
         let text = row(&terminal, 0..16);
-        assert!(text.starts_with("▎\u{e73e} a-rather"), "{text}");
+        assert!(text.starts_with("\u{e73e} a-rat"), "{text}");
         assert!(text.contains("… ●"), "{text}");
     }
 
@@ -276,7 +252,7 @@ mod tests {
                         .find(|(_, target)| *target == Target::NewDocument);
                     if let Some((rect, _)) = button {
                         assert_eq!(active_rect.width as usize, labels[active].width().min(34));
-                        assert_eq!(terminal.backend().buffer()[(rect.x + 1, 0)].symbol(), "+");
+                        assert_eq!(terminal.backend().buffer()[(rect.x, 0)].symbol(), "+");
                     }
                     if labels[active].dirty {
                         assert!(

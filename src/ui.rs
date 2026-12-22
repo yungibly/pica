@@ -1,8 +1,8 @@
-//! Shared drawing for floating panels: rounded frames, query prompts,
-//! selectable rows with match highlights, and key hints set into borders.
+//! Shared drawing for floating panels: a thin frame on the page's own
+//! background, query prompts, selectable rows, and quiet key hints.
 use crate::{
     projection::safe_text,
-    theme::{chrome_palette, palette},
+    theme::{self, document_style},
 };
 use pica::Document;
 use ratatui::{
@@ -15,27 +15,26 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Panels lie on the page's own background.
 pub fn surface() -> Style {
-    let colors = palette();
-    Style::default().fg(colors.chrome_text).bg(colors.chrome)
+    document_style()
 }
 
 pub fn muted() -> Style {
-    surface().fg(palette().chrome_muted)
+    theme::dim()
 }
 
 /// Clear `area` and frame it; returns the inner area.
 pub fn panel(frame: &mut Frame, area: Rect, title: &str, count: Option<&str>) -> Rect {
-    let colors = palette();
     frame.render_widget(Clear, area);
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(surface().fg(colors.border))
+        .border_style(theme::faint())
         .style(surface())
         .title(Line::from(Span::styled(
             format!(" {title} "),
-            surface().fg(colors.accent).add_modifier(Modifier::BOLD),
+            surface().add_modifier(Modifier::BOLD),
         )));
     if let Some(count) = count.filter(|_| area.width > 24) {
         block =
@@ -63,7 +62,7 @@ pub fn divider(frame: &mut Frame, area: Rect, y: u16) {
     if area.width < 2 {
         return;
     }
-    let style = surface().fg(palette().border);
+    let style = theme::faint();
     let line = format!("├{}┤", "─".repeat(usize::from(area.width - 2)));
     frame.buffer_mut().set_string(area.x, y, line, style);
 }
@@ -71,7 +70,6 @@ pub fn divider(frame: &mut Frame, area: Rect, y: u16) {
 /// A chevron, the query with its selection, or a placeholder. Returns the
 /// caret's cell, scrolling horizontally to keep it visible.
 pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str) -> (u16, u16) {
-    let colors = palette();
     let buffer = frame.buffer_mut();
     buffer.set_style(row, surface());
     if row.width < 4 {
@@ -80,8 +78,8 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
     buffer.set_string(
         row.x,
         row.y,
-        "❯",
-        surface().fg(colors.accent).add_modifier(Modifier::BOLD),
+        "›",
+        theme::accent().add_modifier(Modifier::BOLD),
     );
     let field = Rect::new(row.x + 2, row.y, row.width - 2, 1);
     let text = query.text();
@@ -99,7 +97,7 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
             field.y,
             placeholder,
             usize::from(field.width),
-            muted().add_modifier(Modifier::ITALIC),
+            muted(),
         );
     } else {
         let selection = query.selection().range();
@@ -112,7 +110,7 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
             }
             let offset = start + index;
             let style = if offset < selection.end && selection.start < offset + grapheme.len() {
-                crate::theme::highlight(surface().fg(colors.selection_text), colors.selection)
+                theme::field_selection()
             } else {
                 surface()
             };
@@ -127,24 +125,31 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
     )
 }
 
-/// A selectable row: accent bar and surface when selected, query matches
-/// emphasized, and a right-aligned hint when it fits beside the label.
-pub fn item(frame: &mut Frame, row: Rect, label: &str, hint: &str, selected: bool, query: &str) {
-    let colors = palette();
-    let chrome = chrome_palette();
+/// The surface of a list row, with the accent bar when it is selected.
+/// Returns the style its text starts from.
+pub fn row(frame: &mut Frame, row: Rect, selected: bool) -> Style {
     let base = if selected {
-        chrome.tab_active.style()
+        theme::row(surface())
     } else {
         surface()
     };
     let buffer = frame.buffer_mut();
     buffer.set_style(row, base);
+    if selected && row.width > 0 {
+        buffer.set_string(row.x, row.y, theme::BAR, base.fg(theme::palette().accent));
+    }
+    base
+}
+
+/// A selectable row: accent bar and surface when selected, query matches
+/// emphasized, and a right-aligned hint when it fits beside the label.
+pub fn item(frame: &mut Frame, area: Rect, label: &str, hint: &str, selected: bool, query: &str) {
+    let base = row(frame, area, selected);
+    let row = area;
     if row.width < 3 {
         return;
     }
-    if selected {
-        buffer.set_string(row.x, row.y, "▌", base.fg(chrome.tab_indicator));
-    }
+    let buffer = frame.buffer_mut();
     let hint_width = UnicodeWidthStr::width(hint);
     let label_width = UnicodeWidthStr::width(label);
     let show_hint = hint_width > 0 && usize::from(row.width) >= label_width + hint_width + 5;
@@ -156,31 +161,22 @@ pub fn item(frame: &mut Frame, row: Rect, label: &str, hint: &str, selected: boo
     } else {
         base
     };
-    let emphasis = match_emphasis(base);
+    let emphasis = theme::picked(base);
     let mut x = row.x + 2;
     for (grapheme, marked) in label.graphemes(true).zip(marks) {
         buffer.set_string(x, row.y, grapheme, if marked { emphasis } else { text });
         x += UnicodeWidthStr::width(grapheme) as u16;
     }
     if show_hint {
-        let style = if selected {
-            base
-        } else {
-            base.fg(colors.chrome_muted)
-        };
+        let style = quiet(base);
         buffer.set_string(row.right() - 1 - hint_width as u16, row.y, hint, style);
     }
 }
 
-/// How the letters a filter matched stand out on `base`: in the accent
-/// color, or underlined where `base` is reverse video. There an accent
-/// foreground would be drawn as a block of accent background.
-pub fn match_emphasis(base: Style) -> Style {
-    if base.add_modifier.contains(Modifier::REVERSED) {
-        base.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-    } else {
-        base.fg(palette().accent).add_modifier(Modifier::BOLD)
-    }
+/// Secondary text on a row whose style is `base`.
+pub fn quiet(base: Style) -> Style {
+    base.fg(theme::palette().muted)
+        .remove_modifier(Modifier::BOLD)
 }
 
 /// Which graphemes of `label` match the query: each word as a substring
@@ -295,7 +291,7 @@ fn key_rows<'a>(
     let mut rows = Vec::new();
     let (mut start, mut used) = (0, 0);
     for (index, (key, action)) in pairs.iter().enumerate() {
-        let needed = UnicodeWidthStr::width(*key) + UnicodeWidthStr::width(*action) + 4;
+        let needed = key_width(key, action);
         if width.saturating_sub(used) < needed {
             if width < needed {
                 return None;
@@ -303,7 +299,7 @@ fn key_rows<'a>(
             rows.push(&pairs[start..index]);
             (start, used) = (index, 0);
         }
-        used += needed + 1;
+        used += needed + KEY_GAP;
     }
     rows.push(&pairs[start..]);
     Some(rows)
@@ -392,24 +388,28 @@ pub fn dialog_frame(
     ))
 }
 
-/// Keys drawn as quiet chips followed by their action, for dialogs.
+/// Blank cells between a question's keys.
+const KEY_GAP: usize = 3;
+
+/// The cells a key and its action take, with a blank between them.
+fn key_width(key: &str, action: &str) -> usize {
+    UnicodeWidthStr::width(key) + 1 + UnicodeWidthStr::width(action)
+}
+
+/// Keys in the accent color, each followed by its action, for dialogs.
 pub fn keys(frame: &mut Frame, row: Rect, pairs: &[(&str, &str)]) {
-    let colors = palette();
-    let chip = surface()
-        .bg(chrome_palette().tab_active.background)
-        .fg(colors.chrome_text)
-        .add_modifier(Modifier::BOLD);
     let mut x = row.x;
     for (key, action) in pairs {
-        let needed = UnicodeWidthStr::width(*key) + UnicodeWidthStr::width(*action) + 4;
+        let needed = key_width(key, action);
         if usize::from(row.right().saturating_sub(x)) < needed {
             break;
         }
-        let key = format!(" {key} ");
-        frame.buffer_mut().set_string(x, row.y, &key, chip);
-        x += UnicodeWidthStr::width(key.as_str()) as u16 + 1;
-        frame.buffer_mut().set_string(x, row.y, *action, muted());
-        x += UnicodeWidthStr::width(*action) as u16 + 2;
+        let style = theme::accent().add_modifier(Modifier::BOLD);
+        let buffer = frame.buffer_mut();
+        buffer.set_string(x, row.y, *key, style);
+        let after = x + UnicodeWidthStr::width(*key) as u16 + 1;
+        buffer.set_string(after, row.y, *action, surface());
+        x += (needed + KEY_GAP) as u16;
     }
 }
 
@@ -476,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn matched_letters_stay_letters_on_a_reverse_video_row() {
+    fn a_selected_row_is_marked_without_reverse_video() {
         use ratatui::{Terminal, backend::TestBackend};
         let draw = |theme, selected| {
             crate::theme::set_theme(theme);
@@ -487,23 +487,15 @@ mod tests {
             let buffer = terminal.backend().buffer();
             (buffer[(2, 0)].style(), buffer[(6, 0)].style())
         };
-        // The terminal theme selects in reverse video: an accent foreground
-        // there would paint the matched letters as accent blocks.
-        let (matched, plain) = draw(crate::theme::Theme::Terminal, true);
-        assert!(plain.add_modifier.contains(Modifier::REVERSED));
-        assert_eq!((matched.fg, matched.bg), (plain.fg, plain.bg));
-        assert!(matched.add_modifier.contains(Modifier::UNDERLINED));
-        assert!(!plain.add_modifier.contains(Modifier::UNDERLINED));
-        // Everywhere else they take the accent color.
-        let accent = Some(palette().accent);
-        let (matched, plain) = draw(crate::theme::Theme::Terminal, false);
-        assert_eq!(matched.fg, accent);
-        assert_ne!(plain.fg, accent);
-        for selected in [false, true] {
-            let (matched, plain) = draw(crate::theme::Theme::Dark, selected);
-            assert_eq!(matched.fg, Some(palette().accent));
-            assert_ne!(plain.fg, matched.fg);
-            assert!(!matched.add_modifier.contains(Modifier::UNDERLINED));
+        for theme in [crate::theme::Theme::Terminal, crate::theme::Theme::Dark] {
+            for selected in [false, true] {
+                let (matched, plain) = draw(theme, selected);
+                assert_eq!(matched.fg, Some(theme.palette().accent));
+                assert_ne!(plain.fg, matched.fg);
+                assert_eq!(plain.bg, matched.bg);
+                assert!(!plain.add_modifier.contains(Modifier::REVERSED));
+                assert_eq!(plain.add_modifier.contains(Modifier::BOLD), selected);
+            }
         }
         crate::theme::set_theme(crate::theme::Theme::Terminal);
     }
@@ -591,7 +583,7 @@ mod tests {
                         // it, is offered: only the way out.
                         assert!(!screen.contains(title), "{context}");
                         for (key, action) in keys_row.iter().filter(|(key, _)| *key != "Esc") {
-                            let chip = format!(" {key}  {action}");
+                            let chip = format!("{key} {action}");
                             assert!(!screen.contains(&chip), "{chip:?} in {context}");
                         }
                     }
@@ -619,7 +611,8 @@ mod tests {
         assert!(!question_fits(Rect::new(0, 0, 44, 12), &body, replace, 78));
         assert!(question_fits(Rect::new(0, 0, 44, 16), &body, replace, 78));
         assert!(question_fits(Rect::new(0, 0, 80, 9), &body, replace, 78));
-        assert_eq!(key_rows(replace, 36).map(|rows| rows.len()), Some(3));
+        assert_eq!(key_rows(replace, 30).map(|rows| rows.len()), Some(3));
+        assert_eq!(key_rows(replace, 36).map(|rows| rows.len()), Some(2));
         assert_eq!(key_rows(replace, 52).map(|rows| rows.len()), Some(1));
         assert_eq!(key_rows(replace, 20), None);
     }

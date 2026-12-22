@@ -461,7 +461,6 @@ impl Browser {
     /// The listing's prompt: the folder, then the filter being typed, as
     /// one path. The folder gives way from its left when room is short.
     fn draw_filter(&self, frame: &mut Frame, field: Rect) {
-        let colors = crate::theme::palette();
         let buffer = frame.buffer_mut();
         buffer.set_style(field, ui::surface());
         if field.width < 4 {
@@ -470,8 +469,8 @@ impl Browser {
         buffer.set_string(
             field.x,
             field.y,
-            "❯",
-            ui::surface().fg(colors.accent).add_modifier(Modifier::BOLD),
+            "›",
+            crate::theme::accent().add_modifier(Modifier::BOLD),
         );
         let room = usize::from(field.width) - 3;
         let filter = ui::clipped_suffix(&safe_text(&self.filter), room);
@@ -495,12 +494,7 @@ impl Browser {
         if self.filter.is_empty()
             && usize::from(field.right().saturating_sub(x)) > PLACEHOLDER.len() + 2
         {
-            buffer.set_string(
-                x + 1,
-                field.y,
-                PLACEHOLDER,
-                ui::muted().add_modifier(Modifier::ITALIC),
-            );
+            buffer.set_string(x + 1, field.y, PLACEHOLDER, ui::muted());
         }
         frame.set_cursor_position((x.min(field.right() - 1), field.y));
     }
@@ -539,13 +533,12 @@ impl Browser {
         };
         let inner = ui::panel(frame, popup, "Open file", Some(&count));
         let colors = crate::theme::palette();
-        let chrome = crate::theme::chrome_palette();
         let field = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1);
         if self.path_focus {
             self.path_map = Some(draw_field(
                 frame,
                 field,
-                "❯ ",
+                "› ",
                 &self.path,
                 Focus::Query,
                 true,
@@ -570,11 +563,7 @@ impl Browser {
             if x + cells > inner.right() {
                 break;
             }
-            let style = if on {
-                chrome.tab_active.style().add_modifier(Modifier::BOLD)
-            } else {
-                ui::surface().bg(chrome.tab_inactive.background)
-            };
+            let style = if on { ui::surface() } else { ui::muted() };
             frame.buffer_mut().set_string(x, inner.y + 1, &label, style);
             self.hits.push((Rect::new(x, inner.y + 1, cells, 1), hit));
             x += cells + 1;
@@ -598,16 +587,8 @@ impl Browser {
             let entry = &self.entries[*index];
             let rect = Rect::new(inner.x, inner.y + 2 + row as u16, inner.width, 1);
             let selected = position == self.selected && !self.path_focus;
-            let base = if selected {
-                chrome.tab_active.style()
-            } else {
-                ui::surface()
-            };
+            let base = ui::row(frame, rect, selected);
             let buffer = frame.buffer_mut();
-            buffer.set_style(rect, base);
-            if selected {
-                buffer.set_string(rect.x, rect.y, "▌", base.fg(chrome.tab_indicator));
-            }
             let icon = if icons == crate::icons::IconSet::Plain {
                 ""
             } else if entry.directory {
@@ -615,10 +596,7 @@ impl Browser {
             } else {
                 icons.path(&entry.path)
             };
-            // A folder takes the accent color, except on a reverse-video
-            // row, where that would turn its name into an accent block.
-            let reversed = base.add_modifier.contains(Modifier::REVERSED);
-            let style = if entry.directory && !reversed {
+            let style = if entry.directory {
                 base.fg(colors.accent)
             } else {
                 base
@@ -641,7 +619,7 @@ impl Browser {
             );
             // The letters the filter matched stand out, as in the palette.
             let marks = ui::highlights(&name, &self.filter);
-            let emphasis = ui::match_emphasis(base);
+            let emphasis = crate::theme::picked(base);
             for (grapheme, marked) in name.graphemes(true).zip(marks) {
                 let marked = marked && !self.filter.is_empty();
                 buffer.set_string(x, rect.y, grapheme, if marked { emphasis } else { style });

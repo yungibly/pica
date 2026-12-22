@@ -1,7 +1,6 @@
 //! Search decoration for visible, source-mapped glyphs; no layout or edits.
 use std::ops::Range;
 
-use crate::theme::palette;
 use ratatui::style::{Modifier, Style};
 
 /// Apply search/selection styling to one visible glyph's source span.
@@ -11,8 +10,7 @@ use ratatui::style::{Modifier, Style};
 /// range while the search panel is closed; ordinary source selection remains.
 /// Concealed syntax has no visible glyph to pass here and stays concealed.
 ///
-/// Precedence: a current active match gets a bright background plus bold and
-/// underline; any other selected text takes the theme's selection surface;
+/// Precedence: the current match gets a solid background and bold text; any other selected text takes the theme's selection surface;
 /// inactive matches get a quiet background; everything else keeps base styling.
 /// Match colors override foreground/background to keep contrast independent of
 /// Markdown token colors. Other Markdown modifiers survive, except DIM and
@@ -41,20 +39,13 @@ pub fn style_match(
                     .is_some_and(|index| matches[index] == *active)
         });
     if active_match {
-        return base
-            .fg(palette().search_active_text)
-            .bg(palette().search_active)
-            .remove_modifier(Modifier::REVERSED | Modifier::DIM)
-            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+        return crate::theme::found(base, true);
     }
     if selected {
         return crate::theme::selected(base);
     }
     if matched {
-        return base
-            .fg(palette().search_text)
-            .bg(palette().search)
-            .remove_modifier(Modifier::REVERSED | Modifier::DIM);
+        return crate::theme::found(base, false);
     }
     base.remove_modifier(Modifier::REVERSED)
 }
@@ -95,16 +86,8 @@ mod tests {
         let active = style_match(base, &(9..12), true, &matches, Some(&matches[1]));
         assert_ne!(inactive.bg, active.bg);
         assert_ne!(inactive.fg, active.fg);
-        assert!(
-            active
-                .add_modifier
-                .contains(Modifier::BOLD | Modifier::UNDERLINED)
-        );
-        assert!(
-            !inactive
-                .add_modifier
-                .intersects(Modifier::BOLD | Modifier::UNDERLINED)
-        );
+        assert!(active.add_modifier.contains(Modifier::BOLD));
+        assert!(!inactive.add_modifier.contains(Modifier::BOLD));
         assert!(
             !active
                 .add_modifier
