@@ -26,6 +26,17 @@ thread_local! {
     static REPORTED: Cell<Option<Reported>> = const { Cell::new(None) };
     /// Counts the changes, so that a view can tell it was styled before one.
     static CHANGES: Cell<u32> = const { Cell::new(0) };
+    static COLORLESS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Draw the terminal theme without colors, as `NO_COLOR` asks. A theme the
+/// user chose by name is a wish for colors and keeps them.
+pub fn set_colorless(on: bool) {
+    COLORLESS.set(on);
+}
+
+pub fn colorless() -> bool {
+    COLORLESS.get()
 }
 
 /// Identifies the colors in use, for whatever is styled ahead of drawing.
@@ -147,6 +158,9 @@ pub fn settle(buffer: &mut Buffer) {
                 cell.modifier.insert(Modifier::DIM);
             }
         }
+        if colorless() {
+            drain(buffer);
+        }
         return;
     };
     let mut known: Vec<((Color, bool), Color)> = Vec::new();
@@ -165,6 +179,21 @@ pub fn settle(buffer: &mut Buffer) {
     for cell in &mut buffer.content {
         cell.fg = emit(cell.fg, false);
         cell.bg = emit(cell.bg, true);
+    }
+}
+
+/// Say with weight, reverse video and underlines what colors said. All that
+/// has a background of its own here are the matches of a search.
+fn drain(buffer: &mut Buffer) {
+    let current = terminal_palette().search_active;
+    for cell in &mut buffer.content {
+        if cell.bg == current {
+            cell.modifier.insert(Modifier::BOLD | Modifier::REVERSED);
+        } else if cell.bg != Color::Reset {
+            cell.modifier.insert(Modifier::BOLD | Modifier::UNDERLINED);
+        }
+        cell.fg = Color::Reset;
+        cell.bg = Color::Reset;
     }
 }
 
@@ -208,17 +237,23 @@ impl Reported {
         if self.truecolor {
             return color;
         }
-        nearest(color, surface, explicit(self.report.background))
+        nearest(color, surface, &self.report)
     }
 }
 
 /// The nearest of the 256 colors that every such terminal agrees on. They are
 /// coarse, so a surface has to stay about as light as it was meant to be, yet
-/// not vanish into the page, and ink has to stand out about as much.
-fn nearest(color: Color, surface: bool, page: Color) -> Color {
+/// not vanish into the page nor take from the text on it, and ink has to stand
+/// out about as much. Any stricter about the light, and a pale tint would turn
+/// into a loud one.
+fn nearest(color: Color, surface: bool, report: &Report) -> Color {
+    let page = explicit(report.background);
+    let text = explicit(report.foreground);
     let fits = |candidate: Color| {
         if surface {
-            contrast(candidate, color) <= 1.1 && contrast(candidate, page) >= 1.05
+            contrast(candidate, color) <= 1.2
+                && contrast(candidate, page) >= 1.05
+                && contrast(candidate, text) >= 0.9 * contrast(color, text)
         } else {
             contrast(candidate, page) >= 0.9 * contrast(color, page)
         }
@@ -347,6 +382,51 @@ mod tests {
             hard.len(),
             hard.join("\n")
         );
+    }
+
+    #[test]
+    fn a_pale_selection_stays_pale_in_256_colors() {
+        let selection = Color::Rgb(0xaa, 0xc7, 0xe7);
+        let report = Report {
+            foreground: [0x24, 0x29, 0x32],
+            background: [0xf5, 0xf3, 0xed],
+            palette: [None; 16],
+        };
+        // Not 116, a turquoise about as light as it.
+        assert_eq!(nearest(selection, true, &report), Color::Indexed(152));
+        assert_eq!(cube(152), Color::Rgb(0xaf, 0xd7, 0xd7));
+    }
+
+    #[test]
+    fn without_colors_every_mark_still_shows() {
+        set_theme(Theme::Terminal);
+        set_colorless(true);
+        let p = Theme::Terminal.palette();
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 1));
+        let page = document_style();
+        for (x, style) in [
+            page,
+            page.fg(p.heading).add_modifier(Modifier::BOLD),
+            page.fg(p.muted),
+            crate::theme::selected(page.fg(p.link)),
+            crate::theme::found(page, true),
+            crate::theme::found(page, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buffer.set_string(x as u16, 0, "x", style);
+        }
+        settle(&mut buffer);
+        set_colorless(false);
+        let mut looks = Vec::new();
+        for cell in &buffer.content {
+            assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+            assert!(!looks.contains(&cell.modifier), "{:?}", cell.modifier);
+            looks.push(cell.modifier);
+        }
+        assert!(looks[3].contains(Modifier::REVERSED));
+        assert!(looks[4].contains(Modifier::REVERSED));
     }
 
     #[test]

@@ -147,6 +147,10 @@ impl Drop for TerminalGuard {
 /// behind; a closed window keeps the unsaved edits to files, and only those.
 /// Returns whether the user quit.
 pub fn run(app: &mut App) -> io::Result<bool> {
+    // Crossterm would answer NO_COLOR by sending every change of color as a
+    // reset of all attributes, and selected text would look like any other.
+    crossterm::style::force_color_output(true);
+    theme::set_colorless(env("NO_COLOR").is_some_and(|value| !value.is_empty()));
     let guard = TerminalGuard::new();
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;
@@ -196,6 +200,7 @@ fn edit(
         }
         // The first frame is out before anything is asked.
         if theme::current_theme() == theme::Theme::Terminal
+            && !theme::colorless()
             && let Some(question) = colors.question(redraw, Instant::now())
         {
             let output = terminal.backend_mut();

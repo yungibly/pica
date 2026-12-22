@@ -113,15 +113,22 @@ fn part(event: &Event) -> Part {
 
 impl Colors {
     /// Terminals known to print such a question instead of reading it are
-    /// never asked.
+    /// never asked, nor are those that say they have too few colors for the
+    /// shades that would follow from the answer.
     pub fn new(env: impl Fn(&str) -> Option<String>) -> Self {
         let term = env("TERM").unwrap_or_default();
         let deaf = term.is_empty()
             || ["linux", "dumb", "cons25", "eterm"]
                 .iter()
                 .any(|name| term.starts_with(name));
+        let few = ["-8color", "-16color"]
+            .iter()
+            .any(|name| term.ends_with(name))
+            || ["vt1", "vt2", "vt3", "vt4", "vt5", "ansi"]
+                .iter()
+                .any(|name| term.starts_with(name));
         Self {
-            allowed: cfg!(unix) && !deaf,
+            allowed: cfg!(unix) && !deaf && (!few || truecolor(env)),
             asked: None,
             waiting: false,
             state: State::Idle,

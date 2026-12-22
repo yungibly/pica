@@ -398,6 +398,21 @@ fn colors_are_asked_for_after_the_first_frame_and_never_waited_for() {
 }
 
 #[test]
+fn no_color_leaves_every_other_attribute_alone() {
+    let mut session = Session::start_with("# Title\n\ntext\n", None, |command| {
+        over_ssh(command);
+        command.env("NO_COLOR", "1");
+    });
+    assert!(count(&session.transcript, b"\x1b[1m") > 0, "a bold title");
+    session.send(b"\x1b[1;2B");
+    session.until("a selection", |s| count(&s.transcript, b"\x1b[7m") > 0);
+    for color in [b"[38;".as_slice(), b"[48;", b";48;", b"[;m", b"]10;?"] {
+        assert_eq!(count(&session.transcript, color), 0, "{color:?}");
+    }
+    session.finish();
+}
+
+#[test]
 fn answers_about_colors_never_become_text_however_they_are_split() {
     let last = COLORS.len() - 1;
     for split in [1, 2, 3, 4, 5, 9, 24, 25, 26, 27, last - 24, last] {

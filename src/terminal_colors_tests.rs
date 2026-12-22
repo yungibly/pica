@@ -183,8 +183,8 @@ fn the_question_is_asked_once_and_again_only_after_a_long_pause() {
     assert_eq!(colors.question(true, start), None);
     assert_eq!(colors.question(false, later), None);
     assert!(colors.question(true, later).is_some());
-    for term in ["", "linux", "dumb"] {
-        let mut colors = Colors::new(|_| Some(term.into()));
+    for term in ["", "linux", "dumb", "xterm-16color", "vt220"] {
+        let mut colors = Colors::new(|name| (name == "TERM").then(|| term.into()));
         assert_eq!(colors.question(false, start), None);
         assert_eq!(feed(&mut colors, "\x1b]1", start), events("\x1b]1"));
     }
