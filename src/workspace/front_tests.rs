@@ -351,3 +351,23 @@ fn the_last_search_goes_along_to_every_other_tab() {
     assert_eq!(app.tabs.len(), 2);
     assert_eq!(app.editor().last_query(), "dog");
 }
+
+#[test]
+fn a_line_that_is_no_number_is_said_plainly_and_not_in_red() {
+    let mut app = with_text("one\ntwo\n");
+    ctrl(&mut app, 'g');
+    typed(&mut app, "x");
+    key(&mut app, KeyCode::Enter, NONE);
+    assert!(draw(&mut app).contains("Enter a line, or line:column"));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let red = crate::theme::palette().warning;
+    let buffer = terminal.backend().buffer();
+    assert!(buffer.content().iter().all(|cell| cell.fg != red));
+    // Correcting it takes the remark away.
+    key(&mut app, KeyCode::Backspace, NONE);
+    typed(&mut app, "2");
+    assert!(!draw(&mut app).contains("Enter a line"));
+    key(&mut app, KeyCode::Enter, NONE);
+    assert_eq!(app.editor().document.selection().range(), 4..4);
+}
