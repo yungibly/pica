@@ -61,13 +61,13 @@ fn a_clean_buffer_follows_its_file_and_says_so_briefly() {
     // A notice, not a problem: it names what happened and how to go back.
     let line = status(&mut app);
     assert!(
-        line.starts_with(" Changed on disk: reloaded · Ctrl+Z restores the previous text"),
+        line.contains("  Changed on disk: reloaded · Ctrl+Z restores the previous text"),
         "{line}"
     );
     assert!(!app.message_is_error && !line.contains("Esc"), "{line}");
     assert!(!app.check_external_change());
     press(&mut app, KeyCode::Right);
-    assert!(status(&mut app).starts_with(" notes.md "));
+    assert!(status(&mut app).starts_with("notes.md "));
     // It is the file's own baseline now: a save is a no-op, not a conflict.
     key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(!app.message_is_error);
@@ -133,7 +133,7 @@ fn the_readers_place_survives_a_reload() {
     assert_eq!(caret_row(&app), on_screen);
     // The gutter counts three more lines; the text on the row is the same.
     let numbered = |row: &str| {
-        let (number, text) = row.trim_start().split_once(' ').unwrap();
+        let (number, text) = row.trim_start().split_once("  ").unwrap();
         (number.parse::<usize>().unwrap(), text.to_owned())
     };
     let (was, now) = (numbered(&first_row), numbered(&row(&mut app, 1)));
@@ -347,7 +347,7 @@ fn undone_edits_are_not_dropped_by_a_change_on_disk() {
     assert!(app.document.can_redo());
     let line = status(&mut app);
     assert!(
-        line.starts_with(" Disk file changed; not reloaded, so Ctrl+Y can still redo"),
+        line.contains("  Disk file changed; not reloaded, so Ctrl+Y can still redo"),
         "{line}"
     );
     assert!(app.message_is_error);
@@ -487,7 +487,7 @@ fn a_file_just_emptied_is_given_a_second_to_be_filled_again() {
     write_aged(&path, "", moment);
     assert!(!app.check_external_change());
     assert_eq!(app.document.text(), source);
-    assert!(status(&mut app).starts_with(" notes.md "));
+    assert!(status(&mut app).starts_with("notes.md "));
     assert!(!app.document.can_undo());
     // Filled: the new text arrives where the reader is, and the document
     // was never shown empty.

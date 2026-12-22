@@ -95,6 +95,7 @@ enum Lexer {
 
 impl Language {
     /// Human display name, e.g. "Rust", "C++", "JavaScript", "Shell", "JSON".
+    #[cfg(test)]
     pub fn name(&self) -> &'static str {
         self.name
     }
@@ -102,6 +103,11 @@ impl Language {
     /// One Nerd Font glyph of terminal width 1 (nvim-web-devicons conventions).
     pub fn icon(&self) -> &'static str {
         self.icon
+    }
+
+    /// Whether its text is mostly sentences, which read best when wrapped.
+    pub fn is_prose(&self) -> bool {
+        matches!(self.lexer, Lexer::Markdown)
     }
 
     /// Detect by exact file name, then by case-insensitive extension. Plain

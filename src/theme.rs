@@ -90,9 +90,8 @@ pub struct Palette {
     /// Quiet structural ink for rules, table grids, and indent guides.
     pub faint: Color,
     pub list_marker: Color,
-    /// Heading ink by level, each readable on its own band and the page.
-    pub headings: [Color; 6],
-    pub heading_bands: [Color; 6],
+    /// Marks a document with unsaved changes.
+    pub unsaved: Color,
     /// GitHub alert kinds: note, tip, important, warning, caution.
     pub callouts: [Color; 5],
     pub syntax: Syntax,
@@ -168,8 +167,7 @@ fn terminal_palette() -> Palette {
         cursorline: Reset,
         faint: DarkGray,
         list_marker: Cyan,
-        headings: [Magenta, Cyan, Green, Reset, Reset, DarkGray],
-        heading_bands: [Reset; 6],
+        unsaved: Cyan,
         callouts: [Cyan, Green, Magenta, Red, Red],
         syntax: Syntax {
             comment: DarkGray,
@@ -194,23 +192,7 @@ fn terminal_palette() -> Palette {
 /// The original hand-tuned pair; only surfaces behind headings are mixed.
 fn sage_palettes() -> [Palette; 2] {
     let dark = Color::Rgb(28, 33, 31);
-    let dark_headings = [
-        Color::Rgb(184, 217, 155), // leaf
-        Color::Rgb(142, 200, 185), // teal
-        Color::Rgb(223, 195, 140), // sand
-        Color::Rgb(165, 189, 224), // sky
-        Color::Rgb(211, 169, 207), // heather
-        Color::Rgb(226, 164, 133), // terracotta
-    ];
     let light = Color::Rgb(248, 246, 237);
-    let light_headings = [
-        Color::Rgb(58, 100, 42),
-        Color::Rgb(33, 102, 88),
-        Color::Rgb(126, 91, 22),
-        Color::Rgb(47, 90, 146),
-        Color::Rgb(117, 66, 116),
-        Color::Rgb(147, 74, 42),
-    ];
     [
         Palette {
             background: dark,
@@ -238,8 +220,7 @@ fn sage_palettes() -> [Palette; 2] {
             cursorline: Color::Rgb(35, 41, 38),
             faint: Color::Rgb(78, 92, 81),
             list_marker: Color::Rgb(142, 200, 185),
-            headings: dark_headings,
-            heading_bands: [dark; 6],
+            unsaved: Color::Rgb(230, 192, 123),
             callouts: [
                 Color::Rgb(147, 194, 227),
                 Color::Rgb(171, 210, 145),
@@ -291,8 +272,7 @@ fn sage_palettes() -> [Palette; 2] {
             cursorline: Color::Rgb(240, 238, 227),
             faint: Color::Rgb(172, 181, 160),
             list_marker: Color::Rgb(33, 102, 88),
-            headings: light_headings,
-            heading_bands: [light; 6],
+            unsaved: Color::Rgb(158, 100, 12),
             callouts: [
                 Color::Rgb(47, 90, 146),
                 Color::Rgb(72, 112, 40),
@@ -557,14 +537,6 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
         ansi[4],
     );
     let orange = mix(ansi[1], ansi[3], 450);
-    let tints = [ansi[4], ansi[5], ansi[6], ansi[2], ansi[3], orange];
-    // Headings sit on the page itself: a margin mark and colored ink, not a
-    // full-width band.
-    let heading_bands = [background; 6];
-    let mut headings = tints;
-    for heading in &mut headings {
-        *heading = readable(*heading, &[background], text);
-    }
     Palette {
         background,
         foreground,
@@ -575,13 +547,13 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
         active,
         field: background,
         accent: readable(ansi[4], &[chrome, active, background], text),
-        heading: readable(ansi[5], &[background], text),
+        heading: readable(ansi[4], &[background], text),
         link: readable(ansi[6], &[background], text),
         code: readable(ansi[3], &[code_background, background], text),
         code_background,
         quote: readable(mix(ansi[8], foreground, 450), &[background], text),
         border: mix(foreground, chrome, 600),
-        warning: readable(ansi[1], &[chrome], text),
+        warning: readable(ansi[1], &[chrome, background], text),
         search,
         search_text: readable(foreground, &[search], text),
         search_active,
@@ -595,8 +567,7 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
         cursorline: cursorline(background, foreground),
         faint: readable_at(mix(foreground, background, 700), &[background], text, 1.8),
         list_marker: readable(ansi[6], &[background], text),
-        headings,
-        heading_bands,
+        unsaved: readable_at(ansi[3], &[background], text, 3.0),
         callouts: [ansi[4], ansi[2], ansi[5], ansi[3], ansi[1]].map(|color| page(color, &[])),
         syntax: Syntax {
             comment: page(mix(ansi[8], foreground, 250), &[code_background]),
@@ -729,6 +700,7 @@ mod tests {
                 ("focus", p.accent, p.chrome),
                 ("active tab", p.accent, p.active),
                 ("warning", p.warning, p.chrome),
+                ("problem", p.warning, p.background),
                 ("match", p.search_text, p.search),
                 ("active match", p.search_active_text, p.search_active),
             ] {
@@ -781,13 +753,7 @@ mod tests {
                     assert!(ratio >= 4.5, "{name} syntax {role}: {ratio:.2}");
                 }
             }
-            for (level, (ink, band)) in p.headings.iter().zip(p.heading_bands).enumerate() {
-                for surface in [p.background, band] {
-                    let ratio = contrast(*ink, surface);
-                    assert!(ratio >= 4.5, "{name} h{}: {ratio:.2}", level + 1);
-                }
-                assert!(contrast(p.foreground, band) >= 4.5, "{name} band text");
-            }
+            assert!(contrast(p.unsaved, p.background) >= 3.0, "{name} unsaved");
             for color in p.callouts {
                 assert!(contrast(color, p.background) >= 4.5, "{name} callout");
             }
@@ -950,7 +916,6 @@ mod tests {
         assert!(Theme::all().all(Theme::is_rgb));
         let p = Theme::Terminal.palette();
         assert_eq!((p.foreground, p.background), (Color::Reset, Color::Reset));
-        assert!(p.heading_bands.iter().all(|band| *band == Color::Reset));
         set_theme(Theme::Terminal);
         let selected = selected(Style::default().fg(Color::Blue));
         assert!(
