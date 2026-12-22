@@ -536,6 +536,27 @@ fn a_failed_save_says_so_in_a_sentence() {
 }
 
 #[test]
+fn enter_saves_nothing_while_the_window_is_too_small_to_show_the_path() {
+    let dir = scratch();
+    let path = dir.path().join("new.md");
+    let mut app = saving("my text\n", &path);
+    for (width, height) in [(23, 9), (60, 4)] {
+        let text = screen(&mut app, width, height);
+        assert!(text.contains("Resize"), "{width}x{height}: {text}");
+        press(&mut app, KeyCode::Enter);
+        assert!(!path.exists() && app.saving_as() && app.document.is_dirty());
+    }
+    // Three rows are enough for it.
+    let text = screen(&mut app, 60, 5);
+    assert!(
+        text.contains("Save as") && text.contains("new.md"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "my text\n");
+}
+
+#[test]
 fn a_question_cut_short_by_a_small_window_cannot_be_answered() {
     let dir = scratch();
     let other = dir.path().join("other.md");

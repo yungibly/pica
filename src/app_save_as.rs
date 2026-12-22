@@ -34,6 +34,8 @@ pub(super) struct SaveAs {
     /// Whether the last frame showed the whole question. An unseen question
     /// is never answered.
     question_visible: Cell<bool>,
+    /// The window was too small for the field when it was last drawn.
+    unseen: Cell<bool>,
     completions: Completions,
     /// Why the last attempt did not save. It belongs to the dialog and goes
     /// when the path is edited or the dialog closes.
@@ -46,6 +48,7 @@ impl Default for SaveAs {
             path: Document::new(""),
             question: None,
             question_visible: Cell::new(false),
+            unseen: Cell::new(false),
             completions: Completions::Quiet,
             problem: String::new(),
         }
@@ -200,7 +203,13 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Enter if !keys::commanded(&key) => return self.save_as_submit(quit_after),
+            // Nothing is saved to a path that is not on screen.
+            KeyCode::Enter if !keys::commanded(&key) => {
+                if !self.save_as.unseen.get() {
+                    self.save_as_submit(quit_after);
+                }
+                return;
+            }
             KeyCode::Tab if !keys::commanded(&key) => return self.save_as_complete(),
             _ => {}
         }
@@ -443,13 +452,15 @@ impl App {
             .map(|text| Span::styled(text, ui::muted()))
         }
         .map(Line::from);
-        let Some(area) = ui::field_frame(
+        let area = ui::field_frame(
             frame,
             "Save as",
             note.as_ref(),
             "tab complete · ⏎ save · esc cancel",
             78,
-        ) else {
+        );
+        state.unseen.set(area.is_none());
+        let Some(area) = area else {
             return;
         };
         draw_field(

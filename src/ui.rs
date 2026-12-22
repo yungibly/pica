@@ -380,7 +380,7 @@ pub fn field_frame(
     /// Rows a note may take.
     const MOST: u16 = 2;
     let area = frame.area();
-    if !dialog_fits(area) {
+    if area.width < 24 || area.height < 3 + MOST {
         resize_notice(frame);
         return None;
     }
