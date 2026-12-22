@@ -397,61 +397,22 @@ fn links_never_read_anything_but_regular_files() {
 }
 
 #[test]
-fn the_status_line_says_where_the_link_under_the_caret_leads() {
-    let long = format!("https://example.com/{}", "segment/".repeat(20));
-    let source = format!(
-        "# Notes\n\nSee [the site](https://example.com/docs) and [a reference][ref] and [far]({long}).\n\nPlain words here.\n\n[ref]: https://ref.example/target\n"
-    );
-    let (_directory, mut app) = workspace("notes.md", &source);
-    let plain = status(&mut app);
-    assert!(
-        plain.contains("Ctrl+G help") && !plain.contains('→'),
-        "{plain}"
-    );
+fn the_bottom_line_stays_quiet_on_a_link_and_names_where_one_leads_when_followed() {
+    let source = "# Notes\n\nSee [the site](https://example.com/docs).\n";
+    let (_directory, mut app) = workspace("notes.md", source);
     caret(&mut app, "the site", 2);
     let row = status(&mut app);
-    assert!(row.contains("→ https://example.com/docs"), "{row}");
-    assert!(row.contains("Alt+L opens"), "{row}");
-    assert!(row.contains("notes.md") && row.contains("Ln 3"), "{row}");
-    // A reference link's destination is somewhere else in the file.
-    caret(&mut app, "a reference", 2);
-    let row = status(&mut app);
-    assert!(row.contains("→ https://ref.example/target"), "{row}");
-    // A long destination is cut short, never run over the document's name.
-    caret(&mut app, "[far]", 2);
-    let row = status(&mut app);
-    assert!(
-        row.contains("→ https://example.com/segment/") && row.contains('…'),
-        "{row}"
-    );
-    assert!(
-        row.contains("notes.md") && row.trim_end().ends_with("Alt+L opens"),
-        "{row}"
-    );
-    // Off the link the usual status returns, and a notice still wins.
-    caret(&mut app, "Plain words", 2);
-    assert_eq!(
-        status(&mut app),
-        plain.replace("Ln 1, Col 1", "Ln 5, Col 3")
-    );
-    caret(&mut app, "the site", 2);
+    assert!(row.starts_with("notes.md  "), "{row}");
+    assert!(row.ends_with("  3:8"), "{row}");
+    assert!(!row.contains("example.com"), "{row}");
     follow(&mut app);
     let row = status(&mut app);
-    assert!(
-        row.contains("Opening https://example.com/docs") && !row.contains('→'),
-        "{row}"
-    );
+    assert!(row.contains("Opening https://example.com/docs"), "{row}");
     assert_eq!(opened(), ["https://example.com/docs"]);
-    // The key named is the one that works now.
+    // The key that works is the one `keys.conf` gives.
     let (bindings, problems) = bindings::Bindings::parse("alt+o = open-link\n");
     assert!(problems.is_empty(), "{problems:?}");
     app.bindings = bindings;
-    key(&mut app, KeyCode::Left, KeyModifiers::NONE);
-    let row = status(&mut app);
-    assert!(
-        row.contains("Alt+O opens") && !row.contains("Alt+L"),
-        "{row}"
-    );
     key(&mut app, KeyCode::Char('o'), KeyModifiers::ALT);
     assert_eq!(opened(), ["https://example.com/docs"]);
     // Destinations never put control characters on screen.
