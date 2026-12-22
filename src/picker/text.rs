@@ -102,6 +102,11 @@ impl Text {
         self.search.busy()
     }
 
+    /// Whether nothing has been found for so long that it is worth saying.
+    pub fn slow(&self) -> bool {
+        self.search.slow()
+    }
+
     /// Whether the rows are still those of the query before.
     pub fn stale(&self) -> bool {
         self.search.stale()
