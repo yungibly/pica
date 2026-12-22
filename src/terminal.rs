@@ -226,20 +226,37 @@ impl Input {
             && colors.expected(Instant::now())
         {
             use std::os::fd::AsRawFd;
+            const MOMENT: Duration = Duration::from_millis(1);
             // Crossterm would sit out its wait although that answer came, so
             // the wait is here. It does not end for a new window size, and
             // is kept short for that.
             const STEP: Duration = Duration::from_millis(50);
             let keys = keys.as_raw_fd();
-            if !self.more {
-                closing::readable(keys, most.min(STEP));
+            let ready = self.more || closing::readable(keys, most.min(STEP));
+            let mut before = closing::unread(keys);
+            if ready && !self.more {
+                // What comes between the count and the reading would be
+                // missed, and answers come close together.
+                for _ in 0..10 {
+                    std::thread::sleep(MOMENT);
+                    let settled = before == closing::unread(keys);
+                    before = closing::unread(keys);
+                    if settled {
+                        break;
+                    }
+                }
             }
-            let before = closing::unread(keys);
-            self.more = event::poll(Duration::from_millis(1))?;
+            // With nothing there, this only asks for a new window size.
+            self.more = event::poll(if ready { MOMENT } else { MOMENT / 10 })?;
             self.tally
                 .taken(before.saturating_sub(closing::unread(keys)));
-            if !self.more && self.tally.kept() {
-                colors.named();
+            // When the machine is busy, Crossterm's time can be up before it
+            // looks at what it has. So it is asked twice.
+            if ready && !self.more {
+                self.more = event::poll(MOMENT)?;
+                if !self.more && self.tally.kept() {
+                    colors.named();
+                }
             }
             return Ok(self.more);
         }

@@ -591,6 +591,30 @@ fn answers_that_come_while_quitting_do_not_reach_the_shell() {
     }
 }
 
+/// The answers come one by one, and the last is one that Crossterm swallows.
+#[test]
+fn nothing_is_expected_after_the_last_answer() {
+    // A busy machine may spoil a few tries.
+    let mut settled = 0;
+    for _ in 0..10 {
+        let mut session = Session::start("text\n");
+        session.talks = false;
+        session.until("question", |s| count(&s.transcript, NAME) == 1);
+        for answer in COLORS.split_inclusive(|byte| *byte == 0x07).chain([NAMED]) {
+            session.send(answer);
+            thread::sleep(Duration::from_micros(100));
+        }
+        thread::sleep(Duration::from_millis(100));
+        session.talks = true;
+        session.send(QUIT);
+        session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        // It would ask once more before it leaves.
+        settled += usize::from(count(&session.transcript, STATUS) == 0);
+        session.left_in_order(EXITED);
+    }
+    assert!(settled >= 7, "{settled}");
+}
+
 #[test]
 fn quitting_does_not_wait_for_a_terminal_that_keeps_its_colors_to_itself() {
     let mut session = Session::start("text\n");
