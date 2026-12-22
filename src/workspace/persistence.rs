@@ -227,6 +227,7 @@ impl Workspace {
         // message leaves once it has had its time.
         let idle = self.editor_mut().expire_message() | (self.sidebar.held && !self.typing());
         let idle = self.tick_picker() | idle;
+        let idle = self.editor_mut().pull_on(Instant::now()) | idle;
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             return idle;
         }

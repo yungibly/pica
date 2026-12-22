@@ -203,6 +203,7 @@ impl Workspace {
     pub fn patience(&self) -> Duration {
         match &self.files.picker {
             Some(picker) if picker.busy() => Duration::from_millis(10),
+            _ if self.editor().pulling() => crate::app::PULL_STEP,
             _ => Duration::from_millis(200),
         }
     }

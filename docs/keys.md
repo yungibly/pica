@@ -172,7 +172,7 @@ indentation. The whole change is one undo step.
 | PageUp / PageDown | Scroll a screen. The caret moves with the view and keeps its row on screen; at either end of the file it goes on to the first or last line. |
 | Ctrl+G or Ctrl+L | Go to a line, or `line:column` |
 | Ctrl+A | Select all |
-| Click, Shift+click, drag | Place the caret, extend the selection to the pointer, select |
+| Click, Shift+click, drag | Place the caret, extend the selection to the pointer, select. A click on a line number goes to the start of that line. Held past the top or bottom of the window, a drag scrolls and goes on selecting. |
 | Double click | Select the word; dragging on extends word by word |
 | Triple click | Select the whole line; dragging on extends line by line |
 | Alt+L | Open the link under the caret |
@@ -198,7 +198,7 @@ selects the word first clicked.
 | Enter, in With | Replace this match and go to the next |
 | Alt+R / Alt+A | Replace one / replace all |
 | Ctrl+S, in Find | Save, and stay in Find |
-| Esc | Close Find |
+| Esc, or a click in the text | Close Find |
 
 Find matches text literally and ignores letter case: `pica` finds `Pica` and
 `PICA`, and `école` finds `École`. Alt+C switches to an exact match and back.

@@ -123,6 +123,18 @@ struct Click {
     count: u8,
 }
 
+/// A drag that has left the text over one of its edges. The terminal reports
+/// nothing while the pointer rests there, so the view moves on by the clock,
+/// faster the longer it is held.
+struct Pull {
+    pointer: MouseEvent,
+    at: std::time::Instant,
+    steps: usize,
+}
+
+/// How often a drag held past an edge moves the view on.
+pub(crate) const PULL_STEP: std::time::Duration = std::time::Duration::from_millis(40);
+
 thread_local! {
     /// The indentation chosen for every file, or `None` to follow each file.
     static INDENT: Cell<Option<Indent>> = const { Cell::new(None) };
@@ -321,6 +333,8 @@ pub struct App {
     /// The latest left press on the text, for telling a double or triple
     /// click from separate ones.
     last_click: Option<Click>,
+    /// A drag held past an edge of the text, which goes on by itself.
+    pull: Option<Pull>,
     /// What a double or triple click selected, and whether by word or line;
     /// a drag from it extends by the same unit.
     click_unit: Option<(u8, std::ops::Range<usize>)>,
@@ -862,6 +876,7 @@ impl App {
             indent_unit: Cell::new(None),
             detected_indent: Cell::new(None),
             last_click: None,
+            pull: None,
             click_unit: None,
             should_exit: false,
             message: String::new(),
@@ -896,6 +911,15 @@ impl App {
                 if key.kind != KeyEventKind::Release && keys::edits_one(key));
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             self.document.break_undo_group();
+        }
+        // A drag goes on past an edge until anything else happens.
+        match &event {
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(pull) = &mut self.pull {
+                    pull.pointer = *mouse;
+                }
+            }
+            _ => self.pull = None,
         }
         // Only an uninterrupted run of Ctrl+K presses collects lines.
         let passive = match &event {
@@ -2191,21 +2215,34 @@ impl App {
             if !contains(self.editor_area, event.column, event.row) {
                 return;
             }
+            // With the button down as well, the rows it has yet to reach
+            // still have to be laid out.
+            let dragging = std::mem::take(&mut self.dragging);
             self.scroll_rows(event.kind == MouseEventKind::ScrollUp, 3);
+            self.dragging = dragging;
             return;
         }
-        let inside = event.column >= self.viewport.x
-            && event.column < self.viewport.right()
-            && event.row >= self.viewport.y
-            && event.row < self.viewport.bottom();
-        if !inside {
-            if event.kind == MouseEventKind::Up(MouseButton::Left) {
-                self.dragging = false;
-            }
+        let dragged = self.dragging
+            && matches!(
+                event.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            );
+        // A press on a line number is one at the start of its row.
+        let text = Rect {
+            x: self.editor_area.x,
+            width: self.viewport.right() - self.editor_area.x,
+            ..self.viewport
+        };
+        if self.viewport.is_empty() || !dragged && !contains(text, event.column, event.row) {
             return;
         }
-        let row = usize::from(event.row - self.viewport.y) + self.scroll;
-        let col = usize::from(event.column - self.viewport.x) + self.side();
+        // A drag reaches the nearest cell of the text from anywhere.
+        let x = event
+            .column
+            .clamp(self.viewport.x, self.viewport.right() - 1);
+        let y = event.row.clamp(self.viewport.y, self.viewport.bottom() - 1);
+        let row = usize::from(y - self.viewport.y) + self.scroll;
+        let col = usize::from(x - self.viewport.x) + self.side();
         let hit = self.projection.hit(row, col);
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -2298,6 +2335,12 @@ impl App {
                 if event.kind == MouseEventKind::Up(MouseButton::Left) {
                     self.dragging = false;
                     self.follow_cursor = true;
+                } else if self.edges_past(&event) != (None, None) && self.pull.is_none() {
+                    self.pull = Some(Pull {
+                        pointer: event,
+                        at: std::time::Instant::now(),
+                        steps: 0,
+                    });
                 }
                 self.anchor_screen_row = self
                     .click_unit
@@ -2306,6 +2349,68 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The edges of the text a dragged pointer is past: down or up, and right
+    /// or left where the view scrolls sideways. The window's own first row
+    /// stands for what is above it, unless the drag began there.
+    fn edges_past(&self, pointer: &MouseEvent) -> (Option<bool>, Option<bool>) {
+        let first = self.viewport.y;
+        let began = self.last_click.as_ref().map(|click| click.cell.1);
+        let vertical = if pointer.row >= self.viewport.bottom() {
+            Some(true)
+        } else if pointer.row < first || pointer.row == 0 && began != Some(0) {
+            Some(false)
+        } else {
+            None
+        };
+        let sideways = if !self.unwrapped() {
+            None
+        } else if pointer.column >= self.viewport.right() {
+            Some(true)
+        } else if pointer.column < self.viewport.x {
+            Some(false)
+        } else {
+            None
+        };
+        (vertical, sideways)
+    }
+
+    /// Whether a drag is held past an edge, and wants `pull_on` soon.
+    pub(crate) fn pulling(&self) -> bool {
+        self.pull.is_some()
+    }
+
+    /// Move the view on for a drag held past an edge, and select as far as
+    /// the pointer. Returns whether anything moved.
+    pub(crate) fn pull_on(&mut self, now: std::time::Instant) -> bool {
+        let Some(mut pull) = self
+            .pull
+            .take_if(|pull| now.saturating_duration_since(pull.at) >= PULL_STEP)
+        else {
+            return false;
+        };
+        let (down, right) = self.edges_past(&pull.pointer);
+        if !self.dragging || (down, right) == (None, None) {
+            return false;
+        }
+        let place = |app: &Self| (app.top, app.scroll, app.side, app.document.selection());
+        let before = place(self);
+        // The rows hold still under a drag, but here new ones come in.
+        self.dragging = false;
+        if let Some(down) = down {
+            self.scroll_rows(!down, 1 + (pull.steps / 12).min(7));
+        }
+        if let Some(right) = right {
+            self.scroll_sideways(right);
+        }
+        self.dragging = true;
+        pull.at = now;
+        pull.steps += 1;
+        let pointer = pull.pointer;
+        self.pull = Some(pull);
+        self.mouse(pointer);
+        place(self) != before
     }
 
     /// The word (a double click) or whole line (a triple click) at `offset`.
@@ -2627,6 +2732,13 @@ impl App {
         }
         self.field_drag = None;
         if !contains(self.search_geometry.panel, event.column, event.row) {
+            // Back to the text, where it was clicked. F3 still finds more.
+            if contains(self.editor_area, event.column, event.row)
+                && event.row < self.viewport.bottom()
+            {
+                self.overlay = Overlay::None;
+                self.mouse(event);
+            }
             return;
         }
         if let Some(button) = self
@@ -6584,8 +6696,12 @@ mod tests {
             doc_y,
             KeyModifiers::NONE,
         );
+        // A click in the text goes there, and Find closes.
         assert_eq!(app.document.text(), "cat cat");
-        assert_eq!(app.document.selection(), selected);
+        assert_eq!(app.document.selection(), Selection::caret(0));
+        assert_eq!(app.overlay, Overlay::None);
+        key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
         app.handle_event(Event::Resize(80, 4));
         pointer(
             &mut app,
@@ -6993,3 +7109,6 @@ mod tests {
 #[cfg(test)]
 #[path = "app_keys_tests.rs"]
 mod key_tests;
+#[cfg(test)]
+#[path = "app_mouse_tests.rs"]
+mod mouse_tests;

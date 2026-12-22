@@ -1351,7 +1351,12 @@ impl Workspace {
             }
             if let Event::Mouse(mouse) = &event {
                 self.refresh_outline(false);
-                if self.sidebar.area.contains((mouse.column, mouse.row).into()) {
+                // A drag or release over the outline is still the text's.
+                let held = matches!(
+                    mouse.kind,
+                    MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+                );
+                if !held && self.sidebar.area.contains((mouse.column, mouse.row).into()) {
                     match mouse.kind {
                         MouseEventKind::Down(MouseButton::Left) => {
                             let target = self.sidebar.hits.iter().find_map(|(rect, target)| {
@@ -1932,7 +1937,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_row_ends_a_drag_without_moving_the_caret_or_switching_tabs() {
+    fn a_drag_onto_the_tab_row_goes_on_selecting_and_switches_no_tab() {
         use MouseButton::Left;
         use MouseEventKind::{Down, Drag, Up};
         let mut app = Workspace::open(None).unwrap();
@@ -1956,12 +1961,13 @@ mod tests {
         pointer(&mut app, Drag(Left), first.x, 0);
         draw(&mut app, 80, 24);
         pointer(&mut app, Up(Left), first.x, 0);
+        // The row nearest to it is the first, and the column its own.
         assert_eq!(app.active, 1);
-        assert_eq!(app.editor().document.selected_text(), "co");
+        assert_eq!(app.editor().document.selected_text(), "se");
         // The release ended the drag, so a stray motion report selects nothing.
         draw(&mut app, 80, 24);
         pointer(&mut app, Drag(Left), x + 6, 3);
-        assert_eq!(app.editor().document.selected_text(), "co");
+        assert_eq!(app.editor().document.selected_text(), "se");
         // A click on a tab still switches to it.
         draw(&mut app, 80, 24);
         pointer(&mut app, Down(Left), first.x, 0);
