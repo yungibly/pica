@@ -415,6 +415,8 @@ fn the_list_from_last_time_shows_at_once_and_the_new_one_keeps_the_choice() {
 #[test]
 fn a_wide_window_previews_and_a_narrow_one_does_not() {
     let dir = small();
+    // More matches than a narrow window has columns for the number of.
+    put(dir.path(), "many.txt", &"osc 52 ".repeat(1200), 10);
     let mut bench = open(&dir, Mode::Files, &mut Memory::default());
     bench.type_text("clip");
     let wide = bench.screen(100, 12);
