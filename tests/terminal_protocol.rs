@@ -64,6 +64,21 @@ impl Session {
     }
 
     fn start_with_state(source: &str, state: Option<&std::path::Path>) -> Self {
+        // Keep the session leader alive after the editor exits: macOS revokes
+        // its PTY when the leader exits, preventing a termios restoration check.
+        // This noninteractive shell does not configure terminal modes. It only
+        // waits for the child and for our final newline acknowledging the check.
+        // Its own SIGTERM is caught, so one sent to the group ends the editor.
+        Self::start_from(
+            "trap : TERM\n\"$@\"\neditor_status=$?\nprintf '\\nPICA_EXIT=%s\\n' \"$editor_status\"\nIFS= read -r release_line\nexit \"$editor_status\"",
+            source,
+            state,
+        )
+    }
+
+    /// Start the editor, "$@" in the shell script `leader`, which leads the
+    /// terminal's session.
+    fn start_from(leader: &str, source: &str, state: Option<&std::path::Path>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let fixture = directory.path().join("protocol.md");
         fs::write(&fixture, source).unwrap();
@@ -103,17 +118,8 @@ impl Session {
             0
         );
         let original_termios = termios(&slave);
-        // Keep the session leader alive after the editor exits: macOS revokes
-        // its PTY when the leader exits, preventing a termios restoration check.
-        // This noninteractive shell does not configure terminal modes. It only
-        // waits for the child and for our final newline acknowledging the check.
         let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "\"$@\"\neditor_status=$?\nprintf '\\nPICA_EXIT=%s\\n' \"$editor_status\"\nIFS= read -r release_line\nexit \"$editor_status\"",
-            "pica-protocol",
-            env!("CARGO_BIN_EXE_pica"),
-        ]);
+        command.args(["-c", leader, "pica-protocol", env!("CARGO_BIN_EXE_pica")]);
         if let Some(state) = state {
             command
                 .env("XDG_CONFIG_HOME", state.join("config"))
@@ -218,7 +224,13 @@ impl Session {
 
     fn finish(mut self) {
         self.send(QUIT);
-        self.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        self.left_in_order(EXITED);
+    }
+
+    /// The editor ended with the status `exited` names, and put the terminal
+    /// back as it was.
+    fn left_in_order(mut self, exited: &[u8]) {
+        self.until("editor exit", |s| count(&s.transcript, exited) == 1);
         assert_eq!(count(&self.transcript, POP), 1);
         assert_eq!(count(&self.transcript, LEAVE), 1);
         assert!(position(&self.transcript, POP) < position(&self.transcript, LEAVE));
@@ -245,7 +257,8 @@ impl Session {
         loop {
             self.pump();
             if let Some(status) = self.child.try_wait().unwrap() {
-                assert!(status.success(), "{status}: {:?}", self.transcript);
+                let code = format!("PICA_EXIT={}", status.code().unwrap());
+                assert_eq!(code.as_bytes(), exited, "{:?}", self.transcript);
                 break;
             }
             assert!(
@@ -632,4 +645,146 @@ fn ctrl_click_on_a_relative_link_opens_that_file_in_a_tab() {
         count(&s.transcript, b"protocol.md") > shown
     });
     session.finish();
+}
+
+/// How an editor with unsaved work comes to an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The terminal closes, and says so with SIGHUP.
+    Hangup,
+    /// The terminal closes on an editor that was told to ignore SIGHUP.
+    Vanish,
+    /// SIGTERM, with the terminal still there.
+    Terminate,
+    /// SIGKILL: what a crash or a power loss leaves behind.
+    Kill,
+    /// The user quits and chooses not to save.
+    Discard,
+}
+
+/// Every checkpoint under `state`, whichever session wrote it.
+fn records(state: &std::path::Path) -> Vec<Vec<u8>> {
+    let mut found = vec![];
+    for session in fs::read_dir(state.join("state/pica/recovery"))
+        .into_iter()
+        .flatten()
+    {
+        for file in fs::read_dir(session.unwrap().path()).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|name| name == "snapshot") {
+                found.push(fs::read(file).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// Leave `text`, which shares no cell with what it is drawn over, unsaved at the front of the document, or alone in a new
+/// untitled one, and end the editor. Returns the file's path in a folder that
+/// stays.
+fn abandon(state: &std::path::Path, untitled: bool, text: &str, ending: Ending) -> PathBuf {
+    let leader = match ending {
+        Ending::Hangup => "exec \"$@\"",
+        Ending::Vanish => "trap '' HUP\nexec \"$@\"",
+        _ => "",
+    };
+    let mut session = if leader.is_empty() {
+        Session::start_with_state("disk\n", Some(state))
+    } else {
+        Session::start_from(leader, "disk\n", Some(state))
+    };
+    let file = session.fixture.clone();
+    if untitled {
+        session.send(b"\x14"); // Ctrl+T
+    }
+    session.send(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+    session.until("the unsaved text on screen", |s| {
+        // A wide character breaks the run of cells drawn at once.
+        let last = text.split_whitespace().last().unwrap();
+        count(&s.transcript, last.as_bytes()) > 0
+    });
+    match ending {
+        Ending::Hangup | Ending::Vanish => {
+            // Closing the only master is what closing a window does.
+            session.master = File::open("/dev/null").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let status = loop {
+                if let Some(status) = session.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "{ending:?}: still running");
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{ending:?}");
+        }
+        Ending::Terminate => {
+            // SAFETY: the pre-exec setsid gives this session its own group.
+            unsafe { libc::kill(-(session.child.id() as i32), libc::SIGTERM) };
+            session.left_in_order(b"PICA_EXIT=143");
+        }
+        Ending::Kill => {
+            session.until("a checkpoint", |_| {
+                records(state)
+                    .iter()
+                    .any(|record| count(record, text.as_bytes()) > 0)
+            });
+            // SAFETY: as above.
+            unsafe { libc::kill(-(session.child.id() as i32), libc::SIGKILL) };
+            session.child.wait().unwrap();
+        }
+        Ending::Discard => {
+            session.until("a checkpoint", |_| !records(state).is_empty());
+            session.send(QUIT);
+            session.until("the unsaved question", |s| {
+                count(&s.transcript, b"Discard") > 0
+            });
+            session.send(b"n");
+            if untitled {
+                // The file's own tab is left, with nothing unsaved in it.
+                let shown = count(&session.transcript, b"protocol.md");
+                session.until("the file again", |s| {
+                    count(&s.transcript, b"protocol.md") > shown
+                });
+                session.send(QUIT);
+            }
+            session.left_in_order(EXITED);
+        }
+    }
+    file
+}
+
+#[test]
+fn a_closed_window_keeps_edits_to_files_and_drops_untitled_text() {
+    for ending in [
+        Ending::Hangup,
+        Ending::Vanish,
+        Ending::Terminate,
+        Ending::Kill,
+        Ending::Discard,
+    ] {
+        for untitled in [true, false] {
+            let state = tempfile::tempdir().unwrap();
+            abandon(state.path(), untitled, "new 界 words ", ending);
+            let kept = match (ending, untitled) {
+                (Ending::Discard, _) => false,
+                (Ending::Kill, _) => true,
+                (_, untitled) => !untitled,
+            };
+            let records = records(state.path());
+            assert_eq!(
+                records.len(),
+                usize::from(kept),
+                "{ending:?}, untitled: {untitled}"
+            );
+            if let Some(record) = records.first() {
+                assert_eq!(count(record, "new 界 words ".as_bytes()), 1);
+            } else {
+                // Nothing kept, and no empty folder left to say so.
+                let sessions = fs::read_dir(state.path().join("state/pica/recovery"))
+                    .unwrap()
+                    .count();
+                assert_eq!(sessions, 0, "{ending:?}, untitled: {untitled}");
+            }
+        }
+    }
 }

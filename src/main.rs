@@ -2,6 +2,7 @@ mod app;
 mod browser;
 mod cli;
 mod clipboard;
+mod closing;
 mod file_io;
 mod icons;
 mod links;
@@ -19,14 +20,15 @@ mod theme;
 mod ui;
 mod workspace;
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 
 /// Piped input and files share the open limit; undo history is 32 MiB.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("pica: {error}");
+        // Not `eprintln`, which panics when the terminal is gone.
+        let _ = writeln!(io::stderr(), "pica: {error}");
         std::process::exit(1);
     }
 }
@@ -114,7 +116,12 @@ fn run() -> io::Result<()> {
             Err(error) => app.editor_mut().set_message(error.to_string()),
         }
     }
-    terminal::run(&mut app)
+    if !terminal::run(&mut app)? {
+        // Not success: a program that started pica to edit a file must not
+        // take a closed window for a finished edit.
+        std::process::exit(closing::status());
+    }
+    Ok(())
 }
 
 fn stdin_text() -> io::Result<String> {

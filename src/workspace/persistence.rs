@@ -19,6 +19,16 @@ struct Stamp {
     live: bool,
 }
 
+impl Stamp {
+    fn of(tab: &Tab) -> Self {
+        Self {
+            revision: tab.editor.document.revision(),
+            path: tab.editor.path().map(Path::to_owned),
+            live: tab.editor.live,
+        }
+    }
+}
+
 pub(super) struct Persistence {
     pub settings: Option<Settings>,
     store: Option<Store>,
@@ -304,11 +314,7 @@ impl Workspace {
                 if !tab.editor.document.is_dirty() {
                     continue;
                 }
-                let stamp = Stamp {
-                    revision: tab.editor.document.revision(),
-                    path: tab.editor.path().map(Path::to_owned),
-                    live: tab.editor.live,
-                };
+                let stamp = Stamp::of(tab);
                 if state.checkpoints.get(&tab.number) == Some(&stamp) {
                     continue;
                 }
@@ -364,6 +370,52 @@ impl Workspace {
             store.finish_clean()?;
         }
         Ok(())
+    }
+
+    /// The window closed with nobody left to ask. Unsaved edits to files are
+    /// kept, because a dropped connection looks the same from here. Text that
+    /// was never given a file goes, as it does on quitting.
+    pub fn close_window(&mut self) -> io::Result<()> {
+        let Some(mut state) = self.persistence.take() else {
+            return Ok(());
+        };
+        let Some(store) = &mut state.store else {
+            return Ok(());
+        };
+        let mut result = Ok(());
+        let mut kept = 0;
+        for tab in &self.tabs {
+            if !tab.editor.document.is_dirty()
+                || tab.editor.path().is_none() && tab.recovered.is_none()
+            {
+                continue;
+            }
+            kept += 1;
+            let stamp = Stamp::of(tab);
+            if state.checkpoints.remove(&tab.number) == Some(stamp) {
+                continue;
+            }
+            let snapshot = snapshot(tab);
+            if let Err(error) = store.checkpoint(tab.number as u64, &snapshot) {
+                result = Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "the last edits to {} were not kept: {error}",
+                        snapshot.label
+                    ),
+                ));
+            }
+        }
+        if kept == 0 {
+            return store.finish_clean();
+        }
+        // What is left belongs to closed tabs and to text without a file.
+        for number in state.checkpoints.into_keys() {
+            if let Err(error) = store.remove(number as u64) {
+                result = Err(error);
+            }
+        }
+        result
     }
 
     pub(super) fn open_recovery(&mut self) {
