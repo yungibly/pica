@@ -580,6 +580,9 @@ fn a_line_longer_than_the_unwrapped_width_continues_on_the_next_row() {
     let width = usize::from(app.viewport.width);
     assert_eq!(app.side, row_width(app.projection.row(1)) + 1 - width);
     assert_eq!(cursor.1, app.viewport.y + 1);
+    // And from there, pressed again, the end of the line.
+    press(&mut app, KeyCode::End, KeyModifiers::NONE);
+    assert_eq!(app.document.selection().head, 6 + long.len());
     app.jump_to_source(6 + long.len());
     let (_, cursor) = frame(&mut app, 60, 12);
     let (row, column) = app.caret_position();

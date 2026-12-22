@@ -9,13 +9,80 @@ use std::path::Path;
 /// the question is open, so the save can prove nothing changed meanwhile.
 const MAX_REPLACED: usize = 8 * 1024 * 1024;
 
-/// What Enter found in the way, awaiting Y or N.
+const KEYS: ui::Keys = &[("⏎", "Save"), ("Tab", "Complete"), ("Esc", "Cancel")];
+const WIDTH: u16 = 78;
+
+/// What Enter found in the way, awaiting an answer.
 enum Question {
     /// The target exists; `file` holds what was there when the user was
     /// asked. `changed` marks the document's own file, changed on disk.
     Replace { file: Box<FileState>, changed: bool },
     /// The target's folder does not exist.
     CreateFolder { folder: PathBuf, target: PathBuf },
+}
+
+impl Question {
+    /// Its answers. Enter never replaces a file: it goes back to the path.
+    fn keys(&self) -> ui::Keys<'static> {
+        match self {
+            Self::Replace { .. } => &[
+                ("Y", "Replace"),
+                ("N", "Choose another name ⏎"),
+                ("Esc", "Cancel"),
+            ],
+            Self::CreateFolder { .. } => &[
+                ("Y", "Create and save ⏎"),
+                ("N", "Choose another name"),
+                ("Esc", "Cancel"),
+            ],
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Replace { .. } => "Replace file?",
+            Self::CreateFolder { .. } => "Create folder?",
+        }
+    }
+
+    fn body(&self) -> Vec<Line<'static>> {
+        let strong = |text: String| Span::styled(text, ui::surface().add_modifier(Modifier::BOLD));
+        let (first, second) = match self {
+            Self::Replace { file, changed } => {
+                let name = file_name(&file.path);
+                let first = if *changed {
+                    vec![strong(name), " changed on disk after you opened it.".into()]
+                } else if let Some(target) = file.link_target() {
+                    vec![
+                        strong(name),
+                        format!(" is a link to {}.", short_path(target)).into(),
+                    ]
+                } else {
+                    vec![strong(name), " already exists.".into()]
+                };
+                let second = if *changed {
+                    "Replace the version on disk with this document?"
+                } else if file.link_target().is_some() {
+                    "Replace that file with this document? What it holds now will be lost."
+                } else {
+                    "Replace it with this document? What it holds now will be lost."
+                };
+                (first, second.to_owned())
+            }
+            Self::CreateFolder { folder, target } => (
+                vec![
+                    "The folder ".into(),
+                    strong(short_path(folder)),
+                    " does not exist.".into(),
+                ],
+                format!("Create it and save {} there?", file_name(target)),
+            ),
+        };
+        vec![
+            Line::from(first),
+            Line::from(Span::styled(second, ui::muted())),
+        ]
+    }
 }
 
 /// What Tab last had to say.
@@ -34,6 +101,8 @@ pub(super) struct SaveAs {
     /// Whether the last frame showed the whole question. An unseen question
     /// is never answered.
     question_visible: Cell<bool>,
+    /// Where the keys below the path were last drawn.
+    keys_row: Cell<Rect>,
     completions: Completions,
     /// Why the last attempt did not save. It belongs to the dialog and goes
     /// when the path is edited or the dialog closes.
@@ -46,6 +115,7 @@ impl Default for SaveAs {
             path: Document::new(""),
             question: None,
             question_visible: Cell::new(false),
+            keys_row: Cell::new(Rect::default()),
             completions: Completions::Quiet,
             problem: String::new(),
         }
@@ -178,24 +248,31 @@ impl App {
         } else if text == "/" && before.ends_with('/') && selection.is_empty() {
             return;
         }
-        field.insert(&text);
+        if pasted {
+            field.insert(&text);
+        } else {
+            field.type_text(&text);
+        }
         self.save_as.edited();
     }
 
+    /// The key that a click at `at` stands for, on an answer or below the path.
+    pub(super) fn save_as_key_at(&self, area: Rect, at: Position) -> Option<KeyCode> {
+        match &self.save_as.question {
+            Some(question) => ui::answer_at(area, &question.body(), question.keys(), WIDTH, at),
+            None => ui::key_at(self.save_as.keys_row.get(), KEYS, at),
+        }
+    }
+
     pub(super) fn save_as_key(&mut self, key: KeyEvent, quit_after: bool) {
-        if self.save_as.question.is_some() {
-            // Only a plain, deliberate press answers, and only a question
-            // that was on screen.
-            if key.kind == KeyEventKind::Press
-                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            {
-                match key.code {
-                    KeyCode::Char('n' | 'N') => self.save_as.question = None,
-                    KeyCode::Char('y' | 'Y') if self.save_as.question_visible.get() => {
-                        self.save_as_confirmed(quit_after)
-                    }
-                    _ => {}
+        if let Some(question) = &self.save_as.question {
+            match ui::answer(&key, question.keys()) {
+                Some('n') => self.save_as.question = None,
+                // Only a question that was on screen.
+                Some('y') if self.save_as.question_visible.get() => {
+                    self.save_as_confirmed(quit_after)
                 }
+                _ => {}
             }
             return;
         }
@@ -369,74 +446,27 @@ impl App {
         let state = &self.save_as;
         state.hide_question();
         let colors = palette();
-        let strong = |text: String| Span::styled(text, ui::surface().add_modifier(Modifier::BOLD));
         if let Some(question) = &state.question {
-            let (title, body, yes) = match question {
-                Question::Replace { file, changed } => {
-                    let name = file_name(&file.path);
-                    let first = if *changed {
-                        Line::from(vec![
-                            strong(name),
-                            " changed on disk after you opened it.".into(),
-                        ])
-                    } else if let Some(target) = file.link_target() {
-                        Line::from(vec![
-                            strong(name),
-                            format!(" is a link to {}.", short_path(target)).into(),
-                        ])
-                    } else {
-                        Line::from(vec![strong(name), " already exists.".into()])
-                    };
-                    let second = if *changed {
-                        "Replace the version on disk with this document?"
-                    } else if file.link_target().is_some() {
-                        "Replace that file with this document? What it holds now will be lost."
-                    } else {
-                        "Replace it with this document? What it holds now will be lost."
-                    };
-                    (
-                        "Replace file?",
-                        vec![first, Line::from(Span::styled(second, ui::muted()))],
-                        "Replace",
-                    )
-                }
-                Question::CreateFolder { folder, target } => (
-                    "Create folder?",
-                    vec![
-                        Line::from(vec![
-                            "The folder ".into(),
-                            strong(short_path(folder)),
-                            " does not exist.".into(),
-                        ]),
-                        Line::from(Span::styled(
-                            format!("Create it and save {} there?", file_name(target)),
-                            ui::muted(),
-                        )),
-                    ],
-                    "Create and save",
-                ),
-            };
             let shown = ui::dialog(
                 frame,
-                title,
-                &body,
-                &[("Y", yes), ("N", "Choose another name"), ("Esc", "Cancel")],
-                78,
+                question.title(),
+                &question.body(),
+                question.keys(),
+                WIDTH,
             );
             state.question_visible.set(shown);
             return;
         }
         // The field, then two rows that say what Tab found or what went
         // wrong, so the dialog keeps its size while the path is typed.
-        let Some(area) = ui::dialog_frame(
-            frame,
-            "Save as",
-            |_| 3,
-            &[("⏎", "Save"), ("Tab", "Complete"), ("Esc", "Cancel")],
-            78,
-        ) else {
+        let Some(area) = ui::dialog_frame(frame, "Save as", |_| 3, KEYS, WIDTH) else {
+            state.keys_row.set(Rect::default());
             return;
         };
+        // A blank row, then the keys.
+        state
+            .keys_row
+            .set(Rect::new(area.x, area.bottom() + 1, area.width, 1));
         draw_field(
             frame,
             Rect::new(area.x, area.y, area.width, 1),
