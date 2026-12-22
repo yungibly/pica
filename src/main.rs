@@ -15,6 +15,7 @@ mod picker;
 mod preview;
 mod projection;
 mod recovery;
+mod replacement;
 mod search;
 mod search_highlight;
 mod settings;
