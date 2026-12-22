@@ -31,7 +31,7 @@ impl Fingerprint {
         self.len == 0
     }
 
-    fn of(metadata: &fs::Metadata) -> Self {
+    pub(crate) fn of(metadata: &fs::Metadata) -> Self {
         Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
@@ -529,7 +529,7 @@ fn read_regular_file(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn open_regular_file(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn open_regular_file(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
