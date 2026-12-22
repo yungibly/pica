@@ -34,8 +34,8 @@ The defaults follow micro's. Press **Ctrl+G** for help and **Ctrl+E** for every 
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
-| Ctrl+S | Save | Ctrl+F | Find (Ctrl+N / Ctrl+P: next / previous) |
-| Ctrl+O | Open a file; type to filter | Ctrl+R / Alt+C in Find | Replace / match case |
+| Ctrl+S | Save | Ctrl+F | Find (F3 / Shift+F3: next / previous) |
+| Ctrl+P | Open a file; type to filter | Ctrl+R / Alt+C in Find | Replace / match case |
 | Ctrl+T | New tab | Ctrl+L | Go to line |
 | Alt+, / Alt+. | Previous / next tab | Ctrl+K | Cut line; repeat to collect more |
 | Ctrl+Q | Close tab; the last one quits | Ctrl+D | Duplicate line or selection |

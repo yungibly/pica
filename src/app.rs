@@ -56,7 +56,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Files and tabs",
         &[
             ("Ctrl+S", "Save"),
-            ("Ctrl+O", "Open a file"),
+            ("Ctrl+P / Ctrl+O", "Open a file"),
+            ("Ctrl+Shift+F", "Find in files"),
             ("Ctrl+T", "New tab"),
             ("Alt+, / Alt+.", "Previous / next tab"),
             ("Ctrl+Q", "Close tab; the last quits"),
@@ -94,7 +95,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "Finding",
         &[
             ("Ctrl+F", "Find"),
-            ("Ctrl+N / Ctrl+P", "Next / previous match"),
+            ("F3 / Shift+F3", "Next / previous match"),
             ("Ctrl+R in Find", "Replace"),
             ("Alt+R / Alt+A", "Replace one / all"),
             ("Alt+C in Find", "Match or ignore case"),
@@ -2973,7 +2974,7 @@ impl App {
             // does: one the user gave another job is not offered.
             let (commands, help, open) = match &self.custom_keys {
                 Some((commands, help, open)) => (commands.as_str(), help.as_str(), open.as_str()),
-                None => ("Ctrl+E", "Ctrl+G", "Ctrl+O"),
+                None => ("Ctrl+E", "Ctrl+G", "Ctrl+P"),
             };
             if height > 2 {
                 let mut x = self.viewport.x;
@@ -4048,17 +4049,6 @@ mod tests {
             "Alt+Shift+↑ / ↓",
         ] {
             assert!(keys.iter().any(|(name, _)| *name == key), "{key}");
-        }
-        // Function keys are silent aliases: never advertised.
-        for (name, action) in keys {
-            for text in [name, action] {
-                assert!(
-                    !text.split([' ', '/', '+']).any(|word| word.len() > 1
-                        && word.starts_with('F')
-                        && word[1..].bytes().all(|b| b.is_ascii_digit())),
-                    "{text}"
-                );
-            }
         }
     }
 
