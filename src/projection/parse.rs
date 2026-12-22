@@ -74,7 +74,7 @@ pub struct OutlineEntry {
 
 pub struct Parsed {
     pub snapshot: MarkdownSnapshot,
-    pub theme: Theme,
+    pub look: (Theme, u32),
     pub icons: IconSet,
     /// Headings in source order, from the same parse.
     pub outline: Vec<OutlineEntry>,
@@ -133,7 +133,7 @@ impl Parsed {
     ) -> Self {
         let mut parsed = Self {
             snapshot,
-            theme: theme::current_theme(),
+            look: theme::look(),
             icons: icons::current(),
             outline: Vec::new(),
             markdown,

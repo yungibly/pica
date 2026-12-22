@@ -797,7 +797,7 @@ impl Workspace {
             .map(|theme| {
                 (
                     theme.name().to_owned(),
-                    if !theme.is_rgb() {
+                    if *theme == Theme::Terminal {
                         "Your colors"
                     } else if theme.is_dark() {
                         "Dark"

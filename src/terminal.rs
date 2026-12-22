@@ -1,4 +1,8 @@
-use crate::workspace::Workspace as App;
+use crate::{
+    terminal_colors::{Colors, truecolor},
+    theme,
+    workspace::Workspace as App,
+};
 #[cfg(unix)]
 use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::{
@@ -21,6 +25,7 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const RAW: u8 = 1;
@@ -142,6 +147,8 @@ pub fn run(app: &mut App) -> io::Result<()> {
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
+    let env = |name: &str| std::env::var(name).ok();
+    let mut colors = Colors::new(env);
     let mut redraw = true;
     while !app.should_exit {
         if redraw {
@@ -150,14 +157,42 @@ pub fn run(app: &mut App) -> io::Result<()> {
             terminal.draw(|frame| app.draw(frame))?;
             execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
         }
+        // The first frame is out before anything is asked.
+        if theme::current_theme() == theme::Theme::Terminal
+            && let Some(question) = colors.question(redraw, Instant::now())
+        {
+            let output = terminal.backend_mut();
+            output.write_all(question.as_bytes())?;
+            Write::flush(output)?;
+        }
         redraw = false;
-        if event::poll(std::time::Duration::from_millis(200))? {
-            app.handle_event(event::read()?);
+        let patience = colors.patience(Duration::from_millis(200), Instant::now());
+        let events = if event::poll(patience)? {
+            colors.take(event::read()?, Instant::now())
+        } else {
+            colors.expire(Instant::now())
+        };
+        for event in events {
+            if !app.should_exit {
+                app.handle_event(event);
+            }
             redraw = true;
+        }
+        if let Some(report) = colors.report() {
+            redraw |= theme::set_reported(Some(report), truecolor(env));
         }
         redraw |= app.tick();
     }
-    app.finish_state()
+    let finished = app.finish_state();
+    // Answers still on their way would land in the shell. A terminal that is
+    // gone has none, and is no reason to report anything.
+    while let Some(wait) = colors.farewell(Instant::now())
+        && matches!(event::poll(wait), Ok(true))
+        && let Ok(event) = event::read()
+    {
+        colors.take(event, Instant::now());
+    }
+    finished
 }
 
 #[cfg(all(test, unix))]

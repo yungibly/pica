@@ -148,7 +148,8 @@ type LayoutKey = (
     Vec<std::ops::Range<usize>>,
     usize,
     bool,
-    Theme,
+    // The theme, and the terminal's colors as last reported.
+    (Theme, u32),
     crate::icons::IconSet,
     // The width of a tab character.
     usize,
@@ -775,7 +776,7 @@ impl App {
             self.refresh_mode();
         }
         if self.analyzed != self.version()
-            || self.parsed.theme != theme::current_theme()
+            || self.parsed.look != theme::look()
             || self.parsed.icons != crate::icons::current()
         {
             self.parsed = self.analysis();
@@ -1103,7 +1104,7 @@ impl App {
             disclosed,
             self.layout_width(),
             live,
-            theme::current_theme(),
+            theme::look(),
             crate::icons::current(),
             pica::editing::tab_width(),
         )

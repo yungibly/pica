@@ -16,6 +16,7 @@ mod settings;
 mod simulation;
 mod syntax;
 mod terminal;
+mod terminal_colors;
 mod theme;
 mod ui;
 mod workspace;

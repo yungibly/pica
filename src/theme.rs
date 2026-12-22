@@ -6,8 +6,10 @@ use std::{cell::Cell, sync::OnceLock};
 mod data;
 use data::BUILTINS;
 
+mod reported;
+pub use reported::{look, set_reported, settle};
 mod roles;
-pub use roles::{BAR, accent, dim, faint, field_selection, found, picked, row, settle};
+pub use roles::{BAR, accent, dim, faint, field_selection, found, picked, row};
 #[allow(unused_imports)] // For the picker.
 pub use roles::{matched, recent};
 
@@ -282,9 +284,9 @@ impl Theme {
     }
 
     /// Whether this theme paints explicit RGB colors, rather than deferring
-    /// to the terminal's own palette.
+    /// to a terminal that has not said what its own colors are.
     pub fn is_rgb(self) -> bool {
-        self != Self::Terminal
+        self != Self::Terminal || reported::is_known()
     }
 
     /// The explicit-color catalog: Sage first, then the upstream names in
@@ -347,8 +349,10 @@ impl Theme {
     /// original background, rather than trusting inconsistent theme names.
     pub fn is_dark(self) -> bool {
         let background = match self {
-            // Unknown without querying the terminal; nothing depends on it.
-            Self::Terminal => return true,
+            Self::Terminal => match reported::palette() {
+                Some(palette) => palette.background,
+                None => return true,
+            },
             Self::Dark => return true,
             Self::Light => return false,
             Self::Builtin(index) => match BUILTINS.get(usize::from(index)) {
@@ -366,7 +370,7 @@ impl Theme {
                 .get(usize::from(index))
                 .copied()
                 .unwrap_or_else(|| Self::Dark.palette()),
-            Self::Terminal => terminal_palette(),
+            Self::Terminal => reported::palette().unwrap_or_else(terminal_palette),
             Self::Dark => SAGE_PALETTES.get_or_init(sage_palettes)[0],
             Self::Light => SAGE_PALETTES.get_or_init(sage_palettes)[1],
         }
@@ -504,6 +508,13 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
         ansi[4],
     );
     let orange = mix(ansi[1], ansi[3], 450);
+    // Some palettes make bright black stronger than their text. Comments and
+    // quotes are to step back, so it is not used for them there.
+    let gray = if contrast(ansi[8], background) > contrast(foreground, background) {
+        mix(foreground, background, 500)
+    } else {
+        ansi[8]
+    };
     Palette {
         background,
         foreground,
@@ -513,7 +524,7 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
         link: readable(ansi[6], &[background], text),
         code: readable(ansi[3], &[code_background, background], text),
         code_background,
-        quote: readable(mix(ansi[8], foreground, 450), &[background], text),
+        quote: readable(mix(gray, foreground, 450), &[background], text),
         warning: readable(ansi[1], &[background], text),
         search,
         search_text: readable(foreground, &[search], text),
@@ -538,7 +549,7 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
         unsaved: readable_at(ansi[3], &[background], text, 3.0),
         callouts: [ansi[4], ansi[2], ansi[5], ansi[3], ansi[1]].map(|color| page(color, &[])),
         syntax: Syntax {
-            comment: page(mix(ansi[8], foreground, 250), &[code_background]),
+            comment: page(mix(gray, foreground, 250), &[code_background]),
             keyword: page(ansi[5], &[code_background]),
             types: page(ansi[3], &[code_background]),
             function: page(ansi[4], &[code_background]),

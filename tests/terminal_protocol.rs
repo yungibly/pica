@@ -328,6 +328,66 @@ fn search_navigation_uses_negotiated_bytes_and_retains_legacy_fallback() {
     }
 }
 
+/// What a dark terminal answers when asked for its colors.
+const COLORS: &[u8] = b"\x1b]4;1;rgb:f2f2/7777/7a7a\x07\x1b]4;2;rgb:a5a5/d3d3/7a7a\x07\
+\x1b]4;3;rgb:e6e6/b6b6/7373\x07\x1b]4;4;rgb:8282/aaaa/ffff\x07\x1b]4;5;rgb:c0c0/9999/ffff\x07\
+\x1b]4;6;rgb:7f7f/d1d1/d8d8\x07\x1b]4;8;rgb:5555/5b5b/6666\x07\
+\x1b]11;rgb:1616/1818/1d1d\x07\x1b]10;rgb:d5d5/d9d9/e0e0\x07";
+
+#[test]
+fn colors_are_asked_for_after_the_first_frame_and_never_waited_for() {
+    let mut session = Session::start("text\n\n```\ncode\n```\n");
+    session.until("question", |s| count(&s.transcript, b"\x1b]10;?\x07") == 1);
+    let shown = position(&session.transcript, b"code");
+    assert!(shown < position(&session.transcript, b"\x1b]4;1;?\x07"));
+    // Unanswered, the page keeps the terminal's plain colors and typing works.
+    session.send(b"one ");
+    session.save_and_expect("one text\n\n```\ncode\n```\n");
+    assert_eq!(count(&session.transcript, b"48;2;"), 0);
+    // However late, an answer is taken as one and the page drawn again.
+    thread::sleep(Duration::from_millis(1200));
+    session.send(COLORS);
+    session.until("code on its surface", |s| {
+        count(&s.transcript, b"48;2;") > 0
+    });
+    session.send(b"two ");
+    session.save_and_expect("one two text\n\n```\ncode\n```\n");
+    assert_eq!(count(&session.transcript, b"\x1b]10;?\x07"), 1);
+    session.finish();
+}
+
+#[test]
+fn answers_about_colors_never_become_text_however_they_are_split() {
+    let last = COLORS.len() - 1;
+    for split in [1, 2, 3, 4, 5, 9, 24, 25, 26, 27, last - 24, last] {
+        let mut session = Session::start("text\n\n```\ncode\n```\n");
+        // Keys typed while the answers are on their way stay in order.
+        session.send(b"on");
+        session.send(&COLORS[..split]);
+        thread::sleep(Duration::from_millis(150));
+        session.send(&COLORS[split..]);
+        session.send(b"e ");
+        session.until("code on its surface", |s| {
+            count(&s.transcript, b"48;2;") > 0
+        });
+        session.save_and_expect("one text\n\n```\ncode\n```\n");
+        session.finish();
+    }
+}
+
+#[test]
+fn answers_that_come_while_quitting_do_not_reach_the_shell() {
+    let mut session = Session::start("text\n");
+    session.send(QUIT);
+    thread::sleep(Duration::from_millis(100));
+    session.send(COLORS);
+    session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+    // The terminal echoes what the shell is given.
+    session.pump();
+    assert_eq!(count(&session.transcript, b"rgb:"), 0);
+    session.send(b"\n");
+}
+
 #[test]
 fn ordinary_typing_enter_and_bracketed_paste_preserve_source() {
     let mut session = Session::start("");
