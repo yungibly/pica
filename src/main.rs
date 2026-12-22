@@ -4,6 +4,7 @@ mod cli;
 mod clipboard;
 mod file_io;
 mod icons;
+mod keys;
 mod links;
 mod opener;
 mod paths;

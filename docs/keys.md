@@ -6,6 +6,27 @@ clone of micro, and the differences are listed at the end. Ctrl+G shows this
 reference inside the editor, and Ctrl+E opens a searchable list of every
 command with its key.
 
+## Cmd on a Mac
+
+A terminal that passes the Cmd key on (Ghostty, kitty, WezTerm and others
+with the enhanced keyboard protocol) can use it in pica as in any Mac app,
+in the text and in every field, also over SSH from a Mac. Many terminals keep
+some of these for themselves; the keys below always work.
+
+| Key | Same as |
+| --- | --- |
+| Cmd+C, X, V, A | Ctrl+C, X, V, A |
+| Cmd+Z / Cmd+Shift+Z | Ctrl+Z / Ctrl+Y |
+| Cmd+S / Cmd+Shift+S | Ctrl+S / Save as |
+| Cmd+F, then Cmd+G / Cmd+Shift+G | Ctrl+F, F3 / Shift+F3 |
+| Cmd+P, Cmd+O, Cmd+Shift+F, Cmd+Shift+P | The same with Ctrl |
+| Cmd+N, T, W, Q, B, I, / | The same with Ctrl |
+| Cmd+Left / Cmd+Right | Start / end of the line |
+| Cmd+Up / Cmd+Down | Start / end of the file |
+| Cmd+Backspace | Delete to the start of the line |
+
+Shift with the arrows selects. Any other key with Cmd does nothing.
+
 ## Files and tabs
 
 | Key | Action |
@@ -33,7 +54,7 @@ working folder.
 | Enter | Save. A new name saves at once. |
 | Tab | Complete the folder or name from what is on disk. When several match, they are listed and the path is completed as far as they agree. |
 | Y / N | Answer when pica asks before replacing an existing file or creating a missing folder. N goes back to the path. |
-| Left / Right, Home / End, Shift with them | Move and select in the path; Ctrl+Left / Ctrl+Right move by word |
+| Left / Right, Home / End, Shift with them | Move and select in the path; with Ctrl or Alt, Left / Right move by word |
 | Ctrl+A, Ctrl+U | Select the whole path; clear it |
 | Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+Z / Ctrl+Y | Copy, cut and paste; undo and redo, in the path |
 | Esc | Cancel |
@@ -86,6 +107,7 @@ controls are along the second row for the mouse.
 | Alt+Enter or Shift+Enter | Plain new line, without indentation or list continuation |
 | Backspace / Delete | Delete a character; Backspace in a line's leading spaces returns to the previous indent stop |
 | Ctrl+Backspace / Ctrl+Delete | Delete a word (Alt also works) |
+| Ctrl+U or Ctrl+Shift+Backspace | Delete to the start of the line, or the selection |
 
 Enter copies the spaces and tabs at the start of the current line, up to the
 caret, in every kind of file, including fenced code in Markdown. A line left
@@ -121,7 +143,7 @@ indentation. The whole change is one undo step.
 | --- | --- |
 | Arrows | Move |
 | Shift+arrows | Extend the selection |
-| Ctrl+Left / Ctrl+Right | Move by word (Alt also works) |
+| Ctrl+Left / Ctrl+Right | Move by word (Alt also works, as do Alt+B / Alt+F) |
 | Home | First non-blank character of the line; press again for the line start |
 | Shift+Home | Extend the selection the same way |
 | End | End of the row |
@@ -267,12 +289,13 @@ writes to it. Each line gives one key a new job:
 ctrl+j = duplicate      # a command, by the names below
 alt+w  = ctrl+q         # whatever another key does by default
 ctrl+k = none           # nothing at all
+cmd+d  = duplicate      # the Cmd key, where the terminal sends it
 ```
 
-A key is any of `ctrl`, `alt` and `shift`, then one key: a letter, digit or
+A key is any of `ctrl`, `alt`, `shift` and `cmd`, then one key: a letter, digit or
 symbol, `f1` to `f12`, or `enter`, `tab`, `space`, `backspace`, `delete`,
 `up`, `down`, `left`, `right`, `home`, `end`, `pageup` or `pagedown`. A key
-you bind needs Ctrl or Alt, or must be a function key, so typing and plain
+you bind needs Ctrl, Alt or Cmd, or must be a function key, so typing and plain
 movement always work. If a key appears twice, the later line wins.
 
 A default key keeps its job until you give that key another one. Your keys
@@ -354,15 +377,18 @@ F2 and F5 are Alt+H and Alt+A. Nano's Ctrl+W also opens Find.
   Ctrl+[ is the same byte as Esc, so outdenting with it needs a terminal
   with the enhanced keyboard protocol (kitty, Ghostty, WezTerm, foot, recent
   iTerm2). Shift+Tab always works.
-- Alt keys on macOS need the terminal's "Option as Meta" setting.
-- Over SSH, Ctrl+C and Ctrl+X send the copy to your terminal with OSC 52,
-  so it reaches the clipboard of the machine you are sitting at. Most
+- Alt keys on macOS need the terminal's "Option as Meta" setting. Without
+  it, many terminals still send Option+Left and Option+Right as Alt+B and
+  Alt+F, which move by word too.
+- Over SSH, and on a machine without a display, Ctrl+C and Ctrl+X send the
+  copy to your terminal with OSC 52, so it reaches the clipboard of the
+  machine you are sitting at. Most
   current terminals take it (kitty, Ghostty, WezTerm, iTerm2, Alacritty,
   foot, Windows Terminal, xterm when allowed); Apple's Terminal does not.
   Inside tmux it needs `set -g set-clipboard on`. Copies over 75,000
-  bytes stay inside pica, since terminals drop longer ones. Ctrl+V pastes
-  what pica last copied; to paste the system clipboard over SSH, use the
-  terminal's own paste. pica never asks the terminal to read the clipboard.
+  bytes stay inside pica, since terminals drop longer ones; pica says so.
+  Ctrl+V pastes what pica last copied; to paste the system clipboard there,
+  use the terminal's own paste. pica never asks the terminal to read the clipboard.
 - On a Wayland desktop the system clipboard needs `wl-copy` and `wl-paste`
   from wl-clipboard. Without them pica uses X11 through XWayland where
   that exists, and otherwise the terminal as over SSH.
@@ -403,5 +429,5 @@ another user's file to you.
   match; micro's find takes a regular expression.
 - Long lines wrap until Alt+Z turns wrapping off; micro leaves them
   unwrapped until its `softwrap` option is set.
-- There are no macros (Ctrl+U, Ctrl+J). Keys are rebound in `keys.conf`,
+- There are no macros; Ctrl+U deletes to the start of the line. Keys are rebound in `keys.conf`,
   described above, not in micro's `bindings.json`.
