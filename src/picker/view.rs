@@ -284,7 +284,7 @@ impl Picker {
                     buffer,
                     line.x + 2,
                     line.y,
-                    end - 2,
+                    end.saturating_sub(2),
                     &path,
                     name,
                     strong,

@@ -157,9 +157,15 @@ fn a_damaged_log_is_read_as_far_as_it_makes_sense() {
     assert_eq!(
         parse(&text).0,
         [Move {
-            at: 1_700_000_000,
+            at: 1_700_000_000_000,
             files_follow: false
         }]
+    );
+    // A time past what a clock can say is no time.
+    assert!(
+        parse(&good.replace("1700000000", &i64::MAX.to_string()))
+            .0
+            .is_empty()
     );
     assert!(parse("").0.is_empty());
 }

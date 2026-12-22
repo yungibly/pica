@@ -1363,7 +1363,7 @@ impl App {
         }
         let mut spans = Vec::new();
         for (block, lines, language) in self.parsed.code_blocks(start..end) {
-            let size = lines.last().map_or(0, |line| line.end) - block;
+            let size = lines.last().map_or(0, |line| line.end - block);
             if size <= LARGE_FENCE {
                 let reached = lines.partition_point(|line| line.start < end);
                 spans.extend(

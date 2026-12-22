@@ -34,6 +34,22 @@ fn caret_on_screen(app: &App) -> bool {
     })
 }
 
+#[test]
+fn a_fence_with_nothing_in_it_yet_is_drawn_anywhere_in_the_file() {
+    for source in [
+        "```rust\n```\n",
+        "text\n\n```rust\n```\n",
+        "text\n\n```rust",
+    ] {
+        let mut app = App::new(source.into(), None, true);
+        for live in [true, false] {
+            app.live = live;
+            draw(&mut app, 40, 8);
+        }
+        assert!(app.fences.is_empty(), "nothing in it is worth remembering");
+    }
+}
+
 /// Rows laid out stay within a few screens, however long the document.
 fn bounded(app: &App) -> bool {
     app.projection.row_count() <= 4 * usize::from(app.viewport.height) + 2 * OVERSCAN + 8
