@@ -870,7 +870,7 @@ impl App {
                     self.save_as_insert(&text, true);
                 } else if self.overlay == Overlay::None {
                     self.finish_gesture();
-                    self.document.insert(&text);
+                    pica::editing::paste(&mut self.document, &text);
                 }
             }
             Event::Mouse(event) if matches!(self.overlay, Overlay::Search { .. }) => {
@@ -890,8 +890,12 @@ impl App {
             }
             _ => {}
         }
-        if self.document.revision() != before.0 && self.document.selection().head != before.1 {
-            self.affinity = Affinity::Downstream;
+        if self.document.revision() != before.0 {
+            // Up and Down go on from where the edit left the caret.
+            self.preferred_column = None;
+            if self.document.selection().head != before.1 {
+                self.affinity = Affinity::Downstream;
+            }
         }
     }
 
@@ -1597,7 +1601,7 @@ impl App {
                 KeyCode::Char('x') => self.copy(true),
                 KeyCode::Char('v') => match self.clipboard.paste() {
                     Ok(text) => {
-                        self.document.insert(&text);
+                        pica::editing::paste(&mut self.document, &text);
                     }
                     Err(notice) => self.inform(notice),
                 },
@@ -2267,12 +2271,21 @@ impl App {
             self.search_too_short();
             return;
         }
+        let text = self.with_own_newlines(text);
         if let Some(input) = self.search.input_mut() {
-            input.insert(text);
+            input.insert(&text);
         }
         if self.search.focus == Focus::Query {
             self.update_query();
         }
+    }
+
+    /// Text pasted into Find or Replace, with the line endings the document
+    /// has, so that lines copied from it are found in it.
+    fn with_own_newlines(&self, text: &str) -> String {
+        let at = self.document.selection().range().start;
+        let newline = pica::editing::preferred_newline(self.document.text(), at);
+        pica::editing::with_newlines(text, newline).into_owned()
     }
 
     fn replace_current(&mut self) {
@@ -2409,9 +2422,11 @@ impl App {
         let before = input.revision();
         let mut notice = None;
         match keys::edit_field(input, &key, &mut self.clipboard) {
-            Field::Typed(text) | Field::Pasted(text) => {
+            Field::Typed(text) => {
                 input.insert(&text);
             }
+            // This looks for the pasted query itself.
+            Field::Pasted(text) => return self.insert_search_text(&text),
             Field::Done(said) => notice = said,
             Field::Other => {}
         }
@@ -5246,7 +5261,8 @@ mod tests {
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.document.text(), "- [x] Done\n- [ ] ");
         app.handle_event(Event::Paste("one\n- untouched\r\n".into()));
-        assert!(app.document.text().ends_with("one\n- untouched\r\n"));
+        // Literal but for its line endings, which become the document's.
+        assert_eq!(app.document.text(), "- [x] Done\n- [ ] one\n- untouched\n");
         let selection = app.document.selection();
         key(&mut app, KeyCode::F(6), KeyModifiers::NONE);
         assert_eq!(app.document.selection(), selection);
@@ -5386,7 +5402,7 @@ mod tests {
     fn untitled_save_failure_can_be_recovered_through_save_as() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::new(String::new(), None, true);
-        app.handle_event(Event::Paste("draft\r\n".into()));
+        app.document.insert("draft\r\n");
         key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
         app.handle_event(Event::Paste(

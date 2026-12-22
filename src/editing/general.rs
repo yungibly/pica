@@ -1,7 +1,7 @@
 //! Everyday commands for every file type: auto-indent, smart Home, cutting,
 //! duplicating and commenting whole source lines. Each edit is one undo step
 //! through `Document::replace_with_selection`.
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -117,6 +117,27 @@ fn touched_lines(source: &str, selection: Selection) -> Range<usize> {
         return start..last.end + ending_len(source, last.end);
     }
     start..first.end + ending_len(source, first.end)
+}
+
+/// `text` with `newline` at the end of each of its lines.
+pub fn with_newlines<'a>(text: &'a str, newline: &str) -> Cow<'a, str> {
+    if newline == "\n" && !text.contains('\r') {
+        return Cow::Borrowed(text);
+    }
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    Cow::Owned(if newline == "\n" {
+        text
+    } else {
+        text.replace('\n', newline)
+    })
+}
+
+/// Paste over the selection, with the line endings the file has there. What
+/// a paste arrives with says nothing about the text: most terminals, and tmux,
+/// send every line ending as a carriage return.
+pub fn paste(document: &mut Document, text: &str) -> bool {
+    let newline = preferred_newline(document.text(), document.selection().range().start);
+    document.insert(&with_newlines(text, newline))
 }
 
 /// Cut the caret's source line, or every line the selection touches, with its
@@ -416,6 +437,32 @@ mod tests {
         assert_eq!(line_column_offset(source, 99, 1), source.len());
         assert_eq!(line_column_offset("a\n", 2, 5), 2);
         assert_eq!(line_column_offset("\u{feff}ab", 1, 2), 4);
+    }
+
+    #[test]
+    fn a_paste_takes_the_line_endings_of_the_file() {
+        for (source, caret, pasted, expected) in [
+            // What a terminal, tmux or Windows sends into an ordinary file.
+            ("one\n", 0, "a\rb\r", "a\nb\none\n"),
+            ("one\n", 0, "a\r\n\tb\r\n", "a\n\tb\none\n"),
+            ("one\n", 4, "a\r\rb\r\n\r\nc", "one\na\n\nb\n\nc"),
+            ("", 0, "a\rb", "a\nb"),
+            ("one\r\n", 5, "a\nb\rc\r\n", "one\r\na\r\nb\r\nc\r\n"),
+            ("one\rtwo", 7, "a\nb\r\n", "one\rtwoa\rb\r"),
+            // In a file with both, those of the line the caret is on.
+            ("one\r\ntwo\n", 8, "a\rb", "one\r\ntwoa\nb\n"),
+            // Everything but line endings goes in as it is.
+            ("", 0, "\u{1b}[31m \t界e\u{301}", "\u{1b}[31m \t界e\u{301}"),
+        ] {
+            let mut document = doc(source, caret, caret);
+            assert!(paste(&mut document, pasted));
+            assert_eq!(document.text(), expected, "{source:?} {pasted:?}");
+            assert!(document.undo() && !document.can_undo());
+            assert_eq!(document.text(), source);
+        }
+        let mut document = doc("one\r\ntwo\r\n", 0, 10);
+        paste(&mut document, "a\nb\n");
+        assert_eq!(document.text(), "a\r\nb\r\n");
     }
 
     #[test]

@@ -35,7 +35,7 @@ fn field(app: &App) -> &str {
 /// An untitled document holding `text`, with Save As open on `path`.
 fn saving(text: &str, path: &Path) -> App {
     let mut app = App::new(String::new(), None, true);
-    paste(&mut app, text);
+    app.document.insert(text);
     press(&mut app, KeyCode::F(4));
     paste(&mut app, path.display().to_string());
     app
