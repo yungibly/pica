@@ -92,7 +92,7 @@ fn the_line_is_quiet_ink_on_the_page_in_every_theme() {
         let terminal = draw(&mut app, 100, 24);
         let cell = &terminal.backend().buffer()[(11, 23)];
         assert_eq!((cell.symbol(), cell.fg), ("C", colors.foreground));
-        app.set_message("Could not save");
+        app.problem("Could not save");
         let terminal = draw(&mut app, 100, 24);
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(11, 23)].fg, colors.warning);

@@ -104,14 +104,15 @@ impl Workspace {
                     self.editor_mut().set_theme(theme);
                 }
                 if let Some(name) = settings.unknown_theme() {
-                    warnings.push(format!(
-                        "Unknown saved theme {name:?}; choose a theme with Ctrl+E"
-                    ));
+                    warnings.push(format!("Unknown theme {name:?} in settings.conf"));
                 }
                 Some(settings)
             }
             Err(error) => {
-                warnings.push(format!("Preferences unavailable: {error}"));
+                warnings.push(format!(
+                    "Could not read settings.conf · {}",
+                    crate::file_io::explain(&error)
+                ));
                 None
             }
         };
@@ -128,7 +129,10 @@ impl Workspace {
                 }
             }
             Ok(None) => {}
-            Err(error) => warnings.push(format!("Key bindings unavailable: {error}")),
+            Err(error) => warnings.push(format!(
+                "Could not read keys.conf · {}",
+                crate::file_io::explain(&error)
+            )),
         }
         let mut news = false;
         let mut notice = None;
@@ -150,7 +154,7 @@ impl Workspace {
             last_error: None,
         });
         if !warnings.is_empty() {
-            self.editor_mut().set_message(warnings.join(" · "));
+            self.editor_mut().news(warnings.join(" · "));
         } else if let Some(notice) = notice {
             self.editor_mut().inform(notice);
         }
@@ -161,121 +165,51 @@ impl Workspace {
         self.persistence.as_mut()?.store.as_mut()
     }
 
-    pub(super) fn persist_theme(&mut self, theme: Theme) {
+    /// Save one setting for the next launch. The choice holds for this one
+    /// even when it cannot be saved.
+    fn remember(&mut self, save: impl FnOnce(&mut Settings) -> io::Result<()>) {
         let result = self
             .persistence
             .as_mut()
             .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_theme(theme));
+            .map(save);
         if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Theme applied for this session; could not save preferences: {error}"
-            ));
+            let reason = crate::file_io::explain(&error);
+            self.editor_mut()
+                .news(format!("Could not save this setting · {reason}"));
         }
     }
+    pub(super) fn persist_theme(&mut self, theme: Theme) {
+        self.remember(|settings| settings.save_theme(theme));
+    }
     pub(super) fn persist_icons(&mut self) {
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_icons(crate::icons::current()));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Icons changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_icons(crate::icons::current()));
     }
     /// Remember an explicit live/source switch for Markdown opened later.
     pub(super) fn persist_markdown_view(&mut self, live: bool) {
         self.markdown_live = live;
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_markdown_live(live));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "View changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_markdown_live(live));
     }
     pub(super) fn persist_find_case(&mut self) {
-        let on = crate::search::match_case();
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_find_match_case(on));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Find changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_find_match_case(crate::search::match_case()));
     }
     pub(super) fn persist_tab_width(&mut self) {
-        let width = pica::editing::tab_width();
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_tab_width(width));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Tab width changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_tab_width(pica::editing::tab_width()));
     }
     pub(super) fn persist_indent(&mut self) {
-        let indent = crate::app::indent_preference();
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_indent(indent));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Indentation changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_indent(crate::app::indent_preference()));
     }
     pub(super) fn persist_guides(&mut self) {
         let on = self.guides;
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_guides(on));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Guides changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_guides(on));
     }
     pub(super) fn persist_wrap(&mut self) {
         let on = self.wrap;
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_wrap(on));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Word wrap changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_wrap(on));
     }
     pub(super) fn persist_sidebar(&mut self) {
         let preference = self.sidebar.preference;
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_sidebar(preference));
-        if let Some(Err(error)) = result {
-            self.editor_mut().set_message(format!(
-                "Sidebar changed for this session; could not save preferences: {error}"
-            ));
-        }
+        self.remember(|settings| settings.save_sidebar(preference));
     }
 
     pub(super) fn clear_recovery(&mut self, number: usize) {
@@ -289,8 +223,9 @@ impl Workspace {
     }
 
     pub fn tick(&mut self) -> bool {
-        // An outline change that typing held back waits for a pause.
-        let idle = self.sidebar.held && !self.typing();
+        // An outline change that typing held back waits for a pause, and a
+        // message leaves once it has had its time.
+        let idle = self.editor_mut().expire_message() | (self.sidebar.held && !self.typing());
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             return idle;
         }
@@ -331,7 +266,7 @@ impl Workspace {
         if error != state.last_error
             && let Some(error) = &error
         {
-            self.editor_mut().inform(error);
+            self.editor_mut().news(error);
             changed = true;
         }
         state.last_error = error;

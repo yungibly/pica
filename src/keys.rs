@@ -89,6 +89,19 @@ pub fn word(key: &KeyEvent) -> Option<bool> {
     }
 }
 
+/// Whether a key closes the list in front, as Esc does: Ctrl+W, and the keys
+/// that open the command list, so that pressing one twice changes nothing.
+pub fn closes_list(key: &KeyEvent) -> bool {
+    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match key.code {
+        KeyCode::Esc => true,
+        KeyCode::Char('w' | 'e') => control,
+        KeyCode::Char('p') => control && shift,
+        _ => false,
+    }
+}
+
 /// What a key does in a one-line text field.
 pub enum Field {
     /// Not a key for a text field.

@@ -164,9 +164,9 @@ impl Browser {
         self.listed_hidden = show_hidden;
         self.refilter();
         self.message = if truncated {
-            format!("Listing limited to {MAX_ENTRIES} entries; use Path to open omitted names.")
+            format!("Listing limited to {MAX_ENTRIES} entries")
         } else if skipped > 0 {
-            format!("{skipped} unreadable entries skipped; direct paths remain available.")
+            format!("{skipped} unreadable entries skipped")
         } else {
             String::new()
         };

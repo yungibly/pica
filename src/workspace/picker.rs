@@ -4,7 +4,7 @@ use crate::{
     keys::{self, Field},
     ui,
 };
-use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
 use pica::Document;
 use ratatui::{
     Frame,
@@ -18,7 +18,6 @@ pub(super) enum Action {
     /// Nothing but something to say, such as that the query was copied.
     Notice(String),
     Cancel,
-    Quit,
     Preview(usize),
     Accept(usize),
 }
@@ -109,33 +108,27 @@ impl Picker {
         match event {
             Event::Resize(..) => self.invalidate(),
             Event::Paste(text) => self.insert_query(&text),
-            Event::Key(key) => {
-                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                match key.code {
-                    KeyCode::Esc => return Action::Cancel,
-                    KeyCode::Char('q') if ctrl => return Action::Quit,
-                    KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-                    KeyCode::Down => {
-                        self.selected =
-                            (self.selected + 1).min(self.matches().len().saturating_sub(1))
-                    }
-                    KeyCode::PageUp => self.selected = self.selected.saturating_sub(10),
-                    KeyCode::PageDown => {
-                        self.selected =
-                            (self.selected + 10).min(self.matches().len().saturating_sub(1))
-                    }
-                    KeyCode::Enter if self.ready => {
-                        if let Some(index) = self.matches().get(self.selected) {
-                            return Action::Accept(*index);
-                        }
-                    }
-                    _ => match keys::edit_field(&mut self.query, &key, clipboard) {
-                        Field::Typed(text) | Field::Pasted(text) => self.insert_query(&text),
-                        Field::Done(said) => notice = said,
-                        Field::Other => {}
-                    },
+            Event::Key(key) => match key.code {
+                _ if keys::closes_list(&key) => return Action::Cancel,
+                KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+                KeyCode::Down => {
+                    self.selected = (self.selected + 1).min(self.matches().len().saturating_sub(1))
                 }
-            }
+                KeyCode::PageUp => self.selected = self.selected.saturating_sub(10),
+                KeyCode::PageDown => {
+                    self.selected = (self.selected + 10).min(self.matches().len().saturating_sub(1))
+                }
+                KeyCode::Enter if self.ready => {
+                    if let Some(index) = self.matches().get(self.selected) {
+                        return Action::Accept(*index);
+                    }
+                }
+                _ => match keys::edit_field(&mut self.query, &key, clipboard) {
+                    Field::Typed(text) | Field::Pasted(text) => self.insert_query(&text),
+                    Field::Done(said) => notice = said,
+                    Field::Other => {}
+                },
+            },
             Event::Mouse(mouse) => match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) if self.ready => {
                     if let Some((_, index)) = self
@@ -297,7 +290,7 @@ mod tests {
             picker.handle(
                 Event::Key(crossterm::event::KeyEvent::new(
                     KeyCode::Enter,
-                    KeyModifiers::NONE
+                    crossterm::event::KeyModifiers::NONE
                 )),
                 &mut Clipboard::internal()
             ),

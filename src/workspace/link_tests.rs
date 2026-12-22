@@ -141,14 +141,14 @@ fn the_command_hands_web_and_mail_links_to_the_opener_only_when_asked() {
     assert_eq!(opened(), ["https://example.com/docs?q=1&r=2#part"]);
     // The help sheet covers the text: nothing is followed from behind it.
     caret(&mut app, "the site", 2);
-    key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
+    key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     follow(&mut app);
     assert_eq!(opened(), Vec::<String>::new());
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     // Away from any link the command says so and opens nothing.
     caret(&mut app, "Plain words", 3);
     follow(&mut app);
-    assert!(status(&mut app).contains("No link under the caret"));
+    assert!(status(&mut app).contains("No link here"));
     // Other schemes are refused with the reason, whatever the label says.
     for (needle, reason) in [
         ("script", "javascript: links are not opened"),
@@ -181,7 +181,7 @@ fn addresses_written_out_in_code_and_plain_text_open_too() {
     caret(&mut app, "not_a_link", 2);
     follow(&mut app);
     assert_eq!(opened(), Vec::<String>::new());
-    assert!(status(&mut app).contains("No link under the caret"));
+    assert!(status(&mut app).contains("No link here"));
     // Where a Markdown link ends and an address begins, the caret is on the
     // address it is about to enter, not the link it has just left.
     let (_directory, mut app) = workspace(
@@ -332,25 +332,19 @@ fn links_to_local_files_open_tabs_and_fragments_find_headings() {
     assert_eq!(app.editor().document.selection().head, 0);
     caret(&mut app, "[nowhere]", 2);
     follow(&mut app);
-    assert!(status(&mut app).contains("No heading here matches #no-such-heading"));
+    assert!(status(&mut app).contains("No heading #no-such-heading here"));
 
     // A missing file is never created, and a file that is not text is not
     // opened.
     caret(&mut app, "[missing]", 2);
     follow(&mut app);
     let status_row = status(&mut app);
-    assert!(
-        status_row.contains("The linked file does not exist"),
-        "{status_row}"
-    );
+    assert!(status_row.contains("No such file · "), "{status_row}");
     assert!(!folder.join("missing.md").exists());
     caret(&mut app, "[picture]", 2);
     follow(&mut app);
     let status_row = status(&mut app);
-    assert!(
-        status_row.contains("Cannot open the linked file"),
-        "{status_row}"
-    );
+    assert!(status_row.contains("Could not open it · "), "{status_row}");
     assert_eq!((app.tabs.len(), app.active), (3, 0));
     // A folder opens the file browser there.
     caret(&mut app, "[folder]", 2);
@@ -387,8 +381,7 @@ fn links_never_read_anything_but_regular_files() {
         follow(&mut app);
         let status_row = status(&mut app);
         assert!(
-            status_row.contains("The link does not lead to a file")
-                || status_row.contains("Cannot open the linked file"),
+            status_row.contains("Not a file · ") || status_row.contains("Could not open it · "),
             "{needle}: {status_row}"
         );
         assert_eq!(app.tabs.len(), 1, "{needle}");
@@ -434,7 +427,7 @@ fn a_failing_opener_is_reported_and_changes_nothing() {
     follow(&mut app);
     let row = status(&mut app);
     assert!(
-        row.contains("Could not open the link: xdg-open is not installed"),
+        row.contains("Could not open the link · xdg-open is not installed"),
         "{row}"
     );
     assert_eq!(app.editor().document.text(), NOTES);

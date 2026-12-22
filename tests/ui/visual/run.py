@@ -106,17 +106,17 @@ def check_matches(session):
 
 
 def help_sheet(session, label):
-    """Ctrl+G opens the key reference, which never advertises function keys."""
+    """F1 opens the key reference and closes it again."""
     before = session.state()["text"]
-    session.key("Ctrl+g")
+    session.key("F1")
     state, _ = session.capture(label)
     text = state["text"]
     session.check("Help" in text and "Ctrl+E" in text and "Ctrl+Q" in text,
-                  "Ctrl+G opens the micro-aligned key reference: " + label, text=text)
+                  "F1 opens the key reference: " + label, text=text)
     session.check(not re.search(r"\bF(?:[24-9]|1[0-2])\b", text),
                   "The key reference lists no function keys but F1 and F3: " + label, text=text)
-    session.key("Ctrl+g")
-    session.check(session.state()["text"] == before, "Ctrl+G closes the reference again: " + label)
+    session.key("F1")
+    session.check(session.state()["text"] == before, "F1 closes the reference again: " + label)
 
 
 def open_find(session):
@@ -549,8 +549,8 @@ def chrome(session):
                   "Compact header preserves the current buffer and its dirty marker")
     session.call("resize", 160, 45)
     for _ in range(8):
-        # Ctrl+Q closes the current tab, asking first when it is unsaved.
-        session.key("Ctrl+q")
+        # Ctrl+W closes the current tab, asking first when it is unsaved.
+        session.key("Ctrl+w")
         session.call("expect", "text", "Unsaved document", "--timeout", 3000)
         session.key("n")
     session.key("Ctrl+Home")
@@ -565,15 +565,16 @@ def reliability(session):
     external = source + "\nFirst external edit\n"
     before = session.state()["text"]
     session.fixture.write_text(external)
-    # Without unsaved edits the buffer follows its file: no question, a
-    # brief notice, and the same place on screen.
-    session.call("expect", "text", "Changed on disk: reloaded", "--timeout", 4000)
+    # Without unsaved edits the buffer follows its file: no question, not a
+    # word about it, and the same place on screen.
+    time.sleep(3)
     text = session.state()["text"]
-    session.check("Disk file changed" not in text and "Ctrl+Z" in text and "F5" not in text,
-                  "A clean buffer reloads a changed file and says how to go back")
+    session.check("on disk" not in text, "A clean buffer follows its file without a message", text=text)
     session.check(text.splitlines()[:8] == before.splitlines()[:8],
                   "The reader's place is kept across the reload")
     session.capture("01-external-change")
+    session.key("Ctrl+End")
+    session.check("First external edit" in session.state()["text"], "The changed file was loaded")
     session.key("Ctrl+s")
     session.check(session.saved(external.encode()), "The reloaded text is the file's new baseline")
     session.key("Ctrl+End")
@@ -582,9 +583,9 @@ def reliability(session):
     newer = source + "\nSecond external edit\n"
     session.fixture.write_text(newer)
     # With unsaved edits nothing is loaded: the change is reported.
-    session.call("expect", "text", "Disk file changed", "--timeout", 4000)
-    session.check("Reload" in session.state()["text"] and "F5" not in session.state()["text"],
-                  "With unsaved edits, a change on disk offers Reload without advertising function keys")
+    session.call("expect", "text", "Changed on disk", "--timeout", 4000)
+    session.check("Ctrl+E to reload or save as" in session.state()["text"],
+                  "With unsaved edits, a change on disk says what to do about it")
     session.capture("01b-external-change-with-edits")
     session.key("F5")
     session.check("Replace local edits with disk text?" in session.state()["text"], "Dirty reload requires an explicit confirmation")
@@ -854,12 +855,12 @@ def workflows(session):
     chooser("F10", "unt2")
     session.key("Enter")
     session.check(draft in session.state()["text"], "Unsaved draft survives all navigation and source editing")
-    session.key("Ctrl+q")
+    session.key("Ctrl+w")
     session.call("expect", "text", "Unsaved document", "--timeout", 3000)
     session.key("n")
     chooser("F10", "pjbt nmd")
     session.key("Enter")
-    session.key("Ctrl+q")
+    session.key("Ctrl+w")
     chooser("F10")
     count("Open documents", 1)
     session.key("Escape")
@@ -970,13 +971,14 @@ SUITES = {  # name: (scenario, fixture, size, text that shows it has opened)
 
 
 def leave(session):
-    """Quit normally. Ctrl+Q closes one tab at a time and quits after the
-    last; every suite leaves only clean tabs behind."""
+    """Quit normally. Every suite leaves only clean tabs behind, so nothing
+    is asked."""
     session.key("Escape")
-    for _ in range(10):
-        session.key("Ctrl+q")
+    session.key("Ctrl+q")
+    for _ in range(50):
         if b"\x1b[?1049l" in session.traffic("READ"):
             break
+        time.sleep(0.1)
     output = session.traffic("READ")
     session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),
                   "Graceful exit pops keyboard enhancement once before leaving alternate screen")
