@@ -292,7 +292,9 @@ impl Session {
         assert_eq!(count(&self.transcript, POP), 1);
         assert_eq!(count(&self.transcript, LEAVE), 1);
         assert!(position(&self.transcript, POP) < position(&self.transcript, LEAVE));
-        let restored = termios(&self.slave);
+        let mut restored = termios(&self.slave);
+        // Not a mode: macOS sets it until the shell reads its next line.
+        restored.c_lflag &= !libc::PENDIN;
         let original = &self.original_termios;
         assert_eq!(
             (
