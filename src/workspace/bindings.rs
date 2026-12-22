@@ -32,10 +32,11 @@ pub(super) struct Bindings {
     keys: Vec<(Key, Bound)>,
 }
 
-/// The modifiers a binding can name.
+/// The modifiers a binding can name. Terminals report Cmd as Super.
 const NAMED: KeyModifiers = KeyModifiers::CONTROL
     .union(KeyModifiers::ALT)
-    .union(KeyModifiers::SHIFT);
+    .union(KeyModifiers::SHIFT)
+    .union(KeyModifiers::SUPER);
 
 /// Shift is part of a letter or a named key (`ctrl+shift+s`, `shift+f3`),
 /// but a symbol already says how it is typed: `alt+?` is one key however
@@ -74,6 +75,7 @@ pub(super) fn parse_key(text: &str) -> Result<Key, String> {
             "ctrl" | "control" => KeyModifiers::CONTROL,
             "alt" | "option" | "meta" => KeyModifiers::ALT,
             "shift" => KeyModifiers::SHIFT,
+            "cmd" | "command" | "super" => KeyModifiers::SUPER,
             _ => return Err(format!("unknown modifier {word:?}")),
         };
     }
@@ -110,6 +112,7 @@ pub(super) fn parse_key(text: &str) -> Result<Key, String> {
 pub(super) fn key_name((code, modifiers): Key) -> String {
     let mut name = String::new();
     for (modifier, label) in [
+        (KeyModifiers::SUPER, "Cmd+"),
         (KeyModifiers::CONTROL, "Ctrl+"),
         (KeyModifiers::ALT, "Alt+"),
         (KeyModifiers::SHIFT, "Shift+"),
@@ -167,10 +170,10 @@ impl Bindings {
                 }
             };
             // Plain characters and editing keys must keep typing text.
-            let chord = key.1.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+            let chord = key.1.intersects(NAMED - KeyModifiers::SHIFT);
             if key.0 == KeyCode::Esc || !(chord || matches!(key.0, KeyCode::F(_))) {
                 problem(format!(
-                    "{} cannot be bound; use Ctrl, Alt or a function key",
+                    "{} cannot be bound; use Ctrl, Alt, Cmd or a function key",
                     key_name(key)
                 ));
                 continue;
@@ -285,6 +288,12 @@ mod tests {
             // A symbol carries its own Shift.
             ("alt+shift+?", (KeyCode::Char('?'), alt)),
             ("alt+é", (KeyCode::Char('é'), alt)),
+            ("cmd+j", (KeyCode::Char('j'), KeyModifiers::SUPER)),
+            (
+                "Command+Shift+K",
+                (KeyCode::Char('k'), KeyModifiers::SUPER | shift),
+            ),
+            ("super+left", (KeyCode::Left, KeyModifiers::SUPER)),
         ] {
             assert_eq!(parse_key(text), Ok(expected), "{text:?}");
         }
@@ -305,6 +314,7 @@ mod tests {
             ("ctrl+/", "Ctrl+/"),
             ("alt+shift+pagedown", "Alt+Shift+PageDown"),
             ("ctrl+space", "Ctrl+Space"),
+            ("shift+cmd+k", "Cmd+Shift+K"),
         ] {
             assert_eq!(key_name(parse_key(text).unwrap()), name);
         }
@@ -420,7 +430,7 @@ mod tests {
                 "line 5: Enter cannot be bound; use Ctrl, Alt or a function key",
                 "line 6: Shift+Up cannot be bound; use Ctrl, Alt or a function key",
                 "line 7: Esc cannot be bound; use Ctrl, Alt or a function key",
-                "line 8: Ctrl+Esc cannot be bound; use Ctrl, Alt or a function key",
+                "line 8: Ctrl+Esc cannot be bound; use Ctrl, Alt, Cmd or a function key",
             ]
         );
         assert_eq!(

@@ -2,12 +2,13 @@
 use crate::{
     app::draw_field,
     clipboard::Clipboard,
+    keys::{self, Field},
     projection::safe_text,
     search::{FieldMap, Focus},
     ui,
     workspace::{clipped, matching},
 };
-use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use pica::Document;
 use ratatui::{
     Frame,
@@ -312,10 +313,11 @@ impl Browser {
         }
     }
 
-    /// One key in the listing, where typing filters. Returns `None` for a
-    /// key the listing and the path field treat alike.
-    fn list_key(&mut self, code: KeyCode, control: bool) -> Option<Action> {
+    /// One key in the listing, where typing filters.
+    fn list_key(&mut self, code: KeyCode, control: bool) -> Action {
         match code {
+            // Ctrl+Backspace, and Cmd+Backspace, which arrives as one.
+            KeyCode::Backspace if control => self.set_filter(String::new()),
             KeyCode::Backspace if self.filter.is_empty() => self.parent(),
             KeyCode::Backspace => {
                 let mut filter = self.filter.clone();
@@ -333,74 +335,25 @@ impl Browser {
             KeyCode::Char('~') if !control && self.filter.is_empty() => self.start_path("~"),
             KeyCode::Char('/') if !control => {
                 if let Some(entry) = self.selected_entry().filter(|entry| entry.directory) {
-                    return Some(self.activate_path(entry.path.clone()));
+                    return self.activate_path(entry.path.clone());
                 }
             }
             KeyCode::Char(c) if !control => self.type_filter(&c.to_string()),
-            _ => return None,
+            _ => {}
         }
-        Some(Action::None)
+        Action::None
     }
 
-    /// One key in the path field. Returns `None` for a key the listing and
-    /// the path field treat alike.
-    fn path_key(
-        &mut self,
-        code: KeyCode,
-        control: bool,
-        shift: bool,
-        clipboard: &mut Clipboard,
-    ) -> Option<Action> {
-        match code {
-            KeyCode::Char('a') if control => self.path.select_all(),
-            KeyCode::Char('c' | 'x') if control => {
-                if !self.path.selection().is_empty() {
-                    self.message = clipboard.copy(self.path.selected_text());
-                    if code == KeyCode::Char('x') {
-                        self.path.insert("");
-                    }
-                }
+    /// One key in the path field.
+    fn path_key(&mut self, key: &KeyEvent, clipboard: &mut Clipboard) {
+        match keys::edit_field(&mut self.path, key, clipboard) {
+            Field::Typed(text) => {
+                self.path.insert(&text);
             }
-            KeyCode::Char('v') if control => {
-                let (text, message) = clipboard.paste();
-                self.message = message;
-                if let Some(text) = text {
-                    self.insert_path_text(&text);
-                }
-            }
-            KeyCode::Char('z') if control => {
-                self.path.undo();
-            }
-            KeyCode::Char('y') if control => {
-                self.path.redo();
-            }
-            KeyCode::Left => self.path.move_left(shift),
-            KeyCode::Right => self.path.move_right(shift),
-            KeyCode::Home | KeyCode::End => {
-                let head = if code == KeyCode::Home {
-                    0
-                } else {
-                    self.path.text().len()
-                };
-                let anchor = if shift {
-                    self.path.selection().anchor
-                } else {
-                    head
-                };
-                let _ = self.path.set_selection(pica::Selection { anchor, head });
-            }
-            KeyCode::Backspace => {
-                self.path.backspace();
-            }
-            KeyCode::Delete => {
-                self.path.delete_forward();
-            }
-            KeyCode::Char(c) if !control => {
-                self.path.insert(&c.to_string());
-            }
-            _ => return None,
+            Field::Pasted(text) => self.insert_path_text(&text),
+            Field::Done(Some(notice)) => self.message = notice,
+            Field::Done(None) | Field::Other => {}
         }
-        Some(Action::None)
     }
 
     pub fn handle_event(&mut self, event: Event, clipboard: &mut Clipboard) -> Action {
@@ -411,7 +364,7 @@ impl Browser {
             && !matches!(
                 &event,
                 Event::Resize(..)
-                    | Event::Key(crossterm::event::KeyEvent {
+                    | Event::Key(KeyEvent {
                         code: KeyCode::Esc,
                         ..
                     })
@@ -437,7 +390,6 @@ impl Browser {
             }
             Event::Key(key) => {
                 let control = key.modifiers.contains(KeyModifiers::CONTROL);
-                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
                 match key.code {
                     KeyCode::Esc => action = Action::Close,
@@ -458,16 +410,10 @@ impl Browser {
                     KeyCode::Down => self.move_selection(1),
                     KeyCode::PageUp => self.move_selection(-(self.visible_rows as isize)),
                     KeyCode::PageDown => self.move_selection(self.visible_rows as isize),
+                    _ if self.path_focus => self.path_key(&key, clipboard),
                     // Other Alt keys are not text.
                     _ if alt => {}
-                    code => {
-                        let handled = if self.path_focus {
-                            self.path_key(code, control, shift, clipboard)
-                        } else {
-                            self.list_key(code, control)
-                        };
-                        action = handled.unwrap_or(Action::None);
-                    }
+                    code => action = self.list_key(code, control),
                 }
             }
             Event::Mouse(mouse) => match mouse.kind {

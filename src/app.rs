@@ -1,7 +1,8 @@
 use crate::syntax::{Highlighter, Language};
 use crate::{
-    clipboard::{self, Clipboard},
+    clipboard::Clipboard,
     file_io::{ExternalChange, FileState},
+    keys::{self, Field},
     projection::{Affinity, Fill, FillKind, Parsed, Projection, Resume, Window, safe_text},
     search::{
         Action as SearchAction, Button as SearchButton, FieldDrag, FieldGlyph, FieldMap, Focus,
@@ -252,7 +253,6 @@ enum Overlay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MessageOrigin {
     General,
-    Clipboard,
     Disk,
 }
 
@@ -674,18 +674,6 @@ impl App {
         }
     }
 
-    fn clipboard_feedback(&mut self, message: String, failed: bool) {
-        if failed {
-            self.set_message(message);
-            self.message_origin = MessageOrigin::Clipboard;
-        } else {
-            if self.message_origin == MessageOrigin::Clipboard {
-                self.message_is_error = false;
-            }
-            self.inform(message);
-        }
-    }
-
     pub(crate) fn deactivate(&mut self) {
         self.document.break_undo_group();
         self.reload_prompt_visible.set(false);
@@ -905,9 +893,7 @@ impl App {
         // failed saves, view changes and pointer gestures must end it too.
         let typing = self.overlay == Overlay::None
             && matches!(&event, Event::Key(key)
-                if key.kind != KeyEventKind::Release
-                    && matches!(key.code, KeyCode::Char(_))
-                    && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+                if key.kind != KeyEventKind::Release && keys::typed(key).is_some());
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             self.document.break_undo_group();
         }
@@ -1597,6 +1583,19 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if keys::commanded(&key) {
+            return;
+        }
+        if let Some(right) = keys::word(&key) {
+            if right {
+                self.document.move_word_right(shift);
+            } else {
+                self.document.move_word_left(shift);
+            }
+            self.affinity = Affinity::Downstream;
+            self.preferred_column = None;
+            return;
+        }
         if control {
             match key.code {
                 KeyCode::Char('q') => {
@@ -1644,20 +1643,18 @@ impl App {
                 KeyCode::Char('/' | '7' | '_') => self.toggle_comment(),
                 KeyCode::Char('c') => self.copy(false),
                 KeyCode::Char('x') => self.copy(true),
-                KeyCode::Char('v') => {
-                    let (text, message) = self.clipboard.paste();
-                    self.clipboard_feedback(message, self.clipboard.warned());
-                    if let Some(text) = text {
+                KeyCode::Char('v') => match self.clipboard.paste() {
+                    Ok(text) => {
                         self.document.insert(&text);
                     }
+                    Err(notice) => self.inform(notice),
+                },
+                // Cmd+Backspace, which many Mac terminals send as Ctrl+U.
+                KeyCode::Char('u') => {
+                    pica::editing::delete_to_line_start(&mut self.document);
                 }
-                KeyCode::Left => {
-                    self.document.move_word_left(shift);
-                    self.affinity = Affinity::Downstream;
-                }
-                KeyCode::Right => {
-                    self.document.move_word_right(shift);
-                    self.affinity = Affinity::Downstream;
+                KeyCode::Backspace if shift => {
+                    pica::editing::delete_to_line_start(&mut self.document);
                 }
                 KeyCode::Backspace => {
                     self.document.delete_word_backward();
@@ -1703,12 +1700,11 @@ impl App {
                         self.document.move_lines_down();
                     }
                 }
-                KeyCode::Left => self.document.move_word_left(shift),
-                KeyCode::Right => self.document.move_word_right(shift),
                 KeyCode::Backspace => {
                     self.document.delete_word_backward();
                 }
-                KeyCode::Delete => {
+                // Alt+D is what some terminals send for Option+Delete.
+                KeyCode::Delete | KeyCode::Char('d' | 'D') => {
                     self.document.delete_word_forward();
                 }
                 KeyCode::Char('i' | 'I') if self.markdown => {
@@ -1895,14 +1891,10 @@ impl App {
         };
         let mut text = chained.map(|(_, _, text)| text).unwrap_or_default();
         text.push_str(&removed);
-        let message = self.clipboard.copy(&text);
-        if self.clipboard.warned() {
-            self.clipboard_feedback(message, true);
-        } else {
-            let lines = text.lines().count();
-            let unit = if lines == 1 { "line" } else { "lines" };
-            self.clipboard_feedback(format!("Cut {lines} {unit} · Ctrl+V pastes"), false);
-        }
+        let lines = text.lines().count();
+        let unit = if lines == 1 { "line" } else { "lines" };
+        let copied = self.clipboard.copy(&text);
+        self.inform(copied.notice(&format!("Cut {lines} {unit}")));
         self.cut_chain = Some((
             self.document.revision(),
             self.document.selection().head,
@@ -2266,8 +2258,8 @@ impl App {
 
     fn copy(&mut self, cut: bool) {
         if !self.document.selection().is_empty() {
-            let message = self.clipboard.copy(self.document.selected_text());
-            self.clipboard_feedback(message, self.clipboard.warned());
+            let copied = self.clipboard.copy(self.document.selected_text());
+            self.inform(copied.notice(if cut { "Cut" } else { "Copied" }));
             if cut {
                 self.document.insert("");
             }
@@ -2275,11 +2267,7 @@ impl App {
     }
 
     pub fn enable_system_clipboard(&mut self) {
-        if clipboard::remote_session() {
-            self.clipboard = Clipboard::remote();
-        } else {
-            self.clipboard = Clipboard::system();
-        }
+        self.clipboard = Clipboard::session();
     }
 
     fn open_search(&mut self, replace: bool) {
@@ -2444,12 +2432,11 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::ALT) && !control {
             match key.code {
-                KeyCode::Char('r' | 'R') if replace => self.replace_current(),
-                KeyCode::Char('a' | 'A') if replace => self.replace_all(),
-                KeyCode::Char('c' | 'C') => self.toggle_match_case(),
+                KeyCode::Char('r' | 'R') if replace => return self.replace_current(),
+                KeyCode::Char('a' | 'A') if replace => return self.replace_all(),
+                KeyCode::Char('c' | 'C') => return self.toggle_match_case(),
                 _ => {}
             }
-            return;
         }
         match key.code {
             KeyCode::F(3) => {
@@ -2489,73 +2476,24 @@ impl App {
             }
             _ => {}
         }
-        let mut clipboard_feedback = None;
         let Some(input) = self.search.input_mut() else {
             return;
         };
         let before = input.revision();
-        if control {
-            match key.code {
-                KeyCode::Char('a') => input.select_all(),
-                KeyCode::Char('c' | 'x') => {
-                    if !input.selection().is_empty() {
-                        let message = self.clipboard.copy(input.selected_text());
-                        clipboard_feedback = Some((message, self.clipboard.warned()));
-                        if key.code == KeyCode::Char('x') {
-                            input.insert("");
-                        }
-                    }
-                }
-                KeyCode::Char('v') => {
-                    let (text, message) = self.clipboard.paste();
-                    clipboard_feedback = Some((message, self.clipboard.warned()));
-                    if let Some(text) = text {
-                        input.insert(&text);
-                    }
-                }
-                KeyCode::Char('z') => {
-                    input.undo();
-                }
-                KeyCode::Char('y') => {
-                    input.redo();
-                }
-                _ => {}
+        let mut notice = None;
+        match keys::edit_field(input, &key, &mut self.clipboard) {
+            Field::Typed(text) | Field::Pasted(text) => {
+                input.insert(&text);
             }
-        } else {
-            match key.code {
-                KeyCode::Left => input.move_left(shift),
-                KeyCode::Right => input.move_right(shift),
-                KeyCode::Home | KeyCode::End => {
-                    let head = if key.code == KeyCode::Home {
-                        0
-                    } else {
-                        input.text().len()
-                    };
-                    let anchor = if shift {
-                        input.selection().anchor
-                    } else {
-                        head
-                    };
-                    let _ = input.set_selection(Selection { anchor, head });
-                }
-                KeyCode::Backspace => {
-                    input.backspace();
-                }
-                KeyCode::Delete => {
-                    input.delete_forward();
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                    input.insert(&c.to_string());
-                }
-                _ => {}
-            }
+            Field::Done(said) => notice = said,
+            Field::Other => {}
         }
         let changed = before != input.revision();
         if changed && self.search.focus == Focus::Query {
             self.update_query();
         }
-        if let Some((message, failed)) = clipboard_feedback {
-            self.clipboard_feedback(message, failed);
+        if let Some(notice) = notice {
+            self.inform(notice);
         }
     }
 

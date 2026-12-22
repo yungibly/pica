@@ -22,6 +22,7 @@ use crate::{
     app::App,
     browser::{Action as BrowserAction, Browser},
     clipboard::Clipboard,
+    keys,
     projection::safe_text,
 };
 use crossterm::event::{
@@ -91,9 +92,7 @@ impl Held {
                 KeyCode::Char(c) => KeyCode::Char(c.to_lowercase().next().unwrap_or(c)),
                 code => code,
             },
-            chord: key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT),
+            chord: keys::chord(key),
         }
     }
 
@@ -892,7 +891,7 @@ impl Workspace {
 
     fn handle_choice(&mut self, event: Event) {
         let mut choice = self.choice.take().expect("open picker");
-        match choice.picker.handle(event) {
+        match choice.picker.handle(event, &mut self.clipboard) {
             // Ctrl+Q aborts a picker, as it aborts micro's prompts.
             ChoiceAction::Cancel | ChoiceAction::Quit => {
                 if let ChoiceMode::Theme { original, .. } = choice.mode {
@@ -957,6 +956,10 @@ impl Workspace {
                 {
                     self.editor_mut().set_theme(*theme);
                 }
+                self.choice = Some(choice);
+            }
+            ChoiceAction::Notice(notice) => {
+                self.editor_mut().inform(notice);
                 self.choice = Some(choice);
             }
             ChoiceAction::None => self.choice = Some(choice),
@@ -1036,12 +1039,36 @@ impl Workspace {
         }
     }
 
+    /// Whether the user's own keys count now: wherever commands are
+    /// available, so not in the palette, pickers, the browser or prompts.
+    fn takes_bindings(&self) -> bool {
+        !self.synthetic
+            && self.choice.is_none()
+            && self.palette.is_none()
+            && self.browser.is_none()
+            && self.pending.is_none()
+            && self.editor().workspace_commands_allowed()
+    }
+
     fn dispatch(&mut self, event: Event) {
+        let event = match event {
+            Event::Key(key) => Event::Key(keys::normalized(key)),
+            event => event,
+        };
+        // Past this point no key is held with Cmd, except one the user bound:
+        // it has become the key that does its job, or it does nothing.
+        if let Event::Key(key) = &event
+            && keys::commanded(key)
+            && !(self.takes_bindings() && self.bindings.lookup(key).is_some())
+        {
+            if let Some((code, modifiers)) = keys::from_command(key) {
+                self.send(code, modifiers);
+            }
+            return;
+        }
         // Workspace commands may return without reaching App, including a tab
         // switch to the already active tab. They still end a typing transaction.
-        let typing = matches!(&event, Event::Key(key)
-            if matches!(key.code, KeyCode::Char(_))
-                && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+        let typing = matches!(&event, Event::Key(key) if keys::typed(key).is_some());
         if !typing {
             self.editor_mut().document.break_undo_group();
         }
@@ -1055,9 +1082,7 @@ impl Workspace {
         }
         // Keys that edit the document's text hold the outline as it is.
         if let Event::Key(key) = &event {
-            let edits = !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            let edits = !keys::chord(key)
                 && matches!(
                     key.code,
                     KeyCode::Char(_)
@@ -1095,13 +1120,14 @@ impl Workspace {
             return;
         }
         if let Some(palette) = &mut self.palette {
-            match palette.handle(event) {
+            match palette.handle(event, &mut self.clipboard) {
                 PaletteAction::Close => self.palette = None,
                 PaletteAction::Command(command) => self.run_command(command),
                 PaletteAction::Line(line, column) => {
                     self.palette = None;
                     self.editor_mut().go_to(line, column);
                 }
+                PaletteAction::Notice(notice) => self.editor_mut().inform(notice),
                 PaletteAction::None => {}
             }
             return;
@@ -1191,10 +1217,8 @@ impl Workspace {
             self.forward(event);
             return;
         }
-        // The user's own keys come before the defaults, wherever commands
-        // are available: not in the palette, pickers, the browser or prompts.
-        if !self.synthetic
-            && self.editor().workspace_commands_allowed()
+        // The user's own keys come before the defaults.
+        if self.takes_bindings()
             && let Event::Key(key) = &event
             && let Some(bound) = self.bindings.lookup(key)
         {
@@ -1215,8 +1239,7 @@ impl Workspace {
                         self.open_palette(false);
                         return;
                     }
-                    // Ctrl+Shift with a letter arrives in either case.
-                    KeyCode::Char('p' | 'P') if ctrl && shift => {
+                    KeyCode::Char('p') if ctrl && shift => {
                         self.open_palette(false);
                         return;
                     }
@@ -1284,7 +1307,7 @@ impl Workspace {
                         self.open_files();
                         return;
                     }
-                    KeyCode::Char('f' | 'F') if ctrl && shift => {
+                    KeyCode::Char('f') if ctrl && shift => {
                         self.open_text_search();
                         return;
                     }
