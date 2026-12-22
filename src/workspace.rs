@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 use std::{
     io,
     path::{Component, Path, PathBuf},
+    sync::mpsc::Receiver,
 };
 
 /// The platform's opener for web and mail addresses.
@@ -113,12 +114,15 @@ struct Tab {
     identity: Option<PathBuf>,
     /// Edits an earlier session kept for this file have not been looked for.
     unasked: bool,
+    /// They are being looked for.
+    asking: Option<Receiver<Vec<Candidate>>>,
 }
 
 impl Tab {
     fn new(editor: App, number: usize, identity: Option<PathBuf>) -> Self {
         Self {
             unasked: editor.path().is_some(),
+            asking: None,
             editor,
             number,
             identity,
@@ -149,6 +153,9 @@ enum Intent {
 struct Pending {
     intent: Intent,
     remaining: Vec<usize>,
+    /// The tabs, by number, whose edits the user chose to discard so far.
+    /// Cancelling takes it back.
+    discarded: Vec<usize>,
     saving: bool,
 }
 
@@ -404,6 +411,7 @@ impl Workspace {
         self.pending = Some(Pending {
             intent,
             remaining,
+            discarded: vec![],
             saving: false,
         });
         self.advance(false);
@@ -418,6 +426,9 @@ impl Workspace {
         };
         if accepted && !pending.remaining.is_empty() {
             pending.remaining.remove(0);
+            if self.editor().document.is_dirty() {
+                pending.discarded.push(self.tabs[self.active].number);
+            }
         }
         if pending.intent == Intent::Close {
             if accepted || !self.editor().document.is_dirty() {

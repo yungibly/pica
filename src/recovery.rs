@@ -3,19 +3,25 @@
 //!
 //! A Store owns one locked session. Looking through what earlier sessions left
 //! leases each of them until all their Candidates are dropped, so drop those as
-//! soon as the user has answered. Snapshot generations are published and synced
-//! before older generations are retired, so failed updates retain the last good
-//! checkpoint. Drop deliberately preserves snapshots; use finish_clean explicitly.
+//! soon as the user has answered. Drop deliberately preserves snapshots; use
+//! finish_clean explicitly.
+//!
+//! A record outlives this process from the moment it is in place. Outliving a
+//! power cut takes the disk's word, which can be seconds away, so nothing here
+//! waits for that but `Unconfirmed::wait` and `settle`. The newest generation the
+//! disk has confirmed is kept until it has confirmed a newer one, so a failed or
+//! interrupted update leaves the last good checkpoint.
 //!
 //! What cannot be read, or was not put there by pica, is left alone.
 use pica::Selection;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap},
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, SystemTime},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -117,7 +123,6 @@ pub struct Candidate {
     lease: Arc<Lease>,
     records: Vec<(PathBuf, u32)>,
     issuer: String,
-    issued_sequence: u64,
     source_identity: (usize, u32),
 }
 
@@ -141,7 +146,37 @@ struct Listing {
 struct Owned {
     path: PathBuf,
     generation: u64,
-    sequence: u64,
+    /// The disk has been asked to confirm this generation, if not yet done.
+    asked: bool,
+    /// Earlier generations still needed: the last one the disk has, and any it
+    /// is being asked about.
+    older: Vec<(u64, PathBuf)>,
+}
+
+/// An earlier session's text that now lives in tab `tab`. It goes once the disk
+/// has this session's own copy, from `generation` on.
+struct Adopted {
+    tab: u64,
+    generation: u64,
+    kept: Candidate,
+}
+
+/// Records the disk has yet to confirm, apart from the store, so that others
+/// can use the store while the disk takes its time.
+pub struct Unconfirmed {
+    files: Vec<File>,
+    directories: Vec<File>,
+    records: Vec<(u64, u64)>,
+}
+
+impl Unconfirmed {
+    /// Wait until all of it is on disk.
+    pub fn wait(&self) -> io::Result<()> {
+        for file in &self.files {
+            file.sync_all()?;
+        }
+        self.directories.iter().try_for_each(sync_directory)
+    }
 }
 
 pub struct Store {
@@ -153,10 +188,10 @@ pub struct Store {
     lock: Option<Lock>,
     /// The session folder itself is known to be on disk.
     anchored: bool,
-    /// Records go into place at once, and to disk with `settle`.
-    hurried: bool,
     owned: HashMap<u64, Owned>,
-    sequence: u64,
+    adopted: Vec<Adopted>,
+    /// The sessions whose candidates were handed out.
+    leased: RefCell<Vec<Weak<Lease>>>,
 }
 
 impl Store {
@@ -200,14 +235,16 @@ impl Store {
             session_handle,
             lock: Some(Lock(lock)),
             anchored: false,
-            hurried: false,
             owned: HashMap::new(),
-            sequence: 0,
+            adopted: Vec::new(),
+            leased: RefCell::default(),
         })
     }
 
-    /// Checkpoint all user-visible source exactly. A failed precommit update leaves
-    /// the previous good generation intact; original_path is never opened.
+    /// Checkpoint all user-visible source exactly. It is in place when this
+    /// returns, and on disk once `unconfirmed` has been seen through. A failed
+    /// update leaves the previous good generation intact; original_path is
+    /// never opened.
     pub fn checkpoint(&mut self, tab_id: u64, snapshot: &Snapshot) -> io::Result<()> {
         self.check_owned_session()?;
         let generation = self.owned.get(&tab_id).map_or(Ok(1), |record| {
@@ -222,18 +259,12 @@ impl Store {
             ));
         }
         let bytes = encode(tab_id, generation, snapshot)?;
-        if !self.hurried {
-            self.anchor()?;
-        }
         let target = self.session.join(record_name(tab_id, generation));
         let mut temporary = tempfile::Builder::new()
             .prefix(PARTIAL)
             .tempfile_in(&self.session)?;
         private_permissions(temporary.as_file())?;
-        temporary.write_all(&bytes)?;
-        if !self.hurried {
-            temporary.as_file().sync_all()?;
-        }
+        temporary.as_file_mut().write_all(&bytes)?;
         self.check_owned_session()?;
         let published = temporary
             .persist_noclobber(&target)
@@ -246,42 +277,54 @@ impl Store {
         if !same_file(&published.metadata()?, &visible.metadata()?) {
             return Err(invalid("Published recovery file identity changed"));
         }
-        if !self.hurried {
-            published.sync_all()?;
-            if let Err(error) = sync_directory(&self.session_handle) {
-                // Do not retire the old generation if publication could not be synced.
-                // If cleanup also fails, discovery can still validate both generations.
-                let _ = fs::remove_file(&target);
-                return Err(error);
+        let mut older = Vec::new();
+        if let Some(previous) = self.owned.remove(&tab_id) {
+            older = previous.older;
+            if previous.asked {
+                older.push((previous.generation, previous.path));
+            } else {
+                retire_generation(&previous.path);
             }
         }
-        self.sequence = self.sequence.saturating_add(1);
-        let previous = self.owned.insert(
+        self.owned.insert(
             tab_id,
             Owned {
                 path: target,
                 generation,
-                sequence: self.sequence,
+                asked: false,
+                older,
             },
         );
-        if let Some(previous) = previous
-            && !self.hurried
-        {
-            // Cleanup is after the durability commit point. Failure only retains
-            // another valid generation, which discovery groups by stable tab ID.
-            if read_record(&previous.path, MAX_RECORD_BYTES).is_ok() {
-                let _ = fs::remove_file(previous.path);
-                let _ = sync_directory(&self.session_handle);
-            }
-        }
         Ok(())
     }
 
-    /// Remove a successfully saved or explicitly discarded buffer in this session.
+    /// Checkpoint tab `tab_id`, which now holds the text of `kept`, and let go
+    /// of the old copy as soon as the disk has this one. If anything fails the
+    /// old copy stays, and is offered again another time.
+    pub fn adopt(&mut self, tab_id: u64, snapshot: &Snapshot, kept: Candidate) -> io::Result<()> {
+        self.check_issued(&kept)?;
+        let source = snapshot.source.as_bytes();
+        if (source.len(), crc32(source)) != kept.source_identity {
+            return Err(invalid(
+                "Only the text of a recovery candidate can take its place; original retained",
+            ));
+        }
+        self.checkpoint(tab_id, snapshot)?;
+        self.adopted.push(Adopted {
+            tab: tab_id,
+            generation: self.owned[&tab_id].generation,
+            kept,
+        });
+        Ok(())
+    }
+
+    /// Remove a successfully saved or explicitly discarded buffer in this
+    /// session, and what it was restored from.
     pub fn remove(&mut self, tab_id: u64) -> io::Result<()> {
         self.check_owned_session()?;
+        let restored = self.release(|adopted| adopted.tab == tab_id);
         if !self.owned.contains_key(&tab_id) {
-            return Ok(());
+            return restored;
         }
         let entries = session_entries(&self.session)?;
         let mut paths = Vec::new();
@@ -298,56 +341,111 @@ impl Store {
         for path in paths {
             fs::remove_file(path)?;
         }
-        if !self.hurried {
-            sync_directory(&self.session_handle)?;
-        }
         self.owned.remove(&tab_id);
-        Ok(())
+        restored
     }
 
-    /// This process may be ended at any moment. A record that is in place
-    /// outlives that, also while the disk has yet to confirm it, so from here
-    /// on nothing waits for the disk before `settle`. Older generations stay
-    /// until then, for a power cut in between.
-    pub fn hurry(&mut self) {
-        self.hurried = true;
-    }
-
-    /// Have the disk confirm what was kept in a hurry, then let go of the
-    /// older generations.
-    pub fn settle(&mut self) -> io::Result<()> {
-        self.hurried = false;
-        self.anchor()?;
-        for record in self.owned.values() {
-            open_private_file(&record.path, false)?.sync_all()?;
-        }
-        sync_directory(&self.session_handle)?;
-        for entry in session_entries(&self.session)? {
-            let path = self.session.join(&entry);
-            if parse_record_name(&entry).is_some_and(|(tab, generation)| {
-                self.owned
-                    .get(&tab)
-                    .is_some_and(|owned| generation < owned.generation)
-            }) && read_record(&path, MAX_RECORD_BYTES).is_ok()
+    /// Drop the old copies of adopted texts that `done` picks out.
+    fn release(&mut self, done: impl Fn(&Adopted) -> bool) -> io::Result<()> {
+        let mut result = Ok(());
+        for adopted in std::mem::take(&mut self.adopted) {
+            if !done(&adopted) {
+                self.adopted.push(adopted);
+            } else if let Err(error) = self
+                .check_issued(&adopted.kept)
+                .and_then(|()| self.retire(&adopted.kept))
             {
-                let _ = fs::remove_file(path);
+                result = Err(error);
             }
         }
-        Ok(())
+        result
     }
 
-    /// Have the disk confirm the session folder. A slow disk must not hold up
-    /// every start for a folder that most sessions never use, so this waits
-    /// for the first record.
-    fn anchor(&mut self) -> io::Result<()> {
+    /// The tabs with a copy here.
+    pub fn tabs(&self) -> Vec<u64> {
+        self.owned.keys().copied().collect()
+    }
+
+    /// Whether this session has nothing of its own, and nobody holds a
+    /// candidate that only it can discard.
+    pub fn is_idle(&self) -> bool {
+        self.leased
+            .borrow_mut()
+            .retain(|lease| lease.strong_count() > 0);
+        self.owned.is_empty() && self.adopted.is_empty() && self.leased.borrow().is_empty()
+    }
+
+    /// Whether the disk has yet to be asked about some record.
+    pub fn is_unconfirmed(&self) -> bool {
+        self.owned.values().any(|record| !record.asked)
+    }
+
+    /// The records the disk has not been asked about, to see through without
+    /// holding on to the store. Report back with `confirm`.
+    pub fn unconfirmed(&mut self) -> io::Result<Unconfirmed> {
+        self.check_owned_session()?;
+        let mut asked = Unconfirmed {
+            files: Vec::new(),
+            directories: vec![self.session_handle.try_clone()?],
+            records: Vec::new(),
+        };
         if !self.anchored {
+            // A slow disk must not hold up every start for a folder that most
+            // sessions never use, so this waits for the first record.
             if let Some(lock) = &self.lock {
-                lock.sync_all()?;
+                asked.files.push(lock.try_clone()?);
             }
-            sync_directory(&self.root_handle)?;
-            self.anchored = true;
+            asked.directories.push(self.root_handle.try_clone()?);
         }
-        Ok(())
+        for (tab, record) in self.owned.iter_mut().filter(|(_, record)| !record.asked) {
+            asked.files.push(open_private_file(&record.path, false)?);
+            asked.records.push((*tab, record.generation));
+            record.asked = true;
+        }
+        Ok(asked)
+    }
+
+    /// Whether the disk took `asked`. Then what those records replace can go:
+    /// earlier generations, and the copies they were restored from.
+    pub fn confirm(&mut self, asked: &Unconfirmed, taken: bool) {
+        for &(tab, generation) in &asked.records {
+            let Some(record) = self.owned.get_mut(&tab) else {
+                continue;
+            };
+            if taken {
+                record.older.retain(|(older, path)| {
+                    let needed = *older >= generation;
+                    if !needed {
+                        retire_generation(path);
+                    }
+                    needed
+                });
+                let _ =
+                    self.release(|adopted| adopted.tab == tab && adopted.generation <= generation);
+            } else if record.generation == generation {
+                record.asked = false;
+            } else {
+                record.older.retain(|(older, path)| {
+                    if *older == generation {
+                        retire_generation(path);
+                    }
+                    *older != generation
+                });
+            }
+        }
+        self.anchored |= taken;
+    }
+
+    /// Have the disk confirm everything, now.
+    pub fn settle(&mut self) -> io::Result<()> {
+        // Also what another thread is still waiting for.
+        for record in self.owned.values_mut() {
+            record.asked = false;
+        }
+        let asked = self.unconfirmed()?;
+        let result = asked.wait();
+        self.confirm(&asked, result.is_ok());
+        result
     }
 
     /// Look over what earlier sessions left, once, at the start: folders with
@@ -390,6 +488,26 @@ impl Store {
     /// ones another pica is asking about, are not touched.
     pub fn find(&self, wanted: impl Fn(Option<&Path>) -> bool) -> Vec<Candidate> {
         self.scan(wanted).unwrap_or_default().candidates
+    }
+
+    /// Whether earlier sessions, or ones still running, left anything in
+    /// `directory`. Cheaper than opening a Store there to find out.
+    pub fn has_sessions(directory: &Path) -> io::Result<bool> {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        Ok(entries
+            .take(MAX_NAMES)
+            .flatten()
+            .any(|entry| entry.file_name().to_str().is_some_and(valid_session_name)))
+    }
+
+    /// Whether the session folder is gone, as after someone cleared the state.
+    pub fn is_lost(&self) -> bool {
+        fs::symlink_metadata(&self.session)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 
     /// The sessions other than this one, most recently used first.
@@ -522,7 +640,6 @@ impl Store {
                     lease: lease.clone(),
                     records: group.records,
                     issuer: self.session_name.clone(),
-                    issued_sequence: self.sequence,
                     source_identity,
                 });
             }
@@ -536,6 +653,12 @@ impl Store {
         listing
             .candidates
             .sort_by_key(|candidate| std::cmp::Reverse(candidate.time));
+        self.leased.borrow_mut().extend(
+            listing
+                .candidates
+                .iter()
+                .map(|candidate| Arc::downgrade(&candidate.lease)),
+        );
         Ok(listing)
     }
 
@@ -544,45 +667,13 @@ impl Store {
         self.check_issued(candidate)?;
         match create_private(&candidate.lease.directory.join(mark_name(candidate.tab))) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-            _ => sync_directory(&candidate.lease.directory_handle),
+            _ => Ok(()),
         }
     }
 
     /// Remove what the user chose not to keep.
     pub fn discard(&mut self, candidate: &Candidate) -> io::Result<()> {
         self.check_issued(candidate)?;
-        self.retire(candidate)
-    }
-
-    /// Consume only after this Store durably checkpointed the restored source.
-    /// original_path/label may change when the UI restores as a new unsaved tab.
-    pub fn consume(&mut self, candidate: &Candidate) -> io::Result<()> {
-        self.check_issued(candidate)?;
-        if (
-            candidate.snapshot.source.len(),
-            crc32(candidate.snapshot.source.as_bytes()),
-        ) != candidate.source_identity
-        {
-            return Err(invalid(
-                "Recovery candidate source changed in memory; original retained",
-            ));
-        }
-        let mut checkpointed = false;
-        for owned in self
-            .owned
-            .values()
-            .filter(|owned| owned.sequence > candidate.issued_sequence)
-        {
-            if read_record(&owned.path, MAX_RECORD_BYTES)?.source == candidate.snapshot.source {
-                checkpointed = true;
-                break;
-            }
-        }
-        if !checkpointed {
-            return Err(invalid(
-                "Checkpoint the restored buffer before consuming recovery data",
-            ));
-        }
         self.retire(candidate)
     }
 
@@ -613,7 +704,6 @@ impl Store {
         for (path, _) in &candidate.records {
             fs::remove_file(path)?;
         }
-        sync_directory(&candidate.lease.directory_handle)?;
         self.sweep(&candidate.lease)
     }
 
@@ -636,12 +726,13 @@ impl Store {
 
     /// Explicit orderly cleanup; Drop always keeps recovery data.
     pub fn finish_clean(&mut self) -> io::Result<()> {
+        let restored = self.release(|_| true);
         if fs::symlink_metadata(&self.session)
             .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         {
             // Someone cleared the state folder; there is nothing left to do.
             self.lock = None;
-            return Ok(());
+            return restored;
         }
         self.check_owned_session()?;
         for entry in session_entries(&self.session)? {
@@ -674,7 +765,7 @@ impl Store {
         fs::remove_file(self.session.join(LOCK_NAME))?;
         fs::remove_dir(&self.session)?;
         self.lock = None;
-        Ok(())
+        restored
     }
 
     fn check_owned_session(&self) -> io::Result<()> {
@@ -688,6 +779,14 @@ impl Store {
     }
 }
 
+/// Remove a record that a newer one of the same tab replaces. One that cannot
+/// be read is left alone, and failure only retains another valid generation,
+/// which discovery groups by tab.
+fn retire_generation(path: &Path) {
+    if read_record(path, MAX_RECORD_BYTES).is_ok() {
+        let _ = fs::remove_file(path);
+    }
+}
 fn valid_session_name(name: &str) -> bool {
     name.starts_with("session-")
         && name.len() <= 128
@@ -1357,13 +1456,13 @@ mod tests {
     }
 
     #[test]
-    fn records_kept_in_a_hurry_outlive_the_process_and_settle_to_one_each() {
+    fn records_outlive_the_process_at_once_and_settle_to_one_each() {
         for settled in [false, true] {
             let directory = state();
             let mut store = Store::open(directory.path()).unwrap();
             store.checkpoint(1, &snapshot("one")).unwrap();
             store.checkpoint(2, &snapshot("two")).unwrap();
-            store.hurry();
+            store.settle().unwrap();
             store.checkpoint(1, &snapshot("one more")).unwrap();
             store.checkpoint(1, &snapshot("one more time")).unwrap();
             store.checkpoint(3, &snapshot("three")).unwrap();
@@ -1374,7 +1473,9 @@ mod tests {
             let session = store.session.clone();
             drop(store);
             let files = session_entries(&session).unwrap().len();
-            assert_eq!(files, if settled { 3 } else { 5 });
+            // Without the disk's word for the newest, the last one that has it
+            // stays. What came between them is of no use to anyone.
+            assert_eq!(files, if settled { 3 } else { 4 });
             let mut store = Store::open(directory.path()).unwrap();
             let found = store.find(|_| true);
             let mut texts: Vec<_> = found.iter().map(|kept| &kept.snapshot.source).collect();
@@ -1389,7 +1490,7 @@ mod tests {
         let directory = state();
         let mut store = Store::open(directory.path()).unwrap();
         store.checkpoint(1, &snapshot("one")).unwrap();
-        store.hurry();
+        store.settle().unwrap();
         store.checkpoint(1, &snapshot("one more")).unwrap();
         store.finish_clean().unwrap();
         assert!(!store.session.exists());
@@ -1461,7 +1562,46 @@ mod tests {
     }
 
     #[test]
-    fn consume_requires_new_durable_matching_checkpoint_and_own_candidate() {
+    fn typing_goes_on_while_the_disk_is_asked_and_loses_no_good_generation() {
+        let directory = state();
+        let mut store = Store::open(directory.path()).unwrap();
+        let names = |store: &Store| {
+            let mut found = vec![];
+            for name in session_entries(&store.session).unwrap() {
+                found.extend(parse_record_name(&name).map(|(_, generation)| generation));
+            }
+            found
+        };
+        store.checkpoint(1, &snapshot("one")).unwrap();
+        store.settle().unwrap();
+        assert!(!store.is_unconfirmed());
+        store.checkpoint(1, &snapshot("two")).unwrap();
+        let asked = store.unconfirmed().unwrap();
+        for text in ["three", "four", "five"] {
+            store.checkpoint(1, &snapshot(text)).unwrap();
+        }
+        // The one the disk has, the one it is asked about, and the newest.
+        assert_eq!(names(&store), [1, 2, 5]);
+        assert!(store.is_unconfirmed());
+        store.confirm(&asked, true);
+        assert_eq!(names(&store), [2, 5]);
+        // A disk that refuses gets asked again, and nothing good goes.
+        let asked = store.unconfirmed().unwrap();
+        store.confirm(&asked, false);
+        assert!(store.is_unconfirmed());
+        let asked = store.unconfirmed().unwrap();
+        store.checkpoint(1, &snapshot("six")).unwrap();
+        store.confirm(&asked, false);
+        assert_eq!(names(&store), [2, 6]);
+        // Saved while the disk was still busy with it.
+        let asked = store.unconfirmed().unwrap();
+        store.remove(1).unwrap();
+        store.confirm(&asked, true);
+        assert!(names(&store).is_empty() && store.is_idle());
+    }
+
+    #[test]
+    fn a_restored_text_keeps_its_old_copy_until_the_disk_has_the_new_one() {
         let directory = state();
         let mut writer = Store::open(directory.path()).unwrap();
         let original = snapshot("precious");
@@ -1469,29 +1609,48 @@ mod tests {
         let old = writer.session.clone();
         drop(writer);
         let mut reader = Store::open(directory.path()).unwrap();
-        reader.checkpoint(9, &original).unwrap(); // Too early to prove a restoration.
-        let listing = reader.scan(|_| true).unwrap();
-        let candidate = &listing.candidates[0];
-        assert!(reader.consume(candidate).is_err());
-        assert!(old.exists());
-        reader.checkpoint(10, &snapshot("different")).unwrap();
-        assert!(reader.consume(candidate).is_err());
         let mut other = Store::open(directory.path()).unwrap();
-        other.checkpoint(1, &original).unwrap();
-        assert!(other.consume(candidate).is_err());
-        reader.checkpoint(11, &original).unwrap();
-        reader.consume(candidate).unwrap();
-        assert!(!old.exists());
-        drop(listing);
-        drop(reader);
+        let find = |store: &Store| store.find(|_| true).remove(0);
+        // Only its own text can take its place, and only where it was found.
         assert!(
-            other
-                .scan(|_| true)
-                .unwrap()
-                .candidates
-                .iter()
-                .any(|candidate| candidate.snapshot.source == "precious")
+            reader
+                .adopt(1, &snapshot("different"), find(&reader))
+                .is_err()
         );
+        assert!(other.adopt(1, &original, find(&reader)).is_err());
+        assert!(old.exists() && reader.is_idle() && other.is_idle());
+        // More is typed before the disk has confirmed the first copy.
+        reader.adopt(1, &original, find(&reader)).unwrap();
+        assert!(!reader.is_idle());
+        let asked = reader.unconfirmed().unwrap();
+        reader.checkpoint(1, &snapshot("precious more")).unwrap();
+        reader.confirm(&asked, false);
+        assert!(old.exists());
+        reader.settle().unwrap();
+        assert!(!old.exists());
+        drop(reader);
+        assert_eq!(find(&other).snapshot.source, "precious more");
+        // Saving, undoing or discarding it is the end of both.
+        for clean in [false, true] {
+            let mut reader = Store::open(directory.path()).unwrap();
+            reader.checkpoint(3, &original).unwrap();
+            drop(reader);
+            let mut reader = Store::open(directory.path()).unwrap();
+            let kept = reader
+                .find(|_| true)
+                .into_iter()
+                .find(|kept| kept.snapshot == original)
+                .unwrap();
+            let old = kept.lease.directory.clone();
+            reader.adopt(9, &original, kept).unwrap();
+            assert!(old.exists());
+            if clean {
+                reader.finish_clean().unwrap();
+            } else {
+                reader.remove(9).unwrap();
+            }
+            assert!(!old.exists());
+        }
     }
 
     #[test]
@@ -1551,10 +1710,11 @@ mod tests {
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(listing.candidates[0].snapshot.source, "good");
         assert_eq!(listing.diagnostics.len(), 4);
-        reader
-            .checkpoint(1, &listing.candidates[0].snapshot)
-            .unwrap();
-        reader.consume(&listing.candidates[0]).unwrap();
+        let kept = listing.candidates.into_iter().next().unwrap();
+        let good = kept.records[0].0.clone();
+        reader.adopt(1, &kept.snapshot.clone(), kept).unwrap();
+        reader.settle().unwrap();
+        assert!(!good.exists());
         for path in [corrupt, truncated, version, huge] {
             assert!(path.exists());
         }
@@ -1645,12 +1805,14 @@ mod tests {
         drop(writer);
         let mut reader = Store::open(directory.path()).unwrap();
         let listing = reader.scan(|_| true).unwrap();
-        let candidate = &listing.candidates[0];
-        reader.checkpoint(1, &candidate.snapshot).unwrap();
-        let path = &candidate.records[0].0;
-        fs::write(path, b"changed").unwrap();
-        assert!(reader.consume(candidate).is_err());
-        assert_eq!(fs::read(path).unwrap(), b"changed");
+        let candidate = listing.candidates.into_iter().next().unwrap();
+        let path = candidate.records[0].0.clone();
+        reader
+            .adopt(1, &candidate.snapshot.clone(), candidate)
+            .unwrap();
+        fs::write(&path, b"changed").unwrap();
+        reader.settle().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"changed");
     }
 
     #[test]
@@ -1811,7 +1973,7 @@ mod tests {
         );
     }
     #[test]
-    fn maximum_source_round_trips_and_mutating_a_candidate_cannot_authorize_consumption() {
+    fn maximum_source_round_trips_and_a_candidate_changed_in_memory_is_never_adopted() {
         let directory = state();
         let mut writer = Store::open(directory.path()).unwrap();
         let large = snapshot(&"x".repeat(MAX_SOURCE_BYTES));
@@ -1823,8 +1985,9 @@ mod tests {
         assert_eq!(listing.candidates[0].snapshot, large);
         let original = listing.candidates[0].records[0].0.clone();
         listing.candidates[0].snapshot.source = "different".into();
-        reader.checkpoint(1, &snapshot("different")).unwrap();
-        assert!(reader.consume(&listing.candidates[0]).is_err());
+        let changed = listing.candidates.remove(0);
+        assert!(reader.adopt(1, &snapshot("different"), changed).is_err());
+        reader.settle().unwrap();
         assert!(original.exists());
     }
 

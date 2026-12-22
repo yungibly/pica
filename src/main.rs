@@ -6,6 +6,7 @@ mod closing;
 mod cpu_time;
 mod file_io;
 mod icons;
+mod keeper;
 mod keys;
 mod links;
 mod needle;
