@@ -227,7 +227,7 @@ line shows where it leads, which the live view otherwise hides.
 Nothing opens unless you ask. Every other kind of address (`file:`,
 `javascript:`, `ftp:` and the rest), an address with spaces or control
 characters in it, a mail link that attaches a file, and anything that is not
-a regular file are refused, and the status line says why. The address is
+a regular file are refused, and the bottom line says why. The address is
 passed to the opener as it is written, as a single argument and never
 through a shell, and the opener runs without access to the terminal.
 Some terminals keep Ctrl+click for themselves; Alt+L always works.
@@ -271,10 +271,11 @@ columns wide, and nowhere else. Code, plain text and Markdown without
 headings keep the whole window. While you type, it waits for a pause before
 it appears or goes, so a heading half written does not move the text.
 
-The status line shows two kinds of message. A notice, such as "Saved" or
-the count of documents to recover at launch, goes away with the next
-keypress. A problem, such as a failed save, is highlighted and stays while
-you work until Esc dismisses it; the status line says so.
+A message such as "Saved" or "Copied" appears beside the file's name and goes
+away with the next key, or after a few seconds. Red is for a save that did not
+happen, or a file that changed on disk while you have unsaved edits: that
+message stays until you have had time to see it and press a key. While the
+file on disk differs, the bottom line keeps saying so beside the position.
 
 ## Your own keys
 
@@ -299,15 +300,15 @@ movement always work. If a key appears twice, the later line wins.
 A default key keeps its job until you give that key another one. Your keys
 apply in the text and in Find, not while the command palette, a picker, the
 file browser or a prompt has the keyboard. Ctrl+E shows every command with
-the key it has now, and the status line names the keys that now open the
-commands and the help, as do the hints on an empty page; the help sheet
+the key it has now, as do the hints on an empty page; the help sheet
 itself always lists the defaults, and says so once you have changed any.
 
 In Find your key wins over Find's own, so a binding on one of them changes
 what it does there too: Find uses Enter, Tab, Esc, Up, Down, PageUp, PageDown,
-F3, Ctrl+R, Ctrl+F, Alt+R, Alt+A and Alt+C. Lines pica cannot use are skipped and named in the
-status line at startup; `--no-state` ignores the file. The terminal notes
-below apply to your keys too: some combinations never reach a program.
+F3, Ctrl+R, Ctrl+F, Alt+R, Alt+A and Alt+C. Lines pica cannot use are skipped
+and named on the bottom line at startup; `--no-state` ignores the file. The
+terminal notes below apply to your keys too: some combinations never reach a
+program.
 
 | Name | Command |
 | --- | --- |
