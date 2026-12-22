@@ -6,7 +6,7 @@ use crate::{
     projection::{Affinity, Fill, FillKind, Parsed, Projection, Resume, Window, safe_text},
     search::{
         Action as SearchAction, Button as SearchButton, FieldDrag, FieldGlyph, FieldMap, Focus,
-        Geometry as SearchGeometry, Search, contains,
+        Geometry as SearchGeometry, Replaced, Search, contains,
     },
 };
 use crossterm::event::{
@@ -693,6 +693,17 @@ impl App {
             self.last_query = self.search.query.text().to_owned();
         }
         self.search = Search::default();
+    }
+
+    /// What was last looked for here, for the next document to go on with.
+    pub(crate) fn last_query(&self) -> &str {
+        &self.last_query
+    }
+
+    pub(crate) fn set_last_query(&mut self, query: &str) {
+        if !query.is_empty() {
+            self.last_query = query.to_owned();
+        }
     }
 
     /// Ask something, or for a path, in front of the text and of Find.
@@ -2473,6 +2484,10 @@ impl App {
     fn open_search(&mut self, replace: bool) {
         self.finish_gesture();
         self.search.origin = self.document.selection().range().start;
+        self.search.replaced = Replaced::default();
+        if self.search.query.text().is_empty() {
+            self.search.query = Document::new(self.last_query.clone());
+        }
         if !self.document.selection().is_empty() {
             self.search.query.select_all();
             self.search.query.insert(self.document.selected_text());
@@ -2487,6 +2502,14 @@ impl App {
         self.search.refresh(&self.document);
         if let Some((index, wrapped)) = self.search.near(self.search.origin) {
             self.select_match(index, wrapped);
+        } else if !self.document.selection().is_empty() {
+            // What an earlier query found is not selected for this one.
+            let origin = Selection::caret(self.search.origin);
+            if self.document.set_selection(origin).is_ok() {
+                self.follow_cursor = true;
+                self.anchor_screen_row = None;
+                self.preferred_column = None;
+            }
         }
     }
 
@@ -2511,6 +2534,8 @@ impl App {
         self.search.refresh(&self.document);
         if let Some((index, wrapped)) = self.search.next(self.document.selection(), backwards) {
             self.select_match(index, wrapped);
+            // A longer query goes on from here.
+            self.search.origin = self.search.matches[index].start;
         }
     }
 
@@ -2523,6 +2548,7 @@ impl App {
         if let Some(input) = self.search.input_mut() {
             input.insert(&text);
         }
+        self.search.replaced = Replaced::default();
         if self.search.focus == Focus::Query {
             self.update_query();
         }
@@ -2544,16 +2570,65 @@ impl App {
         };
         let range = self.search.matches[index].clone();
         let next = range.start + self.search.replacement.text().len();
+        let revision = self.document.revision();
         let replaced = self
             .document
             .replace_range(range, self.search.replacement.text());
         if replaced.is_ok() {
+            if self.document.revision() != revision {
+                self.note_replaced();
+            }
             self.search.refresh(&self.document);
+            self.search.origin = next;
             if let Some((index, wrapped)) = self.search.near(next) {
                 self.select_match(index, wrapped);
             }
             self.follow_cursor = true;
         }
+    }
+
+    /// Remember the replacement just made, for Ctrl+Z in Find.
+    fn note_replaced(&mut self) {
+        let before = std::mem::take(&mut self.search.replaced);
+        // One made before anything else changed the text cannot be stepped to.
+        let follows = before.revision + 1 == self.document.revision();
+        self.search.replaced = Replaced {
+            done: 1 + if follows { before.done } else { 0 },
+            undone: 0,
+            revision: self.document.revision(),
+        };
+    }
+
+    /// Ctrl+Z and Ctrl+Y in Find: take back a replacement made there, or make
+    /// it again. Returns false when there is none, for the field to answer.
+    fn step_replaced(&mut self, redo: bool) -> bool {
+        let mut steps = self.search.replaced;
+        if steps.revision != self.document.revision() {
+            return false;
+        }
+        let (from, to) = if redo {
+            (&mut steps.undone, &mut steps.done)
+        } else {
+            (&mut steps.done, &mut steps.undone)
+        };
+        if *from == 0 {
+            return false;
+        }
+        *from -= 1;
+        *to += 1;
+        let stepped = if redo {
+            self.document.redo()
+        } else {
+            self.document.undo()
+        };
+        steps.revision = self.document.revision();
+        self.search.replaced = steps;
+        self.search.refresh(&self.document);
+        self.search.origin = self.document.selection().range().start;
+        self.follow_cursor = true;
+        self.anchor_screen_row = None;
+        self.preferred_column = None;
+        stepped
     }
 
     /// Switch Find between ignoring and matching letter case, for every
@@ -2574,6 +2649,9 @@ impl App {
             crate::search::match_case(),
         );
         let identical = count > 0 && self.document.revision() == revision;
+        if self.document.revision() != revision {
+            self.note_replaced();
+        }
         self.search.refresh(&self.document);
         self.follow_cursor = true;
         self.inform(if count == 0 {
@@ -2648,6 +2726,13 @@ impl App {
                 self.find_next(shift);
                 return;
             }
+            KeyCode::Char('z' | 'Z' | 'y')
+                if control
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && self.step_replaced(shift || key.code == KeyCode::Char('y')) =>
+            {
+                return;
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.search
                     .cycle(replace, shift || key.code == KeyCode::BackTab);
@@ -2680,16 +2765,18 @@ impl App {
         let mut notice = None;
         match keys::edit_field(input, &key, &mut self.clipboard) {
             Field::Typed(text) => {
-                input.insert(&text);
+                input.type_text(&text);
             }
             // This looks for the pasted query itself.
             Field::Pasted(text) => return self.insert_search_text(&text),
             Field::Done(said) => notice = said,
             Field::Other => {}
         }
-        let changed = before != input.revision();
-        if changed && self.search.focus == Focus::Query {
-            self.update_query();
+        if before != input.revision() {
+            self.search.replaced = Replaced::default();
+            if self.search.focus == Focus::Query {
+                self.update_query();
+            }
         }
         if let Some(notice) = notice {
             self.inform(notice);
@@ -7106,6 +7193,9 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "app_find_tests.rs"]
+mod find_tests;
 #[cfg(test)]
 #[path = "app_keys_tests.rs"]
 mod key_tests;

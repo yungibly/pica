@@ -190,13 +190,14 @@ selects the word first clicked.
 | --- | --- |
 | Ctrl+F | Find, ignoring letter case. The selection, if any, becomes the query. |
 | Alt+C, in Find | Match case, or ignore it again; the **Aa** toggle beside the count does the same |
-| F3 / Shift+F3 | Next / previous match. With Find closed, they reuse the last query; with no query yet, they open Find. |
+| F3 / Shift+F3 | Next / previous match. With Find closed, they reuse the last query, from whichever tab; with no query yet, they open Find. |
 | Enter / Shift+Enter, or Down / Up | Next / previous match, in Find |
 | PageUp / PageDown, in Find | Scroll the text a screen without leaving the current match |
 | Ctrl+R, in Find | Expand Find to Replace |
 | Tab | Switch between the Find and With fields |
 | Enter, in With | Replace this match and go to the next |
 | Alt+R / Alt+A | Replace one / replace all |
+| Ctrl+Z / Ctrl+Y, in Find | Undo / redo the replacement just made, or else the typing in the field |
 | Ctrl+S, in Find | Save, and stay in Find |
 | Esc, or a click in the text | Close Find |
 

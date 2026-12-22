@@ -321,3 +321,33 @@ fn the_wheel_moves_through_the_command_list_and_a_click_beside_it_closes_it() {
     assert!(app.choice.is_none());
     assert_eq!(app.editor().document.selection(), caret);
 }
+
+#[test]
+fn the_last_search_goes_along_to_every_other_tab() {
+    let selected = |app: &Workspace| app.editor().document.selection().range();
+    let mut app = with_text("one cat");
+    ctrl(&mut app, 't');
+    app.handle_event(Event::Paste("a cat or two cats".into()));
+    key(&mut app, KeyCode::Home, NONE);
+    ctrl(&mut app, 'f');
+    typed(&mut app, "cat");
+    key(&mut app, KeyCode::Esc, NONE);
+    key(&mut app, KeyCode::F(8), NONE);
+    assert_eq!(app.active, 0);
+    key(&mut app, KeyCode::Home, NONE);
+    key(&mut app, KeyCode::F(3), NONE);
+    assert_eq!(selected(&app), 4..7);
+    // Find offers it too, and it is replaced by the first letter typed.
+    key(&mut app, KeyCode::End, NONE);
+    ctrl(&mut app, 't');
+    app.handle_event(Event::Paste("dog cat".into()));
+    ctrl(&mut app, 'f');
+    assert_eq!(app.editor().document.selected_text(), "cat");
+    typed(&mut app, "dog");
+    assert_eq!(app.editor().document.selected_text(), "dog");
+    // Closing the tab hands it back as well.
+    key(&mut app, KeyCode::Esc, NONE);
+    app.close_active();
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.editor().last_query(), "dog");
+}

@@ -346,7 +346,9 @@ impl Workspace {
             return;
         }
         self.editor_mut().deactivate();
+        let query = self.editor().last_query().to_owned();
         self.active = index;
+        self.editor_mut().set_last_query(&query);
         self.sidebar.selected = 0;
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -359,8 +361,9 @@ impl Workspace {
 
     /// Put `editor` in a tab of its own, in front. Edits kept for its file
     /// are asked about from there: see `offer_kept`.
-    fn add_tab(&mut self, editor: App, identity: Option<PathBuf>) {
+    fn add_tab(&mut self, mut editor: App, identity: Option<PathBuf>) {
         self.editor_mut().deactivate();
+        editor.set_last_query(self.editor().last_query());
         self.tabs.push(Tab::new(editor, self.next_number, identity));
         self.next_number += 1;
         self.active = self.tabs.len() - 1;
@@ -442,8 +445,10 @@ impl Workspace {
             self.should_exit = true;
             return;
         }
-        self.tabs.remove(self.active);
+        self.editor_mut().deactivate();
+        let closed = self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+        self.editor_mut().set_last_query(closed.editor.last_query());
         self.tab_hits.clear();
         self.sidebar.invalidate();
     }

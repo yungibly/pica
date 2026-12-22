@@ -248,7 +248,11 @@ impl App {
         } else if text == "/" && before.ends_with('/') && selection.is_empty() {
             return;
         }
-        field.insert(&text);
+        if pasted {
+            field.insert(&text);
+        } else {
+            field.type_text(&text);
+        }
         self.save_as.edited();
     }
 
