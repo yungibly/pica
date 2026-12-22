@@ -114,7 +114,7 @@ folder; `--no-state` leaves that out.
 
 | Key | Action |
 | --- | --- |
-| Ctrl+Z / Ctrl+Y | Undo / redo (Ctrl+Shift+Z also redoes) |
+| Ctrl+Z / Ctrl+Y | Undo / redo (Ctrl+Shift+Z also redoes). Typing goes back a word at a time, and a run of Backspace or Delete as a whole. |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste the selection |
 | Ctrl+K | Cut the current line, or every line the selection touches. Pressing it again right away adds the next line to the same clipboard entry; each cut is still its own undo step. |
 | Ctrl+D | Duplicate the selection, or the current line when nothing is selected |

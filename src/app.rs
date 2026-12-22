@@ -893,7 +893,7 @@ impl App {
         let typing = self.overlay == Overlay::None
             && !self.help
             && matches!(&event, Event::Key(key)
-                if key.kind != KeyEventKind::Release && keys::typed(key).is_some());
+                if key.kind != KeyEventKind::Release && keys::edits_one(key));
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             self.document.break_undo_group();
         }

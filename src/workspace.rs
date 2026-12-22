@@ -1087,7 +1087,7 @@ impl Workspace {
         }
         // Workspace commands may return without reaching App, including a tab
         // switch to the already active tab. They still end a typing transaction.
-        let typing = matches!(&event, Event::Key(key) if keys::typed(key).is_some());
+        let typing = matches!(&event, Event::Key(key) if keys::edits_one(key));
         if !typing {
             self.editor_mut().document.break_undo_group();
         }

@@ -136,9 +136,7 @@ pub fn backspace(document: &mut Document, indent: Indent) -> bool {
         let start = content_start(source, line_range(source, head).start);
         if start < head && source[start..head].bytes().all(|byte| byte == b' ') {
             let removed = (head - start - 1) % width + 1;
-            return document
-                .replace_range(head - removed..head, "")
-                .expect("ASCII spaces");
+            return document.delete_beside_caret(head - removed..head);
         }
     }
     document.backspace()
@@ -264,6 +262,20 @@ mod tests {
         document.set_caret(0).unwrap();
         assert!(insert_tab(&mut document, Indent::Spaces(2)));
         assert_eq!(document.text(), "\u{feff}  x");
+    }
+
+    #[test]
+    fn a_run_of_backspace_through_indentation_is_one_undo_step() {
+        let mut document = Document::new("        x = 1");
+        document.set_caret(9).unwrap();
+        for expected in ["         = 1", "     = 1", " = 1"] {
+            assert!(backspace(&mut document, Indent::Spaces(4)));
+            assert_eq!(document.text(), expected);
+        }
+        assert!(document.undo());
+        assert_eq!(document.text(), "        x = 1");
+        assert_eq!(document.selection().head, 9);
+        assert!(!document.can_undo());
     }
 
     #[test]

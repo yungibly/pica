@@ -33,6 +33,14 @@ pub fn typed(key: &KeyEvent) -> Option<char> {
     }
 }
 
+/// Whether a key edits the text a character at a time: it types one, or
+/// deletes the one beside the caret. A run of such presses undoes together;
+/// any other key ends it.
+pub fn edits_one(key: &KeyEvent) -> bool {
+    let plain = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
+    typed(key).is_some() || plain && matches!(key.code, KeyCode::Backspace | KeyCode::Delete)
+}
+
 /// Terminals report a letter held with Ctrl and Shift, or Cmd and Shift, in
 /// either case. pica compares the lowercase letter and the Shift.
 pub fn normalized(mut key: KeyEvent) -> KeyEvent {

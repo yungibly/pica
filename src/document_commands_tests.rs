@@ -320,7 +320,6 @@ fn typing_groups_are_explicit_and_whitespace_paste_and_formatting_are_separate()
     for expected in [
         "cafe\u{301} 👩🏽‍💻\r\nliteral paste",
         "cafe\u{301} 👩🏽‍💻",
-        "cafe\u{301} ",
         "cafe\u{301}",
         "",
     ] {
@@ -328,10 +327,102 @@ fn typing_groups_are_explicit_and_whitespace_paste_and_formatting_are_separate()
         assert_eq!(doc.text(), expected);
     }
     assert!(!doc.can_undo());
-    for _ in 0..5 {
+    for _ in 0..4 {
         assert!(doc.redo());
     }
     assert_eq!(doc.text(), "cafe\u{301} 👩🏽‍💻\r\nliteral paste****");
+}
+
+#[test]
+fn typing_undoes_a_word_at_a_time_with_the_blanks_before_it() {
+    let mut doc = Document::new("");
+    for c in "  one two\t three ".chars() {
+        doc.type_text(&c.to_string());
+    }
+    // A string of both kinds, or with a newline, is a step of its own.
+    for text in ["\n", "four five", " ", "six"] {
+        doc.type_text(text);
+    }
+    for expected in [
+        "  one two\t three \nfour five",
+        "  one two\t three \n",
+        "  one two\t three ",
+        "  one two\t three",
+        "  one two",
+        "  one",
+        "",
+    ] {
+        assert!(doc.undo());
+        assert_eq!(doc.text(), expected);
+        assert_valid(&doc);
+    }
+    assert!(!doc.can_undo());
+}
+
+#[test]
+fn a_run_of_deleting_undoes_as_one_step_and_ends_at_anything_else() {
+    let mut doc = Document::new("one e\u{301}two👩🏽‍💻 three");
+    let caret = doc.text().find(" three").unwrap();
+    doc.set_caret(caret).unwrap();
+    let before = (doc.text().to_owned(), doc.selection());
+    for _ in 0..5 {
+        assert!(doc.backspace());
+    }
+    assert_eq!(doc.text(), "one  three");
+    // Deleting the other way is another run.
+    for _ in 0..3 {
+        assert!(doc.delete_forward());
+    }
+    assert_eq!(doc.text(), "one ree");
+    // So is typing, and so is deleting what was typed.
+    doc.type_text("x");
+    doc.type_text("y");
+    assert!(doc.backspace());
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "one xyree");
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "one ree");
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "one  three");
+    assert!(doc.undo());
+    assert_eq!((doc.text().to_owned(), doc.selection()), before);
+    assert!(!doc.can_undo());
+    for expected in ["one  three", "one ree", "one xyree", "one xree"] {
+        assert!(doc.redo());
+        assert_eq!(doc.text(), expected);
+    }
+    // A move in between, an undo, or a selection deleted with it, ends one.
+    let boundaries: [fn(&mut Document); 4] = [
+        |d| {
+            d.move_left(false);
+            d.move_right(false);
+        },
+        |d| {
+            d.undo();
+            d.redo();
+        },
+        |d| d.mark_saved(),
+        |d| d.break_undo_group(),
+    ];
+    for boundary in boundaries {
+        let mut doc = Document::new("abcd");
+        doc.set_caret(4).unwrap();
+        doc.backspace();
+        boundary(&mut doc);
+        doc.backspace();
+        assert!(doc.undo());
+        assert_eq!(doc.text(), "abc");
+        assert!(doc.undo());
+        assert_eq!(doc.text(), "abcd");
+    }
+    let mut doc = Document::new("abcd");
+    doc.set_selection(Selection { anchor: 2, head: 4 }).unwrap();
+    doc.backspace();
+    doc.backspace();
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "ab");
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "abcd");
 }
 
 #[test]
@@ -462,17 +553,23 @@ fn oversized_snapshot_cannot_leave_a_skipped_undo_or_redo_step() {
 }
 
 #[test]
-fn selection_replacement_typing_is_standalone_and_restores_direction() {
+fn typing_over_a_selection_undoes_with_the_word_and_restores_direction() {
     let mut doc = Document::new("original");
     let selection = Selection { anchor: 8, head: 0 };
     doc.set_selection(selection).unwrap();
     doc.type_text("a");
     doc.type_text("b");
-    doc.undo();
-    assert_eq!(doc.text(), "a");
+    // Not the "a" that nobody meant to be left with.
     doc.undo();
     assert_eq!(doc.text(), "original");
     assert_eq!(doc.selection(), selection);
+    assert!(!doc.can_undo());
+    // A selection always starts a step, also where the typing just was.
+    doc.type_text("a");
+    doc.set_selection(Selection { anchor: 0, head: 1 }).unwrap();
+    doc.type_text("b");
+    doc.undo();
+    assert_eq!(doc.text(), "a");
 }
 
 #[test]
