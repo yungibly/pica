@@ -687,10 +687,10 @@ fn code_surfaces_hide_fences_and_name_their_language() {
         let p = project(text, 0, 40, true);
         let label = p.rows[2].fill.as_ref().unwrap().label.as_ref().unwrap();
         assert_eq!(label.0, "rust");
-        for row in 2..=5 {
-            let fill = p.rows[row].fill.as_ref().unwrap();
-            assert_eq!((fill.kind, fill.from), (kind, 0), "row {row}");
-            assert_eq!(fill.label.is_some(), row == 2);
+        for (index, row) in p.rows[2..=5].iter().enumerate() {
+            let fill = row.fill.as_ref().unwrap();
+            assert_eq!((fill.kind, fill.from), (kind, 0), "row {index}");
+            assert_eq!(fill.label.is_some(), index == 0);
         }
         // Text at the left edge moves in by the surface's one cell, and the
         // caret goes with it, on a blank line too.
@@ -717,13 +717,9 @@ fn code_surfaces_hide_fences_and_name_their_language() {
                 .unwrap();
             let text = p.rows[code].glyphs.iter().find(|g| g.text == "f").unwrap();
             assert_eq!(text.column, column, "{nested:?}");
-            for row in code..=code + 2 {
-                let fill = p.rows[row].fill.as_ref().unwrap();
-                assert_eq!(
-                    (fill.kind, fill.from),
-                    (kind, column - 1),
-                    "{nested:?} {row}"
-                );
+            for row in &p.rows[code..=code + 2] {
+                let fill = row.fill.as_ref().unwrap();
+                assert_eq!((fill.kind, fill.from), (kind, column - 1), "{nested:?}");
             }
         }
     }
