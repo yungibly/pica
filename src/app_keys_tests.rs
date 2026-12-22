@@ -121,6 +121,69 @@ fn smart_home_alternates_and_shift_home_extends() {
 }
 
 #[test]
+fn home_and_end_go_to_the_ends_of_the_row_and_then_of_the_line() {
+    let text = "    aaaa bbbb cccc dddd eeee ffff gggg hhhh";
+    for source in [false, true] {
+        let mut app = if source {
+            code("notes.txt", text, 25)
+        } else {
+            markdown(&text.replace("    ", "one "), 25)
+        };
+        let indent = if source { 4 } else { 0 };
+        draw(&mut app, 24, 10);
+        let (row, _) = app.caret_position();
+        let rows = app.projection.rows(row..row + 1)[0].clone();
+        assert!(rows.start > 0 && rows.end < text.len());
+        key(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(app.document.selection(), Selection::caret(rows.start));
+        assert_eq!(app.caret_position().0, row);
+        // End and Home between the ends of one row, as often as you like.
+        key(&mut app, KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(app.document.selection(), Selection::caret(rows.end));
+        assert_eq!(app.caret_position().0, row);
+        key(&mut app, KeyCode::Home, KeyModifiers::SHIFT);
+        assert_eq!(app.document.selection().range(), rows.start..rows.end);
+        // Pressed again from there, the ends of the line.
+        key(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(app.document.selection().head, indent);
+        app.document.set_caret(25).unwrap();
+        key(&mut app, KeyCode::End, KeyModifiers::NONE);
+        key(&mut app, KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(app.document.selection().head, text.len());
+        key(&mut app, KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(app.document.selection().head, text.len());
+    }
+}
+
+#[test]
+fn up_and_down_go_on_to_the_ends_of_the_text() {
+    let text = "first line\nmiddle\nlast line";
+    for shift in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+        let mut app = code("notes.txt", text, 14);
+        draw(&mut app, 40, 10);
+        key(&mut app, KeyCode::Up, shift);
+        assert_eq!(app.document.selection().head, 3);
+        key(&mut app, KeyCode::Up, shift);
+        assert_eq!(app.document.selection().head, 0);
+        key(&mut app, KeyCode::Up, shift);
+        assert_eq!(app.document.selection().head, 0);
+        app.document.set_caret(14).unwrap();
+        key(&mut app, KeyCode::Down, shift);
+        assert_eq!(app.document.selection().head, 21);
+        key(&mut app, KeyCode::Down, shift);
+        assert_eq!(app.document.selection().head, text.len());
+        assert_eq!(
+            app.document.selection().anchor,
+            if shift.is_empty() { text.len() } else { 14 }
+        );
+        // From there it goes back up in the column it is in.
+        key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.document.selection().head, 17);
+    }
+    assert!(!code("notes.txt", "", 0).document.is_dirty());
+}
+
+#[test]
 fn ctrl_k_cuts_lines_and_consecutive_cuts_collect() {
     let mut app = code("list.txt", "one\ntwo\nthree\nfour\n", 0);
     let state = clipboard(&mut app);

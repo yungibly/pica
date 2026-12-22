@@ -7,9 +7,10 @@ use crate::{
     recovery::{Baseline, Candidate, Snapshot},
     ui,
 };
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind};
 use ratatui::{
     Frame,
+    layout::Position,
     style::Modifier,
     text::{Line, Span},
 };
@@ -29,7 +30,7 @@ const STILL: Duration = Duration::from_millis(400);
 /// it, so this is the one place that waits.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-const KEYS: &[(&str, &str)] = &[("R", "Restore"), ("D", "Discard"), ("Esc", "Later")];
+const KEYS: ui::Keys = &[("R", "Restore ⏎"), ("D", "Discard"), ("Esc", "Later")];
 const WIDTH: u16 = 64;
 
 /// Kept edits to the file in the active tab, waiting for an answer. While it
@@ -98,6 +99,9 @@ impl Workspace {
         if news.first().is_some_and(|newest| !newest.seen) {
             let kept = news.remove(0);
             self.offer = Some(Offer::new(tab, kept, news));
+            // Enter is what usually opened the file, here or in the shell,
+            // and it may still be down.
+            self.hold(KeyCode::Enter);
             return true;
         }
         if !state.has_tidied() || self.tabs[self.active].editor.has_message() {
@@ -120,6 +124,11 @@ impl Workspace {
     /// Whether the keeper is looking for edits to the file in front.
     pub(super) fn awaits_kept(&self) -> bool {
         self.tabs[self.active].asking.is_some()
+    }
+
+    /// The key that a click at `at` stands for while the question is up.
+    pub(super) fn offer_key_at(&self, at: Position) -> Option<KeyCode> {
+        ui::answer_at(self.area, &self.kept_question()?, KEYS, WIDTH, at)
     }
 
     fn kept_question(&self) -> Option<Vec<Line<'static>>> {
@@ -155,6 +164,13 @@ impl Workspace {
                 self.forward(event);
                 return;
             }
+            // Meant for the document as well.
+            Event::Paste(..) => {
+                if let Some(since) = self.offer.as_mut().and_then(|offer| offer.still.as_mut()) {
+                    *since = Instant::now();
+                }
+                return;
+            }
             _ => return,
         };
         let Some(body) = self.kept_question() else {
@@ -163,14 +179,13 @@ impl Workspace {
         let whole = ui::question_fits(self.area, &body, KEYS, WIDTH);
         let offer = self.offer.as_mut().expect("a question to answer");
         let still = whole && offer.still.is_some_and(|since| since.elapsed() >= STILL);
-        let plain = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
-        match key.code {
-            KeyCode::Esc => {
+        match ui::answer(&key, KEYS) {
+            _ if key.code == KeyCode::Esc => {
                 self.offer = None;
                 self.editor_mut().inform("Kept for later");
             }
-            KeyCode::Char('r' | 'R') if plain && still => self.restore_kept(),
-            KeyCode::Char('d' | 'D') if plain && still => self.discard_kept(),
+            Some('r') if still => self.restore_kept(),
+            Some('d') if still => self.discard_kept(),
             // Typing meant for the document, then: wait for it to stop.
             _ => {
                 if let Some(since) = &mut offer.still {

@@ -319,6 +319,7 @@ impl Workspace {
         // A file may have been opened with no event, by work in the background,
         // and what was kept for it may have been found since.
         let idle = self.tick_picker() | self.offer_kept() | self.hear_of_settings() | idle;
+        let idle = self.editor_mut().pull_on(Instant::now()) | idle;
         let due = self.last_tick.elapsed() >= Duration::from_secs(1);
         if !due && !self.has_overtaken_copies() {
             return idle;

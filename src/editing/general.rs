@@ -180,7 +180,7 @@ pub fn duplicate(document: &mut Document) -> bool {
     if selection.is_empty() {
         return document.duplicate_lines_down();
     }
-    let range = selection.range();
+    let range = document.selected_range();
     let copy = document.text()[range.clone()].to_owned();
     let end = range.end + copy.len();
     let after = if selection.anchor < selection.head {
