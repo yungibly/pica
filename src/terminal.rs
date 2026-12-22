@@ -141,7 +141,6 @@ impl Drop for TerminalGuard {
 /// behind; a closed window keeps the unsaved edits to files, and only those.
 /// Returns whether the user quit.
 pub fn run(app: &mut App) -> io::Result<bool> {
-    closing::watch();
     let guard = TerminalGuard::new();
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;

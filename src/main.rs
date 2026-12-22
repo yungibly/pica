@@ -102,6 +102,8 @@ fn run() -> io::Result<()> {
         ));
     }
     app.enable_system_clipboard();
+    // From here on there may be something to put in order before leaving.
+    closing::watch();
     if !options.no_state {
         match settings::directories() {
             Ok((config, state)) => {
