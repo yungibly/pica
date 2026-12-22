@@ -5,7 +5,8 @@
 //! things give that away:
 //!
 //! - Git keeps a log of where `HEAD` has been, with the second of each move.
-//!   Files written in one unbroken run up to such a move were written by it.
+//!   Files written in one unbroken run up to such a move were written by it,
+//!   as far as they came at a program's pace.
 //! - Many files written within seconds, whatever did it, are not somebody at
 //!   work: an unpacked archive, a copied folder, a formatter.
 //!
@@ -188,7 +189,9 @@ pub fn changed_since(files: &[File], moves: &[(String, Moves)], now: i64, since:
         .collect()
 }
 
-/// The run of `times`, which are sorted, that `step` accounts for.
+/// The run of `times`, which are sorted, that `step` accounts for. Others may
+/// be writing as it begins or ends, so away from its second it goes on only
+/// while there are many files at once.
 fn written_by(step: Move, times: &[i64]) -> Range<usize> {
     // Git notes the second and drops the rest of it.
     let second = step.at * 1000..step.at * 1000 + 1000;
@@ -196,7 +199,11 @@ fn written_by(step: Move, times: &[i64]) -> Range<usize> {
         let start = times.partition_point(|time| *time < second.start);
         let mut end = start;
         let mut last = second.end;
-        while end < times.len() && times[end] - last <= GAP {
+        while end < times.len()
+            && times[end] - last <= GAP
+            && (times[end] - second.end <= GAP
+                || end - start >= MANY && times[end] - times[end - MANY] <= BURST)
+        {
             last = last.max(times[end]);
             end += 1;
         }
@@ -205,7 +212,11 @@ fn written_by(step: Move, times: &[i64]) -> Range<usize> {
         let end = times.partition_point(|time| *time < second.end);
         let mut start = end;
         let mut last = second.start;
-        while start > 0 && last - times[start - 1] <= GAP {
+        while start > 0
+            && last - times[start - 1] <= GAP
+            && (second.start - times[start - 1] <= GAP
+                || end - start >= MANY && times[start - 1 + MANY] - times[start - 1] <= BURST)
+        {
             last = last.min(times[start - 1]);
             start -= 1;
         }
