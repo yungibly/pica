@@ -209,80 +209,22 @@ impl App {
             }
             return;
         }
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
-        let word = control || alt;
-        let before = self.save_as.path.revision();
-        let mut clipboard_message = None;
-        let field = &mut self.save_as.path;
         match key.code {
-            KeyCode::Enter => return self.save_as_submit(quit_after),
-            KeyCode::Tab => return self.save_as_complete(),
-            KeyCode::Char('a') if control => field.select_all(),
-            KeyCode::Char('u') if control => {
-                field.select_all();
-                field.insert("");
-            }
-            KeyCode::Char('z') if control => {
-                field.undo();
-            }
-            KeyCode::Char('y') if control => {
-                field.redo();
-            }
-            KeyCode::Char('c' | 'x') if control => {
-                if !field.selection().is_empty() {
-                    let message = self.clipboard.copy(field.selected_text());
-                    clipboard_message = Some((message, self.clipboard.warned()));
-                    if key.code == KeyCode::Char('x') {
-                        field.insert("");
-                    }
-                }
-            }
-            KeyCode::Char('v') if control => {
-                let (text, message) = self.clipboard.paste();
-                clipboard_message = Some((message, self.clipboard.warned()));
-                if let Some(text) = text {
-                    self.save_as_insert(&text, true);
-                }
-            }
-            KeyCode::Left if word => field.move_word_left(shift),
-            KeyCode::Right if word => field.move_word_right(shift),
-            KeyCode::Left => field.move_left(shift),
-            KeyCode::Right => field.move_right(shift),
-            KeyCode::Home | KeyCode::End => {
-                let head = if key.code == KeyCode::Home {
-                    0
-                } else {
-                    field.text().len()
-                };
-                let anchor = if shift {
-                    field.selection().anchor
-                } else {
-                    head
-                };
-                let _ = field.set_selection(Selection { anchor, head });
-            }
-            KeyCode::Backspace if word => {
-                field.delete_word_backward();
-            }
-            KeyCode::Delete if word => {
-                field.delete_word_forward();
-            }
-            KeyCode::Backspace => {
-                field.backspace();
-            }
-            KeyCode::Delete => {
-                field.delete_forward();
-            }
-            KeyCode::Char(c) if !word => self.save_as_insert(&c.to_string(), false),
+            KeyCode::Enter if !keys::commanded(&key) => return self.save_as_submit(quit_after),
+            KeyCode::Tab if !keys::commanded(&key) => return self.save_as_complete(),
             _ => {}
         }
-        if self.save_as.path.revision() != before {
+        let field = &mut self.save_as.path;
+        let before = field.revision();
+        let result = keys::edit_field(field, &key, &mut self.clipboard);
+        if field.revision() != before {
             self.save_as.edited();
         }
-        if let Some((message, failed)) = clipboard_message {
-            self.clipboard_feedback(message, failed);
+        match result {
+            Field::Typed(text) => self.save_as_insert(&text, false),
+            Field::Pasted(text) => self.save_as_insert(&text, true),
+            Field::Done(Some(notice)) => self.inform(notice),
+            Field::Done(None) | Field::Other => {}
         }
     }
 
