@@ -212,19 +212,21 @@ impl Picker {
             let (name, hint) = &self.entries[index];
             // A path keeps its end, which tells it from the others.
             let room = usize::from(inner.width).saturating_sub(name.width() + 5);
+            let selected = first + row == self.selected;
+            // What the selected row has no room for is on the divider.
+            if selected && hint.width() > room {
+                let detail = ui::clipped_suffix(hint, usize::from(width) - 8);
+                let detail = format!(" {detail} ");
+                frame
+                    .buffer_mut()
+                    .set_string(rect.x + 2, rect.y + 2, detail, ui::muted());
+            }
             let hint = if room < 12 && hint.width() > room {
                 String::new()
             } else {
                 ui::clipped_suffix(hint, room)
             };
-            ui::item(
-                frame,
-                row_rect,
-                name,
-                &hint,
-                first + row == self.selected,
-                &query,
-            );
+            ui::item(frame, row_rect, name, &hint, selected, &query);
             self.hits.push((row_rect, index));
         }
         if matches.is_empty() {
@@ -287,6 +289,35 @@ mod tests {
             Action::Accept(65_535)
         ));
     }
+    #[test]
+    fn a_detail_too_long_for_its_row_is_on_the_divider_while_selected() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let entries = vec![
+            ("Short".into(), "H1 · line 1".into()),
+            (
+                "A heading that nearly fills it".into(),
+                "H2 · line 9".into(),
+            ),
+        ];
+        let mut picker = Picker::new("Headings", "", entries, 0).navigation();
+        let mut lines = |selected| {
+            picker.selected = selected;
+            let mut terminal = Terminal::new(TestBackend::new(42, 12)).unwrap();
+            terminal.draw(|frame| picker.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let line = |y| -> String { (0..42).map(|x| buffer[(x, y)].symbol()).collect() };
+            let top = (0..12).find(|y| line(*y).contains('├')).unwrap();
+            [line(top), line(top + 1), line(top + 2)]
+        };
+        let [divider, first, second] = lines(0);
+        assert!(!divider.contains("line"), "{divider}");
+        assert!(first.contains("H1 · line 1 │"), "{first}");
+        assert!(!second.contains("line 9"), "{second}");
+        let [divider, _, second] = lines(1);
+        assert!(divider.contains("├─ H2 · line 9 ─"), "{divider}");
+        assert!(second.contains("that nearly fills it "), "{second}");
+    }
+
     #[test]
     fn bounded_query_can_replace_a_full_selection_without_splitting_graphemes() {
         let mut picker = Picker::new("Test", "", vec![], 0);
