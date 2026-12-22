@@ -567,7 +567,7 @@ fn score(file: &File, query: &Query, forgiving: bool, desk: &mut Desk) -> Option
 
 /// Lock files and the like are rarely what someone means to read when a
 /// file beside them is called the same.
-fn made_by_a_program(name: &str) -> bool {
+pub fn made_by_a_program(name: &str) -> bool {
     [
         ".lock",
         "-lock.json",

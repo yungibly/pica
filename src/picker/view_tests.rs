@@ -184,6 +184,42 @@ fn what_just_changed_leads_with_its_age_and_the_letters_matched_are_marked() {
 }
 
 #[test]
+fn files_nobody_opened_yet_are_listed_by_their_last_change() {
+    // Copied here all at once days ago: their times say nothing.
+    let dir = small();
+    let start = ["README.md", "keys.md", "app.rs", "clipboard.rs"];
+    let mut memory = Memory::default();
+    assert_eq!(open(&dir, Mode::Files, &mut memory).listed(), start);
+    // Worked on since, one a day.
+    let day = 24 * 60;
+    put(dir.path(), "src/clipboard.rs", "osc 52", 2 * day + 5);
+    put(dir.path(), "docs/keys.md", "osc 52", day + 5);
+    put(dir.path(), "Cargo.lock", "osc 52", day + 9);
+    // The two that are left were written in the same moment, and a lock file
+    // is nobody's work.
+    let listed = [
+        "keys.md",
+        "clipboard.rs",
+        "README.md",
+        "app.rs",
+        "Cargo.lock",
+    ];
+    let mut bench = open(&dir, Mode::Files, &mut Memory::default());
+    assert_eq!(bench.listed(), listed);
+    // Only a change of the last day says how long ago it was.
+    assert_eq!(bench.screen(80, 12)[2], "▌ keys.md  docs");
+    // Text is found file by file as they lie in their folders.
+    bench.key(KeyCode::Tab);
+    bench.type_text("osc 52");
+    let files: Vec<_> = [2, 5, 8, 11]
+        .map(|row| bench.screen(80, 20)[row].clone())
+        .into();
+    assert!(files[0].starts_with("  Cargo.lock"), "{files:?}");
+    assert!(files[1].starts_with("  keys.md  docs"), "{files:?}");
+    assert!(files[3].starts_with("  clipboard.rs  src"), "{files:?}");
+}
+
+#[test]
 fn a_line_number_after_the_name_goes_to_that_line() {
     for (text, parts) in [
         ("app.rs", ("app.rs", None)),
@@ -401,7 +437,7 @@ fn the_list_from_last_time_shows_at_once_and_the_new_one_keeps_the_choice() {
     assert_eq!(bench.picker.target().unwrap().0, chosen);
     assert_eq!(
         bench.listed(),
-        ["first.md", "keys.md", "app.rs", "clipboard.rs"]
+        ["keys.md", "app.rs", "clipboard.rs", "first.md"]
     );
     // Another project does not show this one's files.
     memory.keep(bench.picker);

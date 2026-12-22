@@ -23,7 +23,7 @@ use std::{
 const RECENT: i64 = 24 * 60 * 60 * 1000;
 /// Files written closer together than this belong to one run, in
 /// milliseconds. Some file systems keep whole seconds.
-const GAP: i64 = 1000;
+pub const GAP: i64 = 1000;
 /// More files than this in one run within `BURST` are a program's doing.
 const MANY: usize = 12;
 /// In milliseconds. Several agents at work write a few files a second at most,
@@ -121,8 +121,15 @@ fn parse(log: &str) -> Moves {
 /// `moves` pairs each repository's folder, ending in a slash or empty, with
 /// what Git did there.
 pub fn changed(files: &[File], moves: &[(String, Moves)], now: i64) -> Vec<u32> {
-    // A file from the future, past what clocks disagree by, says nothing.
-    let window = now - RECENT..now + 60_000;
+    changed_since(files, moves, now, now - RECENT)
+}
+
+/// The same for changes after `since`. Further back it is a good guess, as
+/// Git's log is only read so far.
+pub fn changed_since(files: &[File], moves: &[(String, Moves)], now: i64, since: i64) -> Vec<u32> {
+    // A file from the future, past what clocks disagree by, says nothing, and
+    // neither does one without a time.
+    let window = since.max(1)..now + 60_000;
     let mut recent: Vec<u32> = files
         .iter()
         .enumerate()
