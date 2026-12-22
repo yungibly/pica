@@ -174,6 +174,37 @@ fn several_agents_writing_all_the_time_are_not_a_program() {
 }
 
 #[test]
+fn git_accounts_only_for_the_files_it_wrote_among_others() {
+    // Forty files in two seconds are Git's. Around them, agents write one
+    // every 600 ms, for twenty seconds.
+    let build = |git: Range<i64>, agents: Range<i64>| {
+        let git = git.step_by(50).map(|age| (format!("git{age}.rs"), age));
+        let agents = agents.step_by(600);
+        let agents = agents.map(|age| (format!("agent{age}.rs"), age));
+        let old = (0..80).map(|index| (format!("old{index}.rs"), NOW));
+        let ages: Vec<(String, i64)> = git.chain(agents).chain(old).collect();
+        let ages: Vec<_> = ages
+            .iter()
+            .map(|(path, age)| (path.as_str(), *age))
+            .collect();
+        super::tests::files(&ages)
+    };
+    let of = |names: &[&str], who: &str| names.iter().filter(|name| name.starts_with(who)).count();
+    // They start as soon as a clone is there.
+    let clone = log(&[("0", "a", MINUTE, "clone: from https://example.com/x")]);
+    let after = build(MINUTE - 2000..MINUTE, MINUTE - 22_600..MINUTE - 2000);
+    let changed = names(&after, &clone);
+    assert_eq!(of(&changed, "git"), 0);
+    assert!(of(&changed, "agent") >= 28, "{changed:?}");
+    // They were at it until somebody switched branches.
+    let switch = log(&[("a", "b", MINUTE, "checkout: moving from main to other")]);
+    let before = build(MINUTE..MINUTE + 2000, MINUTE + 2400..MINUTE + 23_000);
+    let changed = names(&before, &switch);
+    assert_eq!(of(&changed, "git"), 0);
+    assert!(of(&changed, "agent") >= 28, "{changed:?}");
+}
+
+#[test]
 fn a_damaged_log_is_read_as_far_as_it_makes_sense() {
     let good = format!(
         "{} {} N <e> 1700000000 +0000\tcheckout: moving from a to b",
