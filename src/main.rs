@@ -7,6 +7,7 @@ mod icons;
 mod links;
 mod opener;
 mod paths;
+mod picker;
 mod projection;
 mod recovery;
 mod search;
