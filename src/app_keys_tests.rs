@@ -367,9 +367,9 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
 fn help_and_task_keys_reach_the_document() {
     let mut app = markdown("- [ ] task", 6);
     key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
-    assert_eq!(app.overlay, Overlay::Help);
+    assert!(app.help);
     key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
-    assert_eq!(app.overlay, Overlay::None);
+    assert!(!app.help);
     // Ctrl+T is the workspace's, for a new tab; Alt+T toggles a task.
     ctrl(&mut app, 't');
     assert_eq!(app.document.text(), "- [ ] task");
