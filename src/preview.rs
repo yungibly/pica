@@ -19,7 +19,7 @@
 //! stays, which keeps a held arrow key from blinking.
 use crate::{
     file_io::Fingerprint,
-    needle::Needle,
+    needle::{Needle, lead_in},
     peek::{self, Refusal},
     projection::{code_styles, safe_text},
     syntax::{Highlighter, Language, Token},
@@ -399,15 +399,13 @@ impl Text {
             } else if far || columns(&self.source[line.start..focus.end]) > width {
                 start = floor(&self.source, focus.start.saturating_sub(LINE_BYTES / 2));
                 start = start.max(line.start);
-                let room = width / 3;
-                let mut cells = 0;
-                for (at, grapheme) in self.source[start..focus.start].grapheme_indices(true).rev() {
-                    cells += cell(grapheme, 0).1;
-                    if cells > room {
-                        start += at + grapheme.len();
-                        break;
-                    }
-                }
+                let room = width.saturating_sub(1 + columns(&self.source[focus.clone()]));
+                // What follows the match gets the rest of the row, if it needs it.
+                let after = floor(&self.source, line.end.min(focus.end + LINE_BYTES));
+                let after = columns(&self.source[focus.end..after]);
+                let room = room.saturating_sub(after).max(room.min(width / 3));
+                let before = &self.source[start..focus.start];
+                start += lead_in(before, room, |text| cell(text, 0).1);
             }
         }
         let end = floor(&self.source, line.end.min(start + LINE_BYTES));

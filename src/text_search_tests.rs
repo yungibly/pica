@@ -186,7 +186,7 @@ fn snippets_keep_the_first_match_in_sight() {
     let files = &found.results().files;
     let hit = &files[0].lines[0];
     assert!(hit.cut && hit.snippet.len() <= BEFORE + AFTER);
-    assert_eq!(pieces(hit, 30), "…d word word [needle] tail tail ");
+    assert_eq!(pieces(hit, 30), "…word word [needle] tail tail ta");
     assert_eq!(pieces(hit, 8), "… [needle]");
     assert_eq!(pieces(hit, 5), "…[need]");
     assert_eq!(pieces(hit, 1), "…");
@@ -206,6 +206,17 @@ fn snippets_keep_the_first_match_in_sight() {
     assert_eq!(pieces(hit, 40), "let [needle] = 1;");
     assert_eq!(pieces(hit, 10), "let [needle]");
     assert_eq!(pieces(hit, 9), "…t [needle]");
+    // A match near the end leaves its row to the text before it, which
+    // begins with a whole word.
+    folder.file("tail", "a long line of plain words before the needle.");
+    let found = search("needle", &folder.1);
+    let hit = &found.results().files[4].lines[0];
+    assert_eq!(pieces(hit, 31), "…plain words before the [needle].");
+    assert_eq!(pieces(hit, 30), "…words before the [needle].");
+    assert_eq!(
+        pieces(hit, 45),
+        "a long line of plain words before the [needle]."
+    );
 }
 
 #[test]

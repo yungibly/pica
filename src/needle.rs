@@ -4,6 +4,7 @@
 //! a match in the editor; this one is built to get through a whole project.
 use memchr::memmem::Finder;
 use std::{ops::Range, sync::OnceLock};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub struct Needle(Kind);
 
@@ -220,6 +221,29 @@ fn rarity(byte: u8) -> usize {
         .iter()
         .position(|common| *common == byte.to_ascii_lowercase())
         .unwrap_or(COMMON.len())
+}
+
+/// Where to begin the text that leads up to a match when only `room` cells of
+/// it fit: as early as they allow, but not with the last letters of a word.
+pub fn lead_in(text: &str, room: usize, cells: impl Fn(&str) -> usize) -> usize {
+    let (mut from, mut used) = (text.len(), 0);
+    for (at, grapheme) in text.grapheme_indices(true).rev() {
+        used += cells(grapheme);
+        if used > room {
+            break;
+        }
+        from = at;
+    }
+    let shown = &text[from..];
+    let broken = text[..from].ends_with(|letter: char| !letter.is_whitespace());
+    // The end of something long, such as a path, still says a lot.
+    if broken && let Some(space @ ..=12) = shown.find(char::is_whitespace) {
+        let word = text.len() - shown[space..].trim_start().len();
+        if word < text.len() {
+            return word;
+        }
+    }
+    from
 }
 
 #[cfg(test)]
