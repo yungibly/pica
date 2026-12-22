@@ -23,6 +23,12 @@ const SAVE: &[u8] = b"\x1b[115;5u";
 const CLOSE: &[u8] = b"\x1b[119;5u";
 const QUIT: &[u8] = b"\x1b[113;5u";
 const EXITED: &[u8] = b"PICA_EXIT=0";
+/// The question what terminal this is, and an answer.
+const NAME: &[u8] = b"\x1b[c";
+const NAMED: &[u8] = b"\x1b[?62;22c";
+/// The question how it is, and the usual answer.
+const STATUS: &[u8] = b"\x1b[5n";
+const WELL: &[u8] = b"\x1b[0n";
 
 fn count(bytes: &[u8], sequence: &[u8]) -> usize {
     bytes
@@ -55,6 +61,11 @@ struct Session {
     slave: File,
     original_termios: libc::termios,
     transcript: Vec<u8>,
+    /// Whether to say what terminal this is and how it is when asked, as
+    /// nearly every one does.
+    talks: bool,
+    /// How often it said each.
+    said: [usize; 2],
     fixture: PathBuf,
     _directory: Option<tempfile::TempDir>,
 }
@@ -177,6 +188,8 @@ impl Session {
             slave,
             original_termios,
             transcript: Vec::new(),
+            talks: false,
+            said: [0; 2],
             fixture,
             _directory: None,
         };
@@ -192,6 +205,8 @@ impl Session {
             termios(&session.slave).c_lflag & libc::ICANON,
             session.original_termios.c_lflag & libc::ICANON
         );
+        // From here on, so that a test may decide otherwise.
+        session.talks = true;
         session
     }
 
@@ -209,6 +224,17 @@ impl Session {
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => panic!("PTY read: {error}"),
+            }
+        }
+        if self.talks {
+            for (said, (question, answer)) in
+                self.said.iter_mut().zip([(NAME, NAMED), (STATUS, WELL)])
+            {
+                while *said < count(&self.transcript, question) {
+                    *said += 1;
+                    // The editor may have given up on an answer by now.
+                    let _ = self.master.write_all(answer);
+                }
             }
         }
     }
@@ -266,7 +292,9 @@ impl Session {
         assert_eq!(count(&self.transcript, POP), 1);
         assert_eq!(count(&self.transcript, LEAVE), 1);
         assert!(position(&self.transcript, POP) < position(&self.transcript, LEAVE));
-        let restored = termios(&self.slave);
+        let mut restored = termios(&self.slave);
+        // Not a mode: macOS sets it until the shell reads its next line.
+        restored.c_lflag &= !libc::PENDIN;
         let original = &self.original_termios;
         assert_eq!(
             (
@@ -398,15 +426,98 @@ fn colors_are_asked_for_after_the_first_frame_and_never_waited_for() {
 }
 
 #[test]
+fn the_first_frame_has_no_colors_that_the_answer_would_replace() {
+    // Magenta is what headings are when a terminal does not answer.
+    const PLAIN: &[u8] = b"38;5;5";
+    let mut session = Session::start("# Title\n\ntext\n");
+    session.talks = false;
+    session.until("question", |s| count(&s.transcript, NAME) == 1);
+    assert_eq!(count(&session.transcript, PLAIN), 0);
+    session.send(COLORS);
+    session.send(NAMED);
+    session.until("a heading in the terminal's blue", |s| {
+        count(&s.transcript, b"38;5;4") > 0
+    });
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(count(&session.transcript, PLAIN), 0);
+    session.finish();
+    // One that does not say a thing gets the plain colors after a while.
+    let mut session = Session::start("# Title\n\ntext\n");
+    session.talks = false;
+    session.until("plain colors", |s| count(&s.transcript, PLAIN) > 0);
+    session.talks = true;
+    session.finish();
+}
+
+/// It says what it is, though not what its colors are, and that settles it.
+#[test]
+fn a_terminal_that_keeps_its_colors_to_itself_is_not_waited_for() {
+    const PLAIN: &[u8] = b"38;5;5";
+    // Half a second is what one waits that says nothing. A busy machine may
+    // spoil a try or two.
+    let quick = (0..5).any(|_| {
+        let mut session = Session::start("# Title\n\ntext\n");
+        session.until("question", |s| count(&s.transcript, NAME) == 1);
+        let start = Instant::now();
+        session.until("plain colors", |s| count(&s.transcript, PLAIN) > 0);
+        let waited = start.elapsed();
+        session.finish();
+        waited < Duration::from_millis(250)
+    });
+    assert!(quick);
+}
+
+#[test]
+fn what_the_terminal_is_never_becomes_a_key_or_text_however_it_is_split() {
+    for split in 1..NAMED.len() {
+        let mut session = Session::start("text\n");
+        session.talks = false;
+        session.send(b"\x1b[101;5u");
+        session.until("the commands", |s| count(&s.transcript, b"New tab") > 0);
+        session.send(&NAMED[..split]);
+        thread::sleep(Duration::from_millis(100));
+        session.send(&NAMED[split..]);
+        // The list is still open, with nothing typed into it.
+        session.send(b"zz");
+        session.until("no such command", |s| count(&s.transcript, b"matching") > 0);
+        assert_eq!(count(&session.transcript, b"62"), 0);
+        session.send(b"\x1b[27u");
+        session.send(b"one ");
+        session.save_and_expect("one text\n");
+        session.finish();
+    }
+}
+
+#[test]
+fn no_color_leaves_every_other_attribute_alone() {
+    let mut session = Session::start_with("# Title\n\ntext\n", None, |command| {
+        over_ssh(command);
+        command.env("NO_COLOR", "1");
+    });
+    assert!(count(&session.transcript, b"\x1b[1m") > 0, "a bold title");
+    session.send(b"\x1b[1;2B");
+    session.until("a selection", |s| count(&s.transcript, b"\x1b[7m") > 0);
+    for color in [b"[38;".as_slice(), b"[48;", b";48;", b"[;m", b"]10;?"] {
+        assert_eq!(count(&session.transcript, color), 0, "{color:?}");
+    }
+    session.finish();
+}
+
+#[test]
 fn answers_about_colors_never_become_text_however_they_are_split() {
+    let answers = [COLORS, NAMED].concat();
     let last = COLORS.len() - 1;
-    for split in [1, 2, 3, 4, 5, 9, 24, 25, 26, 27, last - 24, last] {
+    for split in [1, 2, 3, 4, 5, 9, 24, 25, 26, 27, last - 24, last]
+        .into_iter()
+        .chain(COLORS.len()..answers.len())
+    {
         let mut session = Session::start("text\n\n```\ncode\n```\n");
+        session.talks = false;
         // Keys typed while the answers are on their way stay in order.
         session.send(b"on");
-        session.send(&COLORS[..split]);
+        session.send(&answers[..split]);
         thread::sleep(Duration::from_millis(150));
-        session.send(&COLORS[split..]);
+        session.send(&answers[split..]);
         session.send(b"e ");
         session.until("code on its surface", |s| {
             count(&s.transcript, b"48;2;") > 0
@@ -416,16 +527,105 @@ fn answers_about_colors_never_become_text_however_they_are_split() {
     }
 }
 
+/// The Esc that begins an answer is not the key, which would close whatever
+/// is open: on the first screen, the picker.
+#[test]
+fn an_answer_split_after_its_first_byte_closes_nothing() {
+    let second = COLORS[1..].iter().position(|b| *b == 0x1b).unwrap() + 2;
+    let answers = [COLORS, NAMED].concat();
+    for split in [1, second, COLORS.len() + 1] {
+        let mut session = Session::start("text\n\n```\ncode\n```\n");
+        session.talks = false;
+        session.send(b"\x1b[101;5u");
+        session.until("the commands", |s| count(&s.transcript, b"New tab") > 0);
+        session.send(&answers[..split]);
+        thread::sleep(Duration::from_millis(100));
+        session.send(&answers[split..]);
+        session.until("the reported colors", |s| {
+            count(&s.transcript, b"48;2;") > 0
+        });
+        session.send(b"zz");
+        session.until("no such command", |s| count(&s.transcript, b"matching") > 0);
+        session.send(b"\x1b[27u");
+        session.send(b"one ");
+        session.save_and_expect("one text\n\n```\ncode\n```\n");
+        session.finish();
+    }
+}
+
 #[test]
 fn answers_that_come_while_quitting_do_not_reach_the_shell() {
+    let all = [COLORS, NAMED, WELL].concat();
+    let name = COLORS.len();
+    // One long wait stands for a line much slower than most. The key may come
+    // after some of the answers, and be read at once with a part of the next.
+    // A terminal may also have no colors to tell.
+    for (wait, answers, before, along) in [
+        (50, &all[..], 0, 0),
+        (700, &all, 0, 0),
+        (50, &all, 0, 1),
+        (50, &all, 0, 40),
+        (50, &all, name, name),
+        (50, &all, name, name + 1),
+        (50, &all, name, name + 4),
+        (50, &all[name..], 0, 0),
+        (50, &all[name..], 0, 1),
+        (50, &all[name..], 0, 4),
+    ] {
+        let mut session = Session::start("text\n");
+        session.talks = false;
+        session.until("question", |s| count(&s.transcript, NAME) == 1);
+        session.send(&answers[..before]);
+        session.send(&[QUIT, &answers[before..along]].concat());
+        // The screen is back at once.
+        session.until("the last question", |s| count(&s.transcript, STATUS) == 1);
+        assert!(position(&session.transcript, LEAVE) < position(&session.transcript, STATUS));
+        assert_eq!(count(&session.transcript, EXITED), 0);
+        thread::sleep(Duration::from_millis(wait));
+        session.send(&answers[along..]);
+        session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        // The terminal echoes what the shell is given.
+        session.pump();
+        for part in [b"rgb:".as_slice(), b"22c", b"[0n"] {
+            assert_eq!(count(&session.transcript, part), 0, "{before} {along}");
+        }
+        session.left_in_order(EXITED);
+    }
+}
+
+/// The answers come one by one, and the last is one that Crossterm swallows.
+#[test]
+fn nothing_is_expected_after_the_last_answer() {
+    // A busy machine may spoil a few tries.
+    let mut settled = 0;
+    for _ in 0..10 {
+        let mut session = Session::start("text\n");
+        session.talks = false;
+        session.until("question", |s| count(&s.transcript, NAME) == 1);
+        for answer in COLORS.split_inclusive(|byte| *byte == 0x07).chain([NAMED]) {
+            session.send(answer);
+            thread::sleep(Duration::from_micros(100));
+        }
+        thread::sleep(Duration::from_millis(100));
+        session.talks = true;
+        session.send(QUIT);
+        session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        // It would ask once more before it leaves.
+        settled += usize::from(count(&session.transcript, STATUS) == 0);
+        session.left_in_order(EXITED);
+    }
+    assert!(settled >= 7, "{settled}");
+}
+
+#[test]
+fn quitting_does_not_wait_for_a_terminal_that_keeps_its_colors_to_itself() {
     let mut session = Session::start("text\n");
+    session.until("question", |s| count(&s.transcript, b"\x1b]10;?\x07") == 1);
+    let start = Instant::now();
     session.send(QUIT);
-    thread::sleep(Duration::from_millis(50));
-    session.send(COLORS);
     session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
-    // The terminal echoes what the shell is given.
-    session.pump();
-    assert_eq!(count(&session.transcript, b"rgb:"), 0);
+    let quit = start.elapsed();
+    assert!(quit < Duration::from_millis(400), "{quit:?}");
     session.left_in_order(EXITED);
 }
 
@@ -632,7 +832,7 @@ fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     // its name selected, so typing replaces the name and Tab completes it.
     session.send(b"\x05save as\r");
     session.until("save as dialog", |s| {
-        count(&s.transcript, b"Tab completes names") > 0
+        count(&s.transcript, b"tab complete") > 0
     });
     // Frames are sent as differences, so a word drawn over the path misses
     // any letter the temporary folder's name already put there. The answers
@@ -925,6 +1125,36 @@ fn what_was_typed_just_before_the_window_closed_is_kept() {
     let records = records(state.path());
     assert_eq!(records.len(), 1);
     assert_eq!(count(&records[0], b"last words disk"), 1);
+}
+
+/// The file is saved, so a program that started pica to edit it, as Git does,
+/// has what it asked for.
+#[test]
+fn a_copy_that_cannot_be_removed_is_mentioned_and_does_not_fail_the_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Nothing is read-only to root.
+    }
+    let state = tempfile::tempdir().unwrap();
+    let mut session = Session::start_with_state("disk\n", Some(state.path()));
+    session.send(b"kept ");
+    session.until("a checkpoint", |_| !records(state.path()).is_empty());
+    let folder = fs::read_dir(state.path().join("state/pica/recovery"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    session.save_and_expect("kept disk\n");
+    session.send(QUIT);
+    session.until("a word about it", |s| {
+        let words = "could not be removed · You do not have permission for that";
+        count(&s.transcript, words.as_bytes()) == 1
+    });
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    session.left_in_order(EXITED);
 }
 
 /// Saves among it take their time with a file this large, as with a small one

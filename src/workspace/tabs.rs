@@ -77,7 +77,14 @@ pub(super) fn draw(
     }
     let left = if start > 0 && width >= 7 { 2 } else { 0 };
     let remaining: usize = desired[start..].iter().sum();
-    let right = if remaining + left > width && active + 1 < labels.len() && width >= 7 {
+    // The last name may use its own gap before anything counts as hidden,
+    // unless there is nothing else to it.
+    let slack = if desired[labels.len() - 1] > GAP {
+        GAP
+    } else {
+        0
+    };
+    let right = if remaining + left > width + slack && active + 1 < labels.len() && width >= 7 {
         2
     } else {
         0
@@ -90,6 +97,7 @@ pub(super) fn draw(
     }
     let end = area.right() - right as u16;
     let mut last = start;
+    let mut cut = false;
     for (index, tab) in labels.iter().enumerate().skip(start) {
         let available = usize::from(end.saturating_sub(x));
         if available == 0 {
@@ -102,8 +110,15 @@ pub(super) fn draw(
         } else {
             dim()
         };
+        // A stub of a name says less than the arrow after it.
+        if right > 0 && index > active && usize::from(cells) < desired[index].min(6) {
+            break;
+        }
         let rect = Rect::new(x, area.y, cells, 1);
-        draw_label(frame, rect, tab, style);
+        // A label cut at the edge has no neighbor to keep apart from.
+        cut = usize::from(cells) < desired[index];
+        let gap = if cut { 0 } else { GAP };
+        draw_label(frame, rect, tab, style, gap);
         hits.push((rect, Target::Activate(index)));
         last = index;
         x += cells;
@@ -115,8 +130,11 @@ pub(super) fn draw(
         hits.push((rect, Target::Activate(target)));
     }
     if new_width > 0 {
-        let x = if right > 0 { area.right() } else { x };
-        let rect = Rect::new(x, area.y, new_width as u16, 1);
+        // One blank cell after an arrow, or a name that used its gap.
+        let near = right > 0 || cut;
+        let x = if near { area.right() + 1 } else { x };
+        let cells = new_width as u16 - u16::from(near);
+        let rect = Rect::new(x, area.y, cells, 1);
         frame.buffer_mut().set_string(x, area.y, "+", dim());
         hits.push((rect, Target::NewDocument));
     }
@@ -125,11 +143,11 @@ pub(super) fn draw(
 
 /// The name yields space first; the unsaved mark stays visible down to a
 /// single cell.
-fn draw_label(frame: &mut Frame, rect: Rect, tab: &TabLabel, style: Style) {
+fn draw_label(frame: &mut Frame, rect: Rect, tab: &TabLabel, style: Style, gap: usize) {
     let unsaved = document_style().fg(theme::palette().unsaved);
     let cells = usize::from(rect.width);
     let buffer = frame.buffer_mut();
-    if cells <= GAP + 2 * usize::from(tab.dirty) {
+    if cells <= gap + 2 * usize::from(tab.dirty) {
         if tab.dirty {
             buffer.set_stringn(rect.x, rect.y, DIRTY, cells, unsaved);
         } else {
@@ -138,7 +156,7 @@ fn draw_label(frame: &mut Frame, rect: Rect, tab: &TabLabel, style: Style) {
         return;
     }
     let mut x = rect.x;
-    let mut room = cells - GAP - 2 * usize::from(tab.dirty);
+    let mut room = cells - gap - 2 * usize::from(tab.dirty);
     if !tab.icon.is_empty() && room >= 4 {
         buffer.set_string(x, rect.y, tab.icon, style);
         x += 2;
@@ -188,6 +206,35 @@ mod tests {
                 assert_eq!(row(&terminal, 0..rect.x), "note.md   ");
             }
         }
+    }
+
+    #[test]
+    fn a_cut_label_uses_its_gap_and_the_controls_keep_apart() {
+        let labels: Vec<_> = ["one.md", "two.md", "three.md", "four.md"]
+            .into_iter()
+            .map(|name| TabLabel {
+                name: name.into(),
+                icon: "",
+                dirty: false,
+            })
+            .collect();
+        let strip = |width| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 1)).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw(frame, frame.area(), 0, &labels, 0);
+                })
+                .unwrap();
+            row(&terminal, 0..width)
+        };
+        // The gap after the last name is not worth cutting it for.
+        assert_eq!(strip(31), "one.md   two.md   three.md › + ");
+        assert_eq!(strip(30), "one.md   two.md   three.… › + ");
+        // Nor is a stub of a name worth showing.
+        assert_eq!(strip(26), "one.md   two.md       › + ");
+        // An arrow only where something is hidden.
+        assert_eq!(strip(43), "one.md   two.md   three.md   four.md   +   ");
+        assert_eq!(strip(40), "one.md   two.md   three.md   four.md  + ");
     }
 
     #[test]

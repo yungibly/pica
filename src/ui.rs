@@ -25,8 +25,24 @@ pub fn muted() -> Style {
     theme::dim()
 }
 
-/// Clear `area` and frame it; returns the inner area.
+/// How many of a list's entries are left, for its frame.
+pub fn count(shown: usize, all: usize) -> String {
+    if shown == all {
+        all.to_string()
+    } else {
+        format!("{shown} of {all}")
+    }
+}
+
+/// Clear `area` and frame it; returns the inner area. Where only slivers of
+/// the page would show beside it, they are cleared too.
 pub fn panel(frame: &mut Frame, area: Rect, title: &str, count: Option<&str>) -> Rect {
+    let window = frame.area();
+    if area.x.saturating_sub(window.x) < 4 {
+        let band = Rect::new(window.x, area.y, window.width, area.height).intersection(window);
+        frame.render_widget(Clear, band);
+        frame.buffer_mut().set_style(band, surface());
+    }
     frame.render_widget(Clear, area);
     let mut block = Block::default()
         .borders(Borders::ALL)
@@ -48,14 +64,45 @@ pub fn panel(frame: &mut Frame, area: Rect, title: &str, count: Option<&str>) ->
 
 /// Key hints in the bottom border, right-aligned, as far as they fit.
 pub fn hints(frame: &mut Frame, area: Rect, text: &str) {
+    if let Some((row, text)) = hint_row(area, text) {
+        frame.buffer_mut().set_string(row.x, row.y, text, muted());
+    }
+}
+
+/// Where hints go in the bottom border of `area`, and as much as fits.
+fn hint_row(area: Rect, text: &str) -> Option<(Rect, String)> {
     if area.width < 8 || area.height < 2 {
-        return;
+        return None;
     }
     let text = clipped(&format!(" {text} "), usize::from(area.width - 4));
     let width = UnicodeWidthStr::width(text.as_str()) as u16;
-    frame
-        .buffer_mut()
-        .set_string(area.right() - 2 - width, area.bottom() - 1, text, muted());
+    let row = Rect::new(area.right() - 2 - width, area.bottom() - 1, width, 1);
+    Some((row, text))
+}
+
+const HINT_GAP: &str = " · ";
+
+/// Keys and their actions as `hints` takes them.
+fn hint_text(pairs: Keys) -> String {
+    let pairs: Vec<String> = pairs
+        .iter()
+        .map(|(key, action)| format!("{key} {action}"))
+        .collect();
+    pairs.join(HINT_GAP)
+}
+
+/// The key drawn at `at` in the hints of a panel in `area`.
+pub fn hint_at(area: Rect, pairs: Keys, at: Position) -> Option<KeyCode> {
+    let (row, _) = hint_row(area, &hint_text(pairs))?;
+    let mut x = row.x + 1;
+    pairs
+        .iter()
+        .find(|(key, action)| {
+            let cells = Rect::new(x, row.y, key_width(key, action) as u16, 1);
+            x = cells.right() + UnicodeWidthStr::width(HINT_GAP) as u16;
+            cells.intersection(row).contains(at)
+        })
+        .map(|(key, _)| key_code(key))
 }
 
 /// A rule across the panel at `y`, joined to its side borders.
@@ -85,12 +132,16 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
     let field = Rect::new(row.x + 2, row.y, row.width - 2, 1);
     let text = query.text();
     let caret = query.selection().head;
-    let mut start = 0;
-    while UnicodeWidthStr::width(&text[start..caret]) >= usize::from(field.width).max(1) {
-        let Some(grapheme) = text[start..caret].graphemes(true).next() else {
+    let cells = |grapheme: &str| UnicodeWidthStr::width(safe_text(grapheme).as_str()).max(1);
+    // As much of the text before the caret as fits with it, found from the
+    // caret back: the text may be long.
+    let (mut start, mut before) = (caret, 0);
+    for (index, grapheme) in text[..caret].grapheme_indices(true).rev() {
+        let wider = before + cells(grapheme);
+        if wider >= usize::from(field.width) {
             break;
-        };
-        start += grapheme.len();
+        }
+        (start, before) = (index, wider);
     }
     if text.is_empty() {
         buffer.set_stringn(
@@ -105,7 +156,7 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
         let mut column = field.x;
         for (index, grapheme) in text[start..].grapheme_indices(true) {
             let shown = safe_text(grapheme);
-            let width = UnicodeWidthStr::width(shown.as_str()).max(1) as u16;
+            let width = cells(grapheme) as u16;
             if column + width > field.right() {
                 break;
             }
@@ -119,11 +170,7 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
             column += width;
         }
     }
-    let caret_column = UnicodeWidthStr::width(&text[start..caret]) as u16;
-    (
-        field.x + caret_column.min(field.width.saturating_sub(1)),
-        field.y,
-    )
+    (field.x + before as u16, field.y)
 }
 
 /// The surface of a list row, with the accent bar when it is selected.
@@ -248,8 +295,8 @@ pub fn answer(key: &KeyEvent, keys: Keys) -> Option<char> {
 /// The key a dialog names, as it is pressed.
 fn key_code(name: &str) -> KeyCode {
     match name {
-        "Esc" => KeyCode::Esc,
-        "Tab" => KeyCode::Tab,
+        "Esc" | "esc" => KeyCode::Esc,
+        "Tab" | "tab" => KeyCode::Tab,
         "⏎" => KeyCode::Enter,
         _ => name
             .chars()
@@ -415,42 +462,38 @@ pub fn answer_at(
         .find_map(|(row, pairs)| key_at(row, pairs, at))
 }
 
-/// The frame and keys of a centered dialog whose body takes `rows` rows at
-/// a given width. Returns the body's area for the caller to fill, or `None`
-/// when the dialog does not fit and a resize notice stands in for it.
-pub fn dialog_frame(
+/// The frame of a dialog around one field, with room for `note` below it.
+/// The field stays where it is when a note comes or goes. Returns the panel
+/// and the area in it for both, or `None` when the dialog does not fit and a
+/// resize notice stands in for it.
+pub fn field_frame(
     frame: &mut Frame,
     title: &str,
-    rows: impl FnOnce(usize) -> u16,
-    keys_row: Keys,
+    note: Option<&Line>,
+    pairs: Keys,
     max_width: u16,
-) -> Option<Rect> {
+) -> Option<(Rect, Rect)> {
+    /// Rows a note may take.
+    const MOST: u16 = 2;
     let area = frame.area();
-    if !dialog_fits(area) {
+    if area.width < 24 || area.height < 3 + MOST {
         resize_notice(frame);
         return None;
     }
     let width = area.width.saturating_sub(4).min(max_width);
-    let inner_width = usize::from(width.saturating_sub(4)).max(1);
-    let height = (rows(inner_width) + 5).min(area.height.saturating_sub(2));
+    let rows = note.map_or(0, |note| {
+        wrapped_rows(std::slice::from_ref(note), width - 4).min(MOST)
+    });
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 3,
+        area.y + (area.height - 3 - MOST) / 3,
         width,
-        height,
+        3 + rows,
     );
     let inner = panel(frame, rect, title, None);
-    keys(
-        frame,
-        Rect::new(inner.x + 1, inner.bottom() - 1, inner.width - 2, 1),
-        keys_row,
-    );
-    Some(Rect::new(
-        inner.x + 1,
-        inner.y + 1,
-        inner.width - 2,
-        inner.height.saturating_sub(3),
-    ))
+    hints(frame, rect, &hint_text(pairs));
+    let body = Rect::new(inner.x + 1, inner.y, inner.width - 2, inner.height);
+    Some((rect, body))
 }
 
 /// Blank cells between a question's keys.
@@ -568,6 +611,36 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_paste_in_a_prompt_costs_no_more_than_what_is_shown() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let draw = |query: &Document| {
+            let mut terminal = Terminal::new(TestBackend::new(12, 1)).unwrap();
+            let mut caret = (0, 0);
+            terminal
+                .draw(|frame| caret = prompt(frame, frame.area(), query, ""))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (2..12).map(|x| buffer[(x, 0)].symbol()).collect();
+            (row, caret.0 - 2)
+        };
+        let query = |text: &str| {
+            let mut query = Document::new(text);
+            query.set_caret(text.len()).unwrap();
+            query
+        };
+        assert_eq!(draw(&query("abc")), ("abc       ".into(), 3));
+        assert_eq!(draw(&query("abcdefghijkl")), ("defghijkl ".into(), 9));
+        // The caret is after what is drawn, also of what has no width.
+        let (row, caret) = draw(&query("a\u{200b}b"));
+        assert_eq!(row.trim_end().chars().count(), usize::from(caret));
+        let long = query(&"pasted text ".repeat(20_000));
+        let spent = crate::cpu_time::spent(|| {
+            assert_eq!(draw(&long), ("ted text  ".into(), 9));
+        });
+        assert!(spent < std::time::Duration::from_secs(1), "{spent:?}");
+    }
+
+    #[test]
     fn a_selected_row_is_marked_without_reverse_video() {
         use ratatui::{Terminal, backend::TestBackend};
         let draw = |theme, selected| {
@@ -590,6 +663,27 @@ mod tests {
             }
         }
         crate::theme::set_theme(crate::theme::Theme::Terminal);
+    }
+
+    #[test]
+    fn no_slivers_of_the_page_show_beside_a_panel() {
+        use ratatui::{Terminal, backend::TestBackend};
+        for (window, beside) in [(80, " "), (100, "x")] {
+            let mut terminal = Terminal::new(TestBackend::new(window, 9)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let page = vec![Line::from("x".repeat(usize::from(window))); 9];
+                    frame.render_widget(ratatui::widgets::Paragraph::new(page), frame.area());
+                    panel(frame, Rect::new((window - 76) / 2, 3, 76, 4), "List", None);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for y in 0..9 {
+                let expected = if (3..7).contains(&y) { beside } else { "x" };
+                assert_eq!(buffer[(0, y)].symbol(), expected);
+                assert_eq!(buffer[(window - 1, y)].symbol(), expected);
+            }
+        }
     }
 
     #[test]

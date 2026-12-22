@@ -84,6 +84,52 @@ fn cleanup_is_ordered_and_claimed_once() {
 }
 
 #[test]
+fn the_screen_goes_back_before_raw_mode_does() {
+    let state = TerminalState::default();
+    let mut output = Vec::new();
+    state.enter(&mut output, || Ok(())).unwrap();
+    state.leave(&mut output);
+    assert_eq!(count(&output, LEAVE), 1);
+    let restored = Cell::new(0);
+    state.restore(&mut output, || {
+        restored.set(restored.get() + 1);
+        Ok(())
+    });
+    assert_eq!(count(&output, LEAVE), 1);
+    assert_eq!(count(&output, POP), 1);
+    assert_eq!(restored.get(), 1);
+}
+
+#[test]
+fn what_follows_the_last_answer_is_left_for_the_shell() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("input");
+    let soon = || Instant::now() + Duration::from_millis(500);
+    for (input, left) in [
+        ("\x1b]11;rgb:16/18/1d\x07\x1b[?62;22c\x1b[0nls\r", "ls\r"),
+        // What the terminal is may have been asked before.
+        ("\x1b[?62;22c\x1b[0nn", "n"),
+        // Cut answers, a key, and a report that is not the one.
+        ("1;rgb:16\x07\x1b[A\x1b[n\x1b[?2004;1$y\x1b\x1b[0n", ""),
+        // It never says: everything has been read.
+        ("\x1b]11;rgb:16/18/1d\x07\x1b[?0n", ""),
+    ] {
+        std::fs::write(&path, input).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        until_well(&file, soon()).unwrap();
+        let mut rest = String::new();
+        io::Read::read_to_string(&mut file, &mut rest).unwrap();
+        assert_eq!(rest, left, "{input:?}");
+    }
+    // A silent terminal is not waited for forever.
+    let (reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+    let start = Instant::now();
+    until_well(&reader, start + Duration::from_millis(30)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn failed_raw_mode_does_not_restore_unacquired_modes() {
     let state = TerminalState::default();
     let mut output = Vec::new();
@@ -175,6 +221,47 @@ fn panic_cleanup_and_previous_hook_are_isolated_from_other_tests() {
         assert!(position(&result.stdout, POP) < position(&result.stdout, LEAVE));
         assert!(position(&result.stdout, LEAVE) < position(&result.stdout, b"PREVIOUS-HOOK"));
     }
+}
+
+#[test]
+fn a_panic_in_the_background_leaves_the_screen_alone_until_pica_ends() {
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "terminal::tests::background_panic_probe",
+            "--nocapture",
+        ])
+        .env("PICA_BACKGROUND_PANIC_PROBE", "1")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let still_running = position(&result.stdout, b"STILL-RUNNING");
+    let leave = position(&result.stdout, LEAVE);
+    assert!(still_running < leave, "{result:?}");
+    assert_eq!(count(&result.stdout[..still_running], POP), 0);
+    assert_eq!(count(&result.stdout, b"PREVIOUS-HOOK"), 0, "{result:?}");
+    // What went wrong is told once the terminal is the shell's again.
+    let told = String::from_utf8_lossy(&result.stderr);
+    assert!(told.contains("the first one"), "{told}");
+    assert!(!told.contains("the second one"), "{told}");
+}
+
+#[test]
+fn background_panic_probe() {
+    if std::env::var_os("PICA_BACKGROUND_PANIC_PROBE").is_none() {
+        return;
+    }
+    std::panic::set_hook(Box::new(|_| {
+        writeln!(io::stdout(), "PREVIOUS-HOOK").unwrap();
+    }));
+    let guard = TerminalGuard::new();
+    guard.state.enter(&mut io::stdout(), || Ok(())).unwrap();
+    for word in ["first", "second"] {
+        let thread = std::thread::spawn(move || panic!("the {word} one"));
+        assert!(thread.join().is_err());
+    }
+    writeln!(io::stdout(), "STILL-RUNNING").unwrap();
+    drop(guard);
 }
 
 // Invoked in a fresh test process so replacing its global panic hook cannot

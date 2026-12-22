@@ -41,6 +41,21 @@ fn snapshots_use_requested_dimensions_and_preserve_source() {
 }
 
 #[test]
+fn a_reader_that_has_seen_enough_ends_the_output_quietly() {
+    for option in ["--help", "--version", "--list-themes", "--snapshot"] {
+        // As in `pica --list-themes | head -1`, with nobody left to read.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = binary().arg(option).stdout(writer).output().unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && error.is_empty(),
+            "{option}: {error}"
+        );
+    }
+}
+
+#[test]
 fn command_line_open_rejects_binary_and_oversized_files() {
     let directory = tempfile::tempdir().unwrap();
     let binary_path = directory.path().join("binary.md");

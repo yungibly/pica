@@ -399,6 +399,14 @@ impl Workspace {
     }
 
     fn request(&mut self, intent: Intent) {
+        // Whether there is anything to ask about depends on it.
+        if intent == Intent::Close {
+            self.editor_mut().finish_saving();
+        } else {
+            for tab in &mut self.tabs {
+                tab.editor.finish_saving();
+            }
+        }
         // Esc at the question goes back to Find, but not to Save As.
         if self.editor().saving_as() {
             self.editor_mut().deactivate();
@@ -1707,17 +1715,25 @@ pub(crate) fn path_identity(path: &Path) -> io::Result<PathBuf> {
     // Resolve each existing prefix before interpreting `..`: a symlink may
     // point outside its lexical parent. Missing suffixes remain normalized.
     let mut normalized = PathBuf::new();
+    // How many folders at the end are missing. Nothing below one is there to
+    // look for, and what was typed can be long.
+    let mut missing = 0usize;
     for component in absolute.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
                 normalized.pop();
+                missing = missing.saturating_sub(1);
             }
             _ => {
                 normalized.push(component.as_os_str());
+                if missing > 0 {
+                    missing += 1;
+                    continue;
+                }
                 match std::fs::canonicalize(&normalized) {
                     Ok(path) => normalized = path,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => missing = 1,
                     Err(error) => return Err(error),
                 }
             }
@@ -1749,6 +1765,35 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
         terminal
+    }
+
+    #[test]
+    fn a_path_is_not_looked_for_below_a_folder_that_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("real/inner")).unwrap();
+        for (typed, meant) in [
+            ("real/new.md", "real/new.md"),
+            ("gone/./new.md", "gone/new.md"),
+            ("gone/deeper/../../real/inner/new.md", "real/inner/new.md"),
+            ("gone/../real/../new.md", "new.md"),
+        ] {
+            assert_eq!(path_identity(&root.join(typed)).unwrap(), root.join(meant));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("real/inner"), root.join("link")).unwrap();
+            assert_eq!(
+                path_identity(&root.join("gone/../link/../new.md")).unwrap(),
+                root.join("real/new.md")
+            );
+        }
+        // The wrong thing pasted where Save As asks for a path.
+        let pasted = root.join("[link](https://example.com/a) ".repeat(20_000));
+        let spent = crate::cpu_time::spent(|| {
+            let _ = path_identity(&pasted);
+        });
+        assert!(spent < Duration::from_secs(1), "{spent:?}");
     }
 
     #[test]
@@ -2975,7 +3020,7 @@ mod tests {
         assert!(!app.editor().has_modal());
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         let text = crate::simulation::snapshot(&mut app, 120, 36).unwrap();
-        assert!(text.contains("Save as") && text.contains("Tab completes names."));
+        assert!(text.contains("Save as") && text.contains("tab complete · ⏎ save"));
         assert!(app.sidebar.hits.is_empty());
     }
 
@@ -3383,9 +3428,18 @@ mod tests {
             "╭"
         );
         assert_eq!(
-            line.backend().buffer()[(cursor.x - 4, query_y + 4)].symbol(),
+            line.backend().buffer()[(cursor.x - 4, query_y + 1)].symbol(),
             "╰"
         );
+        // What it cannot read, it says below the field, which stays put.
+        app.handle_event(Event::Paste("x".into()));
+        draw(&mut app, 80, 24);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let mut wrong = draw(&mut app, 80, 24);
+        assert_eq!(wrong.get_cursor_position().unwrap().y, query_y);
+        let text = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
+        assert!(text.contains("Enter a line, or line:column"), "{text}");
+        ctrl(&mut app, 'a');
         app.handle_event(Event::Paste("1".into()));
         draw(&mut app, 80, 24);
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);

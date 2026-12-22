@@ -433,9 +433,8 @@ fn tab_completes_the_path_and_lists_what_it_cannot_decide() {
     press(&mut app, KeyCode::Tab);
     assert_eq!(field(&app), format!("{root}/plan.md"));
     let text = screen(&mut app, 100, 24);
-    assert!(text.contains("Tab completes names."), "{text}");
     assert!(
-        text.contains(" ⏎ Save   Tab Complete   Esc Cancel"),
+        text.contains(" tab complete · ⏎ save · esc cancel "),
         "{text}"
     );
     key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
@@ -537,6 +536,27 @@ fn a_failed_save_says_so_in_a_sentence() {
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(fs::read_to_string(&notes).unwrap(), "mine base");
     assert!(!app.document.is_dirty());
+}
+
+#[test]
+fn enter_saves_nothing_while_the_window_is_too_small_to_show_the_path() {
+    let dir = scratch();
+    let path = dir.path().join("new.md");
+    let mut app = saving("my text\n", &path);
+    for (width, height) in [(23, 9), (60, 4)] {
+        let text = screen(&mut app, width, height);
+        assert!(text.contains("Resize"), "{width}x{height}: {text}");
+        press(&mut app, KeyCode::Enter);
+        assert!(!path.exists() && app.saving_as() && app.document.is_dirty());
+    }
+    // Three rows are enough for it.
+    let text = screen(&mut app, 60, 5);
+    assert!(
+        text.contains("Save as") && text.contains("new.md"),
+        "{text}"
+    );
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "my text\n");
 }
 
 #[test]

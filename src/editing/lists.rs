@@ -616,10 +616,11 @@ mod tests {
                 head: large.len(),
             })
             .unwrap();
-        let started = std::time::Instant::now();
-        assert_eq!(nest_selected(&mut document, false), None);
+        let spent = crate::cpu_time::spent(|| {
+            assert_eq!(nest_selected(&mut document, false), None);
+        });
         assert_eq!(document.text(), large);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
     }
 
     #[test]
@@ -1058,9 +1059,9 @@ mod tests {
         // hundred selected items, which lifts each in turn.
         let mut document = Document::new(nested(6000));
         document.set_caret("1. first\n   1. item 1".len()).unwrap();
-        let began = std::time::Instant::now();
-        assert_eq!(nest_item(&mut document, None, true), Some(true));
-        let one = began.elapsed();
+        let one = crate::cpu_time::spent(|| {
+            assert_eq!(nest_item(&mut document, None, true), Some(true));
+        });
         let text = document.text();
         assert!(text.starts_with("1. first\n2. item 1\n   1. item 2\n   2. item 3\n"));
         assert!(text.contains("\n   9. item 10\n   10. item 11\n"));

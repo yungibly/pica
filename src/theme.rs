@@ -7,7 +7,7 @@ mod data;
 use data::BUILTINS;
 
 mod reported;
-pub use reported::{look, set_reported, settle};
+pub use reported::{colorless, look, set_awaited, set_colorless, set_reported, settle};
 mod roles;
 pub use roles::{BAR, accent, dim, faint, field_selection, found, matched, picked, recent, row};
 
@@ -368,7 +368,7 @@ impl Theme {
                 .get(usize::from(index))
                 .copied()
                 .unwrap_or_else(|| Self::Dark.palette()),
-            Self::Terminal => reported::palette().unwrap_or_else(terminal_palette),
+            Self::Terminal => reported::palette().unwrap_or_else(reported::unreported),
             Self::Dark => SAGE_PALETTES.get_or_init(sage_palettes)[0],
             Self::Light => SAGE_PALETTES.get_or_init(sage_palettes)[1],
         }

@@ -463,7 +463,7 @@ impl Palette {
         let max_height = area.height.saturating_sub(2).clamp(5, 19).min(area.height);
         let entries = self.entries();
         let height = if self.line_mode {
-            6.min(max_height)
+            if self.error.is_some() { 5 } else { 3 }
         } else {
             (entries.len() as u16 + 4).clamp(5, max_height)
         };
@@ -475,7 +475,7 @@ impl Palette {
             height,
         );
         self.area = rect;
-        let count = format!("{}/{}", self.matches().len(), Command::ALL.len());
+        let count = ui::count(self.matches().len(), Command::ALL.len());
         let inner = ui::panel(
             frame,
             rect,
@@ -500,24 +500,18 @@ impl Palette {
         if front && field.width > 0 {
             frame.set_cursor_position(caret);
         }
-        ui::divider(frame, rect, rect.y + 2);
+        if height > 3 {
+            ui::divider(frame, rect, rect.y + 2);
+        }
         let available = usize::from(height.saturating_sub(4));
-        self.ready = available > 0;
-        if self.line_mode {
+        self.ready = self.line_mode || available > 0;
+        if let Some(error) = self.error.filter(|_| self.line_mode) {
             frame.render_widget(
-                Paragraph::new(clipped(
-                    self.error.unwrap_or("Enter jumps to the line"),
-                    field.width as usize,
-                ))
                 // Nothing failed that needs red: the field is still there.
-                .style(if self.error.is_some() {
-                    ui::surface()
-                } else {
-                    ui::muted()
-                }),
+                Paragraph::new(clipped(error, field.width as usize)).style(ui::surface()),
                 Rect::new(field.x, rect.y + 3, field.width, 1),
             );
-        } else {
+        } else if !self.line_mode {
             self.selected = self.selected.min(entries.len().saturating_sub(1));
             let start = self.selected.saturating_sub(available.saturating_sub(1));
             let query = self.query.text().to_owned();
