@@ -81,7 +81,7 @@ def render_formula(tag: str, hashes: dict[str, str]) -> str:
         return f'{prefix}url "{url}"\n{prefix}sha256 "{hashes[name]}"'
 
     return f'''class Pica < Formula
-  desc "Small terminal text editor with micro-style keys and live Markdown"
+  desc "Small terminal text editor with familiar keys, a file picker and live Markdown"
   homepage "https://github.com/{REPOSITORY}"
   version "{version}"
   license "MIT"

@@ -223,6 +223,47 @@ fn panic_cleanup_and_previous_hook_are_isolated_from_other_tests() {
     }
 }
 
+#[test]
+fn a_panic_in_the_background_leaves_the_screen_alone_until_pica_ends() {
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "terminal::tests::background_panic_probe",
+            "--nocapture",
+        ])
+        .env("PICA_BACKGROUND_PANIC_PROBE", "1")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let still_running = position(&result.stdout, b"STILL-RUNNING");
+    let leave = position(&result.stdout, LEAVE);
+    assert!(still_running < leave, "{result:?}");
+    assert_eq!(count(&result.stdout[..still_running], POP), 0);
+    assert_eq!(count(&result.stdout, b"PREVIOUS-HOOK"), 0, "{result:?}");
+    // What went wrong is told once the terminal is the shell's again.
+    let told = String::from_utf8_lossy(&result.stderr);
+    assert!(told.contains("the first one"), "{told}");
+    assert!(!told.contains("the second one"), "{told}");
+}
+
+#[test]
+fn background_panic_probe() {
+    if std::env::var_os("PICA_BACKGROUND_PANIC_PROBE").is_none() {
+        return;
+    }
+    std::panic::set_hook(Box::new(|_| {
+        writeln!(io::stdout(), "PREVIOUS-HOOK").unwrap();
+    }));
+    let guard = TerminalGuard::new();
+    guard.state.enter(&mut io::stdout(), || Ok(())).unwrap();
+    for word in ["first", "second"] {
+        let thread = std::thread::spawn(move || panic!("the {word} one"));
+        assert!(thread.join().is_err());
+    }
+    writeln!(io::stdout(), "STILL-RUNNING").unwrap();
+    drop(guard);
+}
+
 // Invoked in a fresh test process so replacing its global panic hook cannot
 // interfere with concurrently running application tests.
 #[test]

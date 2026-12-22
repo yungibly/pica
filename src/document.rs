@@ -1446,7 +1446,7 @@ impl Document {
         floor_boundary(self.text(), offset)
     }
 
-    fn ceil_grapheme_boundary(&self, offset: usize) -> usize {
+    pub(crate) fn ceil_grapheme_boundary(&self, offset: usize) -> usize {
         let text = self.text();
         if offset >= text.len() {
             return text.len();

@@ -24,9 +24,10 @@ use std::{
     io::{self, Write},
     panic::PanicHookInfo,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU8, Ordering},
     },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -115,21 +116,37 @@ type PanicHook = Box<dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static>;
 struct TerminalGuard {
     state: Arc<TerminalState>,
     previous_hook: Option<Arc<PanicHook>>,
+    /// What the first panic in the background had to say.
+    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl TerminalGuard {
     fn new() -> Self {
         let state = Arc::new(TerminalState::default());
         let previous_hook = Arc::new(std::panic::take_hook());
+        let failure = Arc::new(Mutex::new(None));
         let hook_state = state.clone();
         let hook_previous = previous_hook.clone();
+        let hook_failure = failure.clone();
+        let editor = thread::current().id();
         std::panic::set_hook(Box::new(move |info| {
+            let thread = thread::current();
+            if thread.id() != editor {
+                // The editor goes on without this thread, on the screen it
+                // has: what there is to say waits until it is done with it.
+                let mut failure = hook_failure.lock().unwrap_or_else(PoisonError::into_inner);
+                failure.get_or_insert_with(|| {
+                    format!("the {} thread {info}", thread.name().unwrap_or("unnamed"))
+                });
+                return;
+            }
             hook_state.restore(&mut io::stdout(), disable_raw_mode);
             hook_previous(info);
         }));
         Self {
             state,
             previous_hook: Some(previous_hook),
+            failure,
         }
     }
 }
@@ -137,9 +154,18 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         self.state.restore(&mut io::stdout(), disable_raw_mode);
+        let failure = self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(failure) = failure {
+            // Not `eprintln`, which panics where standard error is gone.
+            let _ = writeln!(io::stderr(), "pica: {failure}");
+        }
         // Rust forbids replacing the hook while this thread is panicking.
         // The installed hook's state is already empty in that case.
-        if !std::thread::panicking() {
+        if !thread::panicking() {
             drop(std::panic::take_hook());
             if let Some(previous) = self.previous_hook.take() {
                 let hook = Arc::try_unwrap(previous)

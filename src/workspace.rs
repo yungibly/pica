@@ -1715,17 +1715,25 @@ pub(crate) fn path_identity(path: &Path) -> io::Result<PathBuf> {
     // Resolve each existing prefix before interpreting `..`: a symlink may
     // point outside its lexical parent. Missing suffixes remain normalized.
     let mut normalized = PathBuf::new();
+    // How many folders at the end are missing. Nothing below one is there to
+    // look for, and what was typed can be long.
+    let mut missing = 0usize;
     for component in absolute.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
                 normalized.pop();
+                missing = missing.saturating_sub(1);
             }
             _ => {
                 normalized.push(component.as_os_str());
+                if missing > 0 {
+                    missing += 1;
+                    continue;
+                }
                 match std::fs::canonicalize(&normalized) {
                     Ok(path) => normalized = path,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => missing = 1,
                     Err(error) => return Err(error),
                 }
             }
@@ -1757,6 +1765,35 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
         terminal
+    }
+
+    #[test]
+    fn a_path_is_not_looked_for_below_a_folder_that_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("real/inner")).unwrap();
+        for (typed, meant) in [
+            ("real/new.md", "real/new.md"),
+            ("gone/./new.md", "gone/new.md"),
+            ("gone/deeper/../../real/inner/new.md", "real/inner/new.md"),
+            ("gone/../real/../new.md", "new.md"),
+        ] {
+            assert_eq!(path_identity(&root.join(typed)).unwrap(), root.join(meant));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("real/inner"), root.join("link")).unwrap();
+            assert_eq!(
+                path_identity(&root.join("gone/../link/../new.md")).unwrap(),
+                root.join("real/new.md")
+            );
+        }
+        // The wrong thing pasted where Save As asks for a path.
+        let pasted = root.join("[link](https://example.com/a) ".repeat(20_000));
+        let spent = crate::cpu_time::spent(|| {
+            let _ = path_identity(&pasted);
+        });
+        assert!(spent < Duration::from_secs(1), "{spent:?}");
     }
 
     #[test]

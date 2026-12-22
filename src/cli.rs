@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const HELP: &str = "pica — a small terminal text editor, at home with Markdown
+pub const HELP: &str = "pica — a small terminal text editor that works like a GUI editor
 
 Usage: pica [OPTIONS] [+LINE[:COL]] [FILE]...
        COMMAND | pica [OPTIONS]

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/yungibly/pica/actions/workflows/ci.yml/badge.svg)](https://github.com/yungibly/pica/actions/workflows/ci.yml)
 
-A small, quiet terminal text editor with the keys you use everywhere else, and Markdown rendered as you write.
+A small, quiet terminal text editor: jump to a file, read it, change a few lines, leave. It has the keys you use everywhere else, and shows Markdown rendered as you write.
 
 ```sh
 brew install yungibly/tap/pica

@@ -35,13 +35,13 @@ const FOLDER: i32 = 800;
 const NAMED_AFTER: i32 = 30;
 /// How long the usual ending of a name is.
 const ENDING: usize = 3;
-/// What a slip costs.
+/// What it costs that two letters changed places.
+const SWAPPED: i32 = 120;
 /// The same for a letter that should not be there, by how much of the word
 /// it was.
 fn extra_letter(word: usize) -> i32 {
     150 + 1000 / word as i32
 }
-const SWAPPED: i32 = 120;
 /// Slips are looked for when nothing matches better than this.
 const GOOD: i32 = 850;
 /// A slip that leads to a match worse than this was no slip.

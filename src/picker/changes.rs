@@ -39,7 +39,7 @@ pub struct Moves(Vec<Move>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Move {
-    /// In seconds since 1970.
+    /// In milliseconds since 1970, though Git notes only the second.
     at: i64,
     /// A clone, or a new worktree, records itself and then writes the
     /// files. Everything else writes the files first.
@@ -99,7 +99,8 @@ fn parse(log: &str) -> Moves {
         if old.len() < 40 || new.len() < 40 {
             return None;
         }
-        let at = who.rsplit(' ').nth(1)?.parse().ok()?;
+        let seconds: i64 = who.rsplit(' ').nth(1)?.parse().ok()?;
+        let at = seconds.checked_mul(1000)?;
         let born = old.bytes().all(|byte| byte == b'0');
         if what.starts_with("clone") || born && what.is_empty() {
             return Some(Move {
@@ -155,11 +156,7 @@ pub fn changed_since(files: &[File], moves: &[(String, Moves)], now: i64, since:
             })
             .collect();
         let times: Vec<i64> = within.iter().map(|place| time(recent[*place])).collect();
-        for step in moves
-            .0
-            .iter()
-            .filter(|step| step.at * 1000 > window.start - GAP)
-        {
+        for step in moves.0.iter().filter(|step| step.at > window.start - GAP) {
             for place in written_by(*step, &times) {
                 ours[within[place]] = false;
             }
@@ -193,8 +190,7 @@ pub fn changed_since(files: &[File], moves: &[(String, Moves)], now: i64, since:
 /// be writing as it begins or ends, so away from its second it goes on only
 /// while there are many files at once.
 fn written_by(step: Move, times: &[i64]) -> Range<usize> {
-    // Git notes the second and drops the rest of it.
-    let second = step.at * 1000..step.at * 1000 + 1000;
+    let second = step.at..step.at.saturating_add(1000);
     if step.files_follow {
         let start = times.partition_point(|time| *time < second.start);
         let mut end = start;
