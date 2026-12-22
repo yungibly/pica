@@ -29,6 +29,8 @@ pub(super) struct Picker {
     title: &'static str,
     footer: &'static str,
     ready: bool,
+    /// Where the list was last drawn; a click beside it closes it.
+    area: Rect,
     hits: Vec<(Rect, usize)>,
     fuzzy: bool,
     details: bool,
@@ -49,6 +51,7 @@ impl Picker {
             title,
             footer,
             ready: false,
+            area: Rect::default(),
             hits: vec![],
             fuzzy: false,
             details: false,
@@ -138,6 +141,9 @@ impl Picker {
                     {
                         return Action::Accept(*index);
                     }
+                    if !self.area.contains((mouse.column, mouse.row).into()) {
+                        return Action::Cancel;
+                    }
                 }
                 MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(3),
                 MouseEventKind::ScrollDown => {
@@ -175,9 +181,11 @@ impl Picker {
             self.query.insert(&clean[..end]);
         }
     }
-    pub fn draw(&mut self, frame: &mut Frame) {
+    /// `front` is false while the help sheet is over it and has the keys.
+    pub fn draw(&mut self, frame: &mut Frame, front: bool) {
         self.invalidate();
         let area = frame.area();
+        self.area = area;
         if area.width < 24 || area.height < 7 {
             frame.render_widget(Clear, area);
             frame.render_widget(
@@ -200,11 +208,14 @@ impl Picker {
             width,
             height,
         );
+        self.area = rect;
         let count = format!("{}/{}", matches.len(), self.entries.len());
         let inner = ui::panel(frame, rect, self.title, Some(&count));
         let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
         let caret = ui::prompt(frame, field, &self.query, "Type to filter…");
-        frame.set_cursor_position(caret);
+        if front {
+            frame.set_cursor_position(caret);
+        }
         ui::divider(frame, rect, rect.y + 2);
         // The selected entry's full detail rides on the divider.
         if self.details
@@ -278,7 +289,7 @@ mod tests {
             .collect();
         let mut picker = Picker::new("Headings", "Enter Choose", entries, 65_535).navigation();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        terminal.draw(|frame| picker.draw(frame)).unwrap();
+        terminal.draw(|frame| picker.draw(frame, true)).unwrap();
         assert!(picker.ready);
         assert!(
             picker

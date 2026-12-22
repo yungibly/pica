@@ -68,7 +68,7 @@ impl Workspace {
         self.open_picker(Mode::Text);
     }
 
-    fn open_picker(&mut self, mode: Mode) {
+    pub(super) fn open_picker(&mut self, mode: Mode) {
         let folder = self.files.folder.clone();
         let root = if self.files.given {
             folder.clone()
@@ -86,8 +86,8 @@ impl Workspace {
         Ok(())
     }
 
-    fn show_picker(&mut self, mode: Mode, root: PathBuf, base: PathBuf) {
-        self.editor_mut().deactivate();
+    pub(super) fn show_picker(&mut self, mode: Mode, root: PathBuf, base: PathBuf) {
+        self.editor_mut().pause();
         self.sidebar.focused = false;
         let current = self.tabs[self.active].identity.clone();
         let selected = self.editor().document.selected_text();
@@ -100,10 +100,11 @@ impl Workspace {
         self.sidebar.invalidate();
     }
 
-    fn close_picker(&mut self) {
-        if let Some(picker) = self.files.picker.take() {
-            self.files.memory.keep(picker);
-        }
+    pub(super) fn close_picker(&mut self) {
+        let Some(picker) = self.files.picker.take() else {
+            return;
+        };
+        self.files.memory.keep(picker);
         self.layout_valid = false;
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -128,6 +129,8 @@ impl Workspace {
                 match self.open_path(path) {
                     Ok(()) => {
                         self.close_picker();
+                        // Find, if it was open, was for where the user was.
+                        self.editor_mut().deactivate();
                         match spot {
                             Spot::Start => {}
                             Spot::At(line, column) => self.editor_mut().go_to(line, column),
@@ -150,7 +153,7 @@ impl Workspace {
     }
 
     /// An untitled page nobody has written on, which a chosen file replaces.
-    fn is_blank(&self, index: usize) -> bool {
+    pub(super) fn is_blank(&self, index: usize) -> bool {
         let editor = &self.tabs[index].editor;
         editor.path().is_none()
             && editor.document.text().is_empty()
@@ -216,11 +219,11 @@ impl Workspace {
         let Some(picker) = &mut self.files.picker else {
             return false;
         };
-        let news = safe_text(self.tabs[self.active].editor.message());
-        if picker.draw(frame, Some(&news)) {
-            self.tabs[self.active].editor.message_drawn();
+        let editor = &self.tabs[self.active].editor;
+        let front = self.palette.is_none() && self.choice.is_none() && !editor.helping();
+        if picker.draw(frame, Some(&safe_text(editor.message())), front) {
+            editor.message_drawn();
         }
-        crate::theme::settle(frame.buffer_mut());
         true
     }
 
