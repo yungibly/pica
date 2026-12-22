@@ -410,9 +410,11 @@ mod tests {
         }
         // Without Shift, Ctrl+S is still the default key.
         assert_eq!(bindings.lookup(&press(KeyCode::Char('s'), control)), None);
-        // Lock keys and other modifiers do not make a different key.
-        let noisy = KeyEvent::new(KeyCode::F(3), shift | KeyModifiers::SUPER);
+        // Modifiers no line can name do not make a different key; Cmd does.
+        let noisy = KeyEvent::new(KeyCode::F(3), shift | KeyModifiers::HYPER);
         assert_eq!(bindings.lookup(&noisy), Some(Bound::Command(Command::Redo)));
+        let command = KeyEvent::new(KeyCode::F(3), shift | KeyModifiers::SUPER);
+        assert_eq!(bindings.lookup(&command), None);
     }
 
     #[test]
@@ -426,10 +428,10 @@ mod tests {
                 "line 1: expected KEY = COMMAND",
                 "line 2: unknown modifier \"hyper\"",
                 "line 3: unknown command \"dance\"",
-                "line 4: J cannot be bound; use Ctrl, Alt or a function key",
-                "line 5: Enter cannot be bound; use Ctrl, Alt or a function key",
-                "line 6: Shift+Up cannot be bound; use Ctrl, Alt or a function key",
-                "line 7: Esc cannot be bound; use Ctrl, Alt or a function key",
+                "line 4: J cannot be bound; use Ctrl, Alt, Cmd or a function key",
+                "line 5: Enter cannot be bound; use Ctrl, Alt, Cmd or a function key",
+                "line 6: Shift+Up cannot be bound; use Ctrl, Alt, Cmd or a function key",
+                "line 7: Esc cannot be bound; use Ctrl, Alt, Cmd or a function key",
                 "line 8: Ctrl+Esc cannot be bound; use Ctrl, Alt, Cmd or a function key",
             ]
         );

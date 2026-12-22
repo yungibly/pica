@@ -6094,9 +6094,9 @@ mod tests {
         assert_eq!(app.document.text(), "keep this");
         assert_eq!(app.document.selection(), selection);
         assert!(!app.document.is_dirty());
-        // Nothing happened, and the status line says why until dismissed.
-        assert!(app.message.starts_with("Nothing copied in pica yet"));
-        assert!(app.message_is_error);
+        // Nothing happened, and the status line says why, in passing.
+        assert_eq!(app.message, "Nothing copied in pica yet");
+        assert!(!app.message_is_error);
     }
 
     #[test]
@@ -6536,121 +6536,67 @@ mod tests {
         app.document.select_all();
         key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), "");
-        assert_eq!(
-            app.message,
-            "Copied inside pica only · no system clipboard here"
-        );
+        assert_eq!(app.message, "Cut · only inside pica");
+        assert!(!app.message_is_error);
         native.lock().unwrap().error = None;
         native.lock().unwrap().text = "stale system text".into();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), "keep **source**");
-        assert!(app.message.starts_with("Pasted pica's own copy"));
+        // The text itself is the confirmation of a paste.
+        assert!(app.message.is_empty());
         assert_eq!(native.lock().unwrap().reads, 0);
     }
 
     #[test]
-    fn clipboard_fallback_warnings_survive_source_and_search_input() {
-        let mut app = App::new("recoverable source".into(), None, true);
-        let native = fake_clipboard(&mut app);
-        native.lock().unwrap().error = Some(crate::clipboard::Error::Unavailable("busy".into()));
-        app.set_message("An earlier file error");
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-        let warning = app.message.clone();
-        assert!(warning.starts_with("Copied inside pica only") && app.message_is_error);
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-        app.handle_event(Event::Paste("new text".into()));
-        draw(&mut app, 80, 24);
-        assert_eq!(app.message, warning);
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(app.message.is_empty() && !app.message_is_error);
-
-        for focus in [Focus::Query, Focus::Replacement] {
-            let mut app = App::new("cat cat".into(), None, true);
-            let native = fake_clipboard(&mut app);
-            native.lock().unwrap().error =
-                Some(crate::clipboard::Error::Unavailable("busy".into()));
-            search(&mut app, "cat", true);
-            if focus == Focus::Replacement {
-                key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-                app.handle_event(Event::Paste("dog".into()));
-            }
-            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-            key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-            let warning = app.message.clone();
-            assert!(warning.starts_with("Copied inside pica only") && app.message_is_error);
-            key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-            key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
-            app.handle_event(Event::Paste("at".into()));
-            draw(&mut app, 80, 24);
-            assert_eq!(app.message, warning);
-            assert_eq!(app.document.text(), "cat cat");
-            assert_eq!(native.lock().unwrap().reads, 0);
-        }
-    }
-
-    #[test]
-    fn empty_clipboard_warning_is_sticky_but_native_success_is_transient() {
-        let mut app = App::new("keep".into(), None, true);
-        let native = fake_clipboard(&mut app);
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-        let warning = app.message.clone();
-        assert!(warning.contains("no text") && app.message_is_error);
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert_eq!(app.message, warning);
-        assert_eq!(app.document.text(), "keep");
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(!app.message_is_error);
-        assert!(app.message.contains("system clipboard"));
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert!(app.message.is_empty());
-        assert_eq!(native.lock().unwrap().writes, ["keep"]);
-    }
-
-    #[test]
-    fn successful_clipboard_retry_replaces_only_a_clipboard_warning() {
+    fn copies_are_confirmed_in_a_word_that_the_next_key_clears() {
         for field in [None, Some(Focus::Query), Some(Focus::Replacement)] {
-            for command in ['c', 'v'] {
-                let mut app = App::new("cat dog".into(), None, true);
-                let native = fake_clipboard(&mut app);
-                if let Some(focus) = field {
-                    search(&mut app, "cat", true);
-                    if focus == Focus::Replacement {
-                        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-                        app.handle_event(Event::Paste("replacement".into()));
-                    }
+            let mut app = App::new("cat dog".into(), None, true);
+            let native = fake_clipboard(&mut app);
+            if let Some(focus) = field {
+                search(&mut app, "cat", true);
+                if focus == Focus::Replacement {
+                    key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+                    app.handle_event(Event::Paste("bird".into()));
                 }
-                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-                key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-                assert!(app.message_is_error && app.message.contains("no text"));
-                native.lock().unwrap().text = "dog".into();
-                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
-                assert!(!app.message_is_error);
-                assert!(!app.message.contains("no text"));
-                assert!(app.message.contains("system clipboard"));
-                if command == 'v' {
-                    let text = field.map_or_else(
-                        || app.document.text(),
-                        |focus| app.search.input(focus).text(),
-                    );
-                    assert_eq!(text, "dog");
-                }
-                if field.is_some() {
-                    assert_eq!(app.document.text(), "cat dog");
-                }
-                key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-                assert!(app.message.is_empty());
-
-                app.set_message("File changed; use Save As");
-                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
-                assert!(app.message_is_error);
-                assert_eq!(app.message, "File changed; use Save As");
             }
+            let text = |app: &App| {
+                field
+                    .map_or(&app.document, |focus| app.search.input(focus))
+                    .text()
+                    .to_owned()
+            };
+            let original = text(&app);
+            // An empty clipboard says so, takes nothing, and is no problem.
+            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+            assert_eq!(app.message, "Nothing to paste");
+            assert!(!app.message_is_error);
+            assert_eq!(text(&app), original);
+            for (command, said, left) in [
+                ('c', "Copied", original.as_str()),
+                ('x', "Cut", ""),
+                ('v', "", &original),
+            ] {
+                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
+                assert_eq!(app.message, said, "{field:?} {command}");
+                assert!(!app.message_is_error);
+                assert_eq!(text(&app), left, "{field:?} {command}");
+                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+                assert!(app.message.is_empty());
+            }
+            assert_eq!(
+                native.lock().unwrap().writes,
+                [original.as_str(), &original]
+            );
+            if field.is_some() {
+                assert_eq!(app.document.text(), "cat dog");
+            }
+            // It never takes the place of a real problem.
+            app.set_message("File changed; use Save As");
+            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+            assert!(app.message_is_error);
+            assert_eq!(app.message, "File changed; use Save As");
         }
     }
 
@@ -6766,20 +6712,18 @@ mod tests {
         native.lock().unwrap().text = "dog".into();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.contains("Pasted from the system clipboard"));
         assert_eq!(app.document.selected_text(), "dog");
         key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
         native.lock().unwrap().text.clear();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.contains("no text"));
+        assert_eq!(app.message, "Nothing to paste");
         native.lock().unwrap().error = Some(crate::clipboard::Error::Unavailable("offline".into()));
         key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "");
-        assert!(app.message.starts_with("Copied inside pica only"));
+        assert_eq!(app.message, "Cut · only inside pica");
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.starts_with("Pasted pica's own copy"));
         assert_eq!(app.document.text(), "cat dog");
     }
 

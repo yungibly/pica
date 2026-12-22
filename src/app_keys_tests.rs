@@ -401,3 +401,83 @@ fn empty_document_hint_names_primary_keys_only() {
         assert!(!screen.contains(alias), "{alias}: {screen}");
     }
 }
+
+#[test]
+fn option_moves_and_deletes_by_word_however_the_terminal_sends_it() {
+    let source = "one two three";
+    for (left, right) in [
+        (KeyCode::Left, KeyCode::Right),
+        (KeyCode::Char('b'), KeyCode::Char('f')),
+    ] {
+        let mut app = markdown(source, 13);
+        key(&mut app, left, KeyModifiers::ALT);
+        assert_eq!(app.document.selection(), Selection::caret(8), "{left:?}");
+        key(&mut app, left, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert_eq!(app.document.selected_text(), "two ", "{left:?}");
+        key(&mut app, right, KeyModifiers::ALT);
+        key(&mut app, right, KeyModifiers::ALT);
+        assert_eq!(app.document.selection(), Selection::caret(13), "{right:?}");
+        assert_eq!(app.document.text(), source);
+    }
+    // Alt+B with Shift is a capital to a terminal that sends plain bytes.
+    let mut app = markdown(source, 13);
+    key(
+        &mut app,
+        KeyCode::Char('B'),
+        KeyModifiers::ALT | KeyModifiers::SHIFT,
+    );
+    assert_eq!(app.document.selected_text(), "three");
+    for code in [KeyCode::Delete, KeyCode::Char('d')] {
+        let mut app = markdown(source, 3);
+        key(&mut app, code, KeyModifiers::ALT);
+        assert_eq!(app.document.text(), "one three", "{code:?}");
+    }
+}
+
+#[test]
+fn deleting_to_the_line_start_is_one_edit() {
+    for (code, modifiers) in [
+        // Cmd+Backspace as the workspace hands it on, and as Mac terminals
+        // that keep the Cmd key to themselves send it.
+        (
+            KeyCode::Backspace,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ),
+        (KeyCode::Char('u'), KeyModifiers::CONTROL),
+    ] {
+        let mut app = markdown("first\nsecond line", 13);
+        key(&mut app, code, modifiers);
+        assert_eq!(app.document.text(), "first\nline", "{code:?}");
+        ctrl(&mut app, 'z');
+        assert_eq!(app.document.text(), "first\nsecond line");
+        app.document
+            .set_selection(Selection {
+                anchor: 6,
+                head: 12,
+            })
+            .unwrap();
+        key(&mut app, code, modifiers);
+        assert_eq!(app.document.text(), "first\n line");
+    }
+}
+
+#[test]
+fn a_key_held_with_cmd_never_reaches_the_text() {
+    let mut app = markdown("keep", 4);
+    app.document.select_all();
+    for c in ' '..='~' {
+        for shift in [KeyModifiers::NONE, KeyModifiers::SHIFT] {
+            key(&mut app, KeyCode::Char(c), KeyModifiers::SUPER | shift);
+        }
+    }
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Tab,
+        KeyCode::Backspace,
+        KeyCode::Delete,
+    ] {
+        key(&mut app, code, KeyModifiers::SUPER);
+    }
+    assert_eq!(app.document.text(), "keep");
+    assert_eq!(app.document.selected_text(), "keep");
+}

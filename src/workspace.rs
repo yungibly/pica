@@ -1061,7 +1061,9 @@ impl Workspace {
             && keys::commanded(key)
             && !(self.takes_bindings() && self.bindings.lookup(key).is_some())
         {
-            if let Some((code, modifiers)) = keys::from_command(key) {
+            if key.kind != KeyEventKind::Release
+                && let Some((code, modifiers)) = keys::from_command(key)
+            {
                 self.send(code, modifiers);
             }
             return;
