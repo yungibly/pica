@@ -329,8 +329,6 @@ pub struct App {
     settle: std::time::Duration,
     /// The Save As dialog, while `Overlay::SaveAs` is open.
     save_as: save_as::SaveAs,
-    /// Where Save As starts for a document without a file of its own.
-    save_hint: Option<PathBuf>,
 }
 
 impl App {
@@ -372,6 +370,33 @@ impl App {
             .expect("clamped recovery selection");
         app.live = live && markdown;
         app
+    }
+
+    /// Put unsaved text from another session back into the document, as one
+    /// change over what it holds now, with the caret where it was.
+    pub(crate) fn restore(&mut self, text: &str, caret: usize) {
+        let all = 0..self.document.text().len();
+        self.document
+            .replace_range(all, text)
+            .expect("the whole document");
+        let caret = self.document.floor_grapheme_boundary(caret);
+        self.document.set_caret(caret).expect("clamped caret");
+        self.refresh_mode();
+        self.layout_key = None;
+        self.preferred_column = None;
+        self.affinity = Affinity::Downstream;
+        self.follow_cursor = true;
+    }
+
+    /// What the file held when the document last agreed with it, or `None`
+    /// without a file on disk.
+    pub(crate) fn disk_text(&self) -> Option<&[u8]> {
+        self.file.as_ref().and_then(FileState::baseline)
+    }
+
+    /// Whether the status line has something to say already.
+    pub(crate) fn has_message(&self) -> bool {
+        !self.message.is_empty()
     }
 
     /// Poll the file on disk. A buffer without unsaved edits follows its
@@ -849,7 +874,6 @@ impl App {
             unloadable: None,
             settle: SETTLE,
             save_as: save_as::SaveAs::default(),
-            save_hint: None,
         };
         app.refresh_mode();
         app
