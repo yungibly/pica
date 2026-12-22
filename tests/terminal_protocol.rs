@@ -927,6 +927,36 @@ fn what_was_typed_just_before_the_window_closed_is_kept() {
     assert_eq!(count(&records[0], b"last words disk"), 1);
 }
 
+/// The file is saved, so a program that started pica to edit it, as Git does,
+/// has what it asked for.
+#[test]
+fn a_copy_that_cannot_be_removed_is_mentioned_and_does_not_fail_the_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Nothing is read-only to root.
+    }
+    let state = tempfile::tempdir().unwrap();
+    let mut session = Session::start_with_state("disk\n", Some(state.path()));
+    session.send(b"kept ");
+    session.until("a checkpoint", |_| !records(state.path()).is_empty());
+    let folder = fs::read_dir(state.path().join("state/pica/recovery"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    session.save_and_expect("kept disk\n");
+    session.send(QUIT);
+    session.until("a word about it", |s| {
+        let words = "could not be removed · You do not have permission for that";
+        count(&s.transcript, words.as_bytes()) == 1
+    });
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    session.left_in_order(EXITED);
+}
+
 /// Saves among it take their time with a file this large, as with a small one
 /// on a busy disk. What was typed after them still counts.
 #[test]

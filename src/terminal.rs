@@ -1,5 +1,6 @@
 use crate::{
     closing,
+    file_io::explain,
     terminal_colors::{Colors, truecolor},
     theme,
     workspace::Workspace as App,
@@ -162,7 +163,14 @@ pub fn run(app: &mut App) -> io::Result<bool> {
         {
             colors.take(event, Instant::now());
         }
-        finished?;
+        drop(terminal);
+        drop(guard);
+        if let Err(error) = finished {
+            // Worth a word, but what the user came to do is done. A program
+            // that started pica to edit a file must not take it for failed.
+            let words = "A copy of unsaved text could not be removed";
+            let _ = writeln!(io::stderr(), "pica: {words} · {}", explain(&error));
+        }
         return Ok(true);
     }
     match result {
