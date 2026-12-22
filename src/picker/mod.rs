@@ -252,7 +252,11 @@ impl Picker {
     fn refresh(&mut self) {
         let kept = self.chosen.then(|| self.found.get(self.selected).copied());
         self.found = match &self.folder {
-            Some(folder) => folder.search(&self.wanted),
+            Some(folder) => {
+                let (typed, _) = place(self.query.text());
+                let name = folder::split(typed).map_or("", |(_, name)| name);
+                folder.search(&self.wanted, name)
+            }
             None => {
                 let current = self
                     .current
