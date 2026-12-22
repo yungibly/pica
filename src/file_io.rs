@@ -467,6 +467,8 @@ fn dangling_link_error() -> io::Error {
 fn size(bytes: usize) -> String {
     if bytes.is_multiple_of(1024 * 1024) {
         format!("{} MiB", bytes / (1024 * 1024))
+    } else if bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
     } else {
         format!("{bytes}-byte")
     }

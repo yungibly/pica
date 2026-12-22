@@ -1,19 +1,34 @@
-//! Small, versioned preferences. Loading is read-only; explicit choices save atomically.
-use crate::{icons::IconSet, theme::Theme};
+//! Small, versioned preferences. Loading is read-only. An explicit choice
+//! changes its own line of the file and nothing else in it.
+use crate::{file_io::FileState, icons::IconSet, theme::Theme};
 use pica::editing::Indent;
 use std::{
     collections::BTreeMap,
-    env, fs,
-    io::{self, Read, Write},
+    env, fs, io,
+    ops::Range,
     path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
+    time::Duration,
 };
 
-const LIMIT: u64 = 16 * 1024;
+const NAME: &str = "settings.conf";
+const LIMIT: usize = 16 * 1024;
 
 pub struct Settings {
-    path: PathBuf,
-    baseline: Option<Vec<u8>>,
+    folder: PathBuf,
     values: BTreeMap<String, String>,
+    /// The lines of the file that make no sense, and why.
+    pub mistakes: Vec<String>,
+    writer: Option<Writer>,
+    failed: (Sender<io::Error>, Receiver<io::Error>),
+}
+
+/// Writes choices down one after the other, so that nobody has to wait for
+/// the disk after switching something.
+struct Writer {
+    choices: Sender<(String, String)>,
+    thread: JoinHandle<()>,
 }
 
 pub fn directories() -> io::Result<(PathBuf, PathBuf)> {
@@ -47,83 +62,134 @@ fn directories_under(config: &Path, state: &Path) -> io::Result<(PathBuf, PathBu
 }
 
 /// The `pica` root, existing or not; nothing is created, migrated, or
-/// deleted. Directories of earlier product names are left alone. A path that
-/// exists but is not a real directory is an error rather than a silent split.
+/// deleted. Directories of earlier product names are left alone. It may be a
+/// link to a folder kept somewhere else. Anything but a folder is an error
+/// rather than a silent split.
 fn app_directory(base: &Path) -> io::Result<PathBuf> {
     let path = base.join("pica");
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_dir() => Ok(path),
-        Ok(_) => Err(io::Error::other(format!(
-            "Preferences and recovery path must be a real directory: {}",
+    match fs::metadata(&path) {
+        Ok(metadata) if metadata.is_dir() => Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(path),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Err(io::Error::other(format!(
+            "Settings and unsaved text cannot be kept: {} is not a folder",
             path.display()
         ))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path),
-        Err(error) => Err(error),
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(value) => value,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    if !metadata.file_type().is_file() {
-        return Err(io::Error::other("Settings must be a regular file"));
+/// The key and the value of a line, or `None` if it is not a setting.
+fn setting(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once('=')?;
+    let (key, value) = (key.trim(), value.trim());
+    let plain = !key.chars().chain(value.chars()).any(char::is_control);
+    (plain && !key.is_empty() && !key.starts_with('#')).then_some((key, value))
+}
+
+/// What `text` sets, the later line winning, and what is wrong with it.
+fn parse(text: &str) -> io::Result<(BTreeMap<String, String>, Vec<String>)> {
+    let (mut values, mut mistakes) = (BTreeMap::new(), vec![]);
+    for (index, line) in text.lines().enumerate() {
+        if let Some((key, value)) = setting(line) {
+            values.insert(key.to_owned(), value.to_owned());
+        } else if !line.trim().is_empty() && !line.trim().starts_with('#') {
+            mistakes.push(format!("line {}: expected KEY = VALUE", index + 1));
+        }
     }
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
+    if values.get("version").is_some_and(|value| value != "1") {
+        return Err(io::Error::other("It was written for a newer pica"));
+    }
+    Ok((values, mistakes))
+}
+
+/// Set `key` to `value` in `text`, and leave every other byte as it is.
+fn set(text: &mut String, key: &str, value: &str) {
+    let mut place: Option<Range<usize>> = None;
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some((_, old)) = setting(line).filter(|(name, _)| *name == key) {
+            let equals = line.find('=').unwrap_or(0) + 1;
+            let from = start + equals + line[equals..].find(old).unwrap_or(0);
+            place = Some(from..from + old.len());
+        }
+        start += line.len();
+    }
+    if let Some(place) = place {
+        return text.replace_range(place, value);
+    }
+    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(ending);
+    }
+    text.push_str(&format!("{key}={value}{ending}"));
+}
+
+/// Write `choices` into the file as it is now, whoever changed it since. It is
+/// saved like any document: through links, with its permissions, and never
+/// over a change made at the same moment.
+fn write(folder: &Path, choices: &[(String, String)]) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Settings must be a regular file"));
+    builder.create(folder)?;
+    let _lock = lock(folder)?;
+    let (mut text, mut file) = FileState::open_bounded(folder.join(NAME), LIMIT)?;
+    parse(&text)?;
+    if text.is_empty() {
+        text.push_str("version=1\n");
     }
-    let mut bytes = Vec::new();
-    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(io::Error::other("Settings exceed the 16 KiB limit"));
+    for (key, value) in choices {
+        set(&mut text, key, value);
     }
-    Ok(Some(bytes))
+    if text.len() > LIMIT {
+        return Err(io::Error::other("settings.conf would be too large"));
+    }
+    file.save(&text)
 }
 
 impl Settings {
-    pub fn load(directory: &Path) -> io::Result<Self> {
-        let path = directory.join("settings.conf");
-        let baseline = read(&path)?;
-        let text = std::str::from_utf8(baseline.as_deref().unwrap_or_default())
-            .map_err(|_| io::Error::other("Settings are not UTF-8"))?;
-        let mut values = BTreeMap::new();
-        for line in text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        {
-            let (key, value) = line
-                .split_once('=')
-                .ok_or_else(|| io::Error::other("Invalid settings line; expected key=value"))?;
-            let (key, value) = (key.trim(), value.trim());
-            if key.is_empty()
-                || key.chars().chain(value.chars()).any(char::is_control)
-                || values.insert(key.to_owned(), value.to_owned()).is_some()
-            {
-                return Err(io::Error::other("Invalid or duplicate settings key"));
-            }
-        }
-        if values.get("version").is_some_and(|value| value != "1") {
-            return Err(io::Error::other(
-                "Unsupported settings version; preferences were left untouched",
-            ));
-        }
+    pub fn load(folder: &Path) -> io::Result<Self> {
+        let (text, _) = FileState::open_bounded(folder.join(NAME), LIMIT)?;
+        let (values, mistakes) = parse(&text)?;
         Ok(Self {
-            path,
-            baseline,
+            folder: folder.to_owned(),
             values,
+            mistakes,
+            writer: None,
+            failed: mpsc::channel(),
         })
     }
+
+    /// Why a choice could not be written down, once for each time.
+    pub fn failure(&self) -> Option<io::Error> {
+        self.failed.1.try_recv().ok()
+    }
+
+    /// Wait until every choice is written down.
+    pub fn finish(&mut self) {
+        if let Some(Writer { choices, thread }) = self.writer.take() {
+            drop(choices);
+            let _ = thread.join();
+        }
+    }
+
+    fn save(&mut self, key: &str, value: &str) {
+        self.values.insert(key.to_owned(), value.to_owned());
+        let choice = (key.to_owned(), value.to_owned());
+        if self.writer.is_none() {
+            self.writer = Writer::start(self.folder.clone(), self.failed.0.clone()).ok();
+        }
+        if let Some(writer) = &self.writer {
+            let _ = writer.choices.send(choice);
+        } else if let Err(error) = write(&self.folder, &[choice]) {
+            let _ = self.failed.0.send(error);
+        }
+    }
+
     pub fn theme(&self) -> Option<Theme> {
         self.values
             .get("theme")
@@ -150,23 +216,23 @@ impl Settings {
             _ => None,
         }
     }
-    pub fn save_markdown_live(&mut self, live: bool) -> io::Result<()> {
-        self.save("markdown-view", if live { "live" } else { "source" })
+    pub fn save_markdown_live(&mut self, live: bool) {
+        self.save("markdown-view", if live { "live" } else { "source" });
     }
     /// Indent guides in code and source views; off unless chosen.
     pub fn guides(&self) -> bool {
         self.values.get("guides").is_some_and(|value| value == "on")
     }
-    pub fn save_guides(&mut self, on: bool) -> io::Result<()> {
-        self.save("guides", if on { "on" } else { "off" })
+    pub fn save_guides(&mut self, on: bool) {
+        self.save("guides", if on { "on" } else { "off" });
     }
     /// Word wrap in code, plain text and Markdown source; on unless
     /// switched off.
     pub fn wrap(&self) -> bool {
         self.values.get("wrap").is_none_or(|value| value != "off")
     }
-    pub fn save_wrap(&mut self, on: bool) -> io::Result<()> {
-        self.save("wrap", if on { "on" } else { "off" })
+    pub fn save_wrap(&mut self, on: bool) {
+        self.save("wrap", if on { "on" } else { "off" });
     }
     /// The indentation chosen for every file; `None` follows each file.
     pub fn indent(&self) -> Option<Indent> {
@@ -179,13 +245,13 @@ impl Settings {
                 .map(Indent::Spaces),
         }
     }
-    pub fn save_indent(&mut self, indent: Option<Indent>) -> io::Result<()> {
+    pub fn save_indent(&mut self, indent: Option<Indent>) {
         let value = match indent {
             None => "auto".to_owned(),
             Some(Indent::Tabs) => "tabs".to_owned(),
             Some(Indent::Spaces(width)) => width.to_string(),
         };
-        self.save("indent", &value)
+        self.save("indent", &value);
     }
     /// The columns a tab character spans, from one to eight; four unless
     /// chosen.
@@ -196,8 +262,8 @@ impl Settings {
             .ok()
             .filter(|width| (1..=8).contains(width))
     }
-    pub fn save_tab_width(&mut self, width: usize) -> io::Result<()> {
-        self.save("tab-width", &width.to_string())
+    pub fn save_tab_width(&mut self, width: usize) {
+        self.save("tab-width", &width.to_string());
     }
     /// Whether Find matches letter case; it ignores case unless chosen.
     pub fn find_match_case(&self) -> bool {
@@ -205,8 +271,8 @@ impl Settings {
             .get("find-case")
             .is_some_and(|value| value == "match")
     }
-    pub fn save_find_match_case(&mut self, on: bool) -> io::Result<()> {
-        self.save("find-case", if on { "match" } else { "ignore" })
+    pub fn save_find_match_case(&mut self, on: bool) {
+        self.save("find-case", if on { "match" } else { "ignore" });
     }
     /// Whether `pica` on its own opens the picker; unless `start = blank`.
     pub fn starts_with_picker(&self) -> bool {
@@ -214,21 +280,21 @@ impl Settings {
             .get("start")
             .is_none_or(|value| value != "blank")
     }
-    pub fn save_starts_with_picker(&mut self, on: bool) -> io::Result<()> {
-        self.save("start", if on { "picker" } else { "blank" })
+    pub fn save_starts_with_picker(&mut self, on: bool) {
+        self.save("start", if on { "picker" } else { "blank" });
     }
     pub fn icons(&self) -> Option<IconSet> {
         self.values
             .get("icons")
             .and_then(|value| IconSet::from_name(value))
     }
-    pub fn save_icons(&mut self, icons: IconSet) -> io::Result<()> {
-        self.save("icons", icons.name())
+    pub fn save_icons(&mut self, icons: IconSet) {
+        self.save("icons", icons.name());
     }
-    pub fn save_theme(&mut self, theme: Theme) -> io::Result<()> {
-        self.save("theme", theme.id())
+    pub fn save_theme(&mut self, theme: Theme) {
+        self.save("theme", theme.id());
     }
-    pub fn save_sidebar(&mut self, preference: Option<bool>) -> io::Result<()> {
+    pub fn save_sidebar(&mut self, preference: Option<bool>) {
         self.save(
             "sidebar",
             match preference {
@@ -236,64 +302,28 @@ impl Settings {
                 Some(false) => "hide",
                 None => "auto",
             },
-        )
-    }
-    fn save(&mut self, key: &str, value: &str) -> io::Result<()> {
-        let mut values = self.values.clone();
-        values.insert("version".into(), "1".into());
-        values.insert(key.into(), value.into());
-        let text: String = values
-            .iter()
-            .map(|(key, value)| format!("{key}={value}\n"))
-            .collect();
-        if text.len() as u64 > LIMIT {
-            return Err(io::Error::other(
-                "Preferences would exceed the 16 KiB settings limit",
-            ));
-        }
-        let directory = self.path.parent().expect("settings parent");
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(directory)?;
-        // The stable sidecar survives atomic replacement of the preferences inode.
-        let _lock = lock(directory)?;
-        let permissions = writable_permissions(&self.path)?;
-        if read(&self.path)? != self.baseline {
-            return Err(io::Error::other(
-                "Settings changed in another process; restart before saving preferences",
-            ));
-        }
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        if let Some(permissions) = permissions {
-            file.as_file().set_permissions(permissions)?;
-        }
-        file.write_all(text.as_bytes())?;
-        file.as_file().sync_all()?;
-        if read(&self.path)? != self.baseline {
-            return Err(io::Error::other(
-                "Settings changed while saving; preferences were left untouched",
-            ));
-        }
-        writable_permissions(&self.path)?;
-        if self.baseline.is_none() {
-            file.persist_noclobber(&self.path)
-                .map_err(|error| error.error)?;
-        } else {
-            file.persist(&self.path).map_err(|error| error.error)?;
-        }
-        self.values = values;
-        self.baseline = Some(text.into_bytes());
-        #[cfg(unix)]
-        fs::File::open(directory)?.sync_all()?;
-        Ok(())
+        );
     }
 }
 
+impl Writer {
+    fn start(folder: PathBuf, failed: Sender<io::Error>) -> io::Result<Self> {
+        let (choices, waiting) = mpsc::channel();
+        let thread = thread::Builder::new().spawn(move || {
+            while let Ok(choice) = waiting.recv() {
+                let mut choices = vec![choice];
+                choices.extend(waiting.try_iter());
+                if let Err(error) = write(&folder, &choices) {
+                    let _ = failed.send(error);
+                }
+            }
+        })?;
+        Ok(Self { choices, thread })
+    }
+}
+
+/// Held until dropped. It is a file of its own, because saving replaces the
+/// one with the settings.
 fn lock(directory: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true);
@@ -306,26 +336,16 @@ fn lock(directory: &Path) -> io::Result<fs::File> {
     }
     let file = options.open(directory.join("settings.lock"))?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("Settings lock must be a regular file"));
+        return Err(io::Error::other("settings.lock is not a regular file"));
     }
-    file.try_lock().map_err(|error| {
-        io::Error::other(format!(
-            "Preferences are being changed by another process: {error}"
-        ))
-    })?;
-    Ok(file)
-}
-fn writable_permissions(path: &Path) -> io::Result<Option<fs::Permissions>> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_file() && !metadata.permissions().readonly() => {
-            Ok(Some(metadata.permissions()))
+    for _ in 0..100 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
         }
-        Ok(_) => Err(io::Error::other(
-            "Settings are read-only or are not a regular file",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
     }
+    Err(io::Error::other("Another pica is saving its settings"))
 }
 
 #[cfg(test)]
@@ -361,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_that_is_not_a_real_directory_is_an_error() {
+    fn a_root_is_a_folder_or_a_link_to_one_and_nothing_else() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path();
         fs::write(base.join("pica"), "keep file").unwrap();
@@ -370,18 +390,14 @@ mod tests {
         assert!(app_directory(&base.join("pica/child")).is_err());
         fs::remove_file(base.join("pica")).unwrap();
         #[cfg(unix)]
-        for dangling in [false, true] {
+        {
             let target = base.join("target");
-            if !dangling {
-                fs::create_dir(&target).unwrap();
-            }
             std::os::unix::fs::symlink(&target, base.join("pica")).unwrap();
-            assert!(app_directory(base).is_err());
-            fs::remove_file(base.join("pica")).unwrap();
-            if !dangling {
-                assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
-                fs::remove_dir(&target).unwrap();
-            }
+            assert!(app_directory(base).is_err(), "a link to nothing");
+            assert!(!target.exists());
+            fs::create_dir(&target).unwrap();
+            assert_eq!(app_directory(base).unwrap(), base.join("pica"));
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         }
     }
 
@@ -404,21 +420,22 @@ mod tests {
         let path = dir.path().join("settings.conf");
         fs::write(&path, "version=1\nfuture=keep\n").unwrap();
         let mut settings = Settings::load(dir.path()).unwrap();
-        settings.save_theme(Theme::Light).unwrap();
-        settings.save_sidebar(Some(false)).unwrap();
+        settings.save_theme(Theme::Light);
+        settings.save_sidebar(Some(false));
         assert_eq!(settings.markdown_live(), None);
-        settings.save_markdown_live(false).unwrap();
+        settings.save_markdown_live(false);
         assert!(!settings.guides());
-        settings.save_guides(true).unwrap();
+        settings.save_guides(true);
         assert!(settings.wrap(), "lines wrap unless switched off");
-        settings.save_wrap(false).unwrap();
-        settings.save_icons(IconSet::Nerd).unwrap();
+        settings.save_wrap(false);
+        settings.save_icons(IconSet::Nerd);
         assert_eq!(settings.indent(), None);
         assert!(!settings.find_match_case());
-        settings.save_find_match_case(true).unwrap();
+        settings.save_find_match_case(true);
         assert_eq!(settings.tab_width(), None);
-        settings.save_tab_width(8).unwrap();
-        settings.save_indent(Some(Indent::Spaces(2))).unwrap();
+        settings.save_tab_width(8);
+        settings.save_indent(Some(Indent::Spaces(2)));
+        settings.finish();
         let loaded = Settings::load(dir.path()).unwrap();
         assert_eq!(loaded.indent(), Some(Indent::Spaces(2)));
         assert!(loaded.find_match_case());
@@ -463,76 +480,169 @@ mod tests {
             (Some(Indent::Spaces(4)), "indent=4\n"),
             (None, "indent=auto\n"),
         ] {
-            settings.save_indent(indent).unwrap();
+            settings.save_indent(indent);
+            settings.finish();
             assert!(fs::read_to_string(&path).unwrap().contains(saved));
             assert_eq!(Settings::load(dir.path()).unwrap().indent(), indent);
         }
     }
+    fn failure(settings: &mut Settings) -> Option<String> {
+        settings.finish();
+        settings
+            .failure()
+            .map(|error| crate::file_io::explain(&error))
+    }
+
     #[test]
-    fn read_is_lazy_and_concurrent_changes_are_preserved() {
+    fn a_choice_changes_its_own_line_and_no_other_byte() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested");
-        let mut settings = Settings::load(&path).unwrap();
-        assert!(!path.exists());
-        settings.save_theme(Theme::Dark).unwrap();
-        fs::write(path.join("settings.conf"), "theme=light\n").unwrap();
-        assert!(settings.save_theme(Theme::Dark).is_err());
+        let path = dir.path().join(NAME);
+        for (before, after) in [
+            ("", "version=1\nwrap=off\n"),
+            (
+                "# mine, theme = dark\n\n  start = blank  \nwrap =  on \n\n# wrap = on\nfuture=a=b",
+                "# mine, theme = dark\n\n  start = blank  \nwrap =  off \n\n# wrap = on\nfuture=a=b",
+            ),
+            ("start=blank", "start=blank\nwrap=off\n"),
+            ("a=1\r\nwrap=on\r\n", "a=1\r\nwrap=off\r\n"),
+            ("a=1\r\nb=2", "a=1\r\nb=2\r\nwrap=off\r\n"),
+            // The later line counts, for reading and for writing.
+            ("wrap=off\nwrap=on\n", "wrap=off\nwrap=off\n"),
+            ("wrap=\nx", "wrap=off\nx"),
+            ("wrapwrap=wrap\n", "wrapwrap=wrap\nwrap=off\n"),
+        ] {
+            fs::write(&path, before).unwrap();
+            let mut settings = Settings::load(dir.path()).unwrap();
+            assert!(settings.wrap(), "{before:?}");
+            settings.save_wrap(false);
+            assert_eq!(failure(&mut settings), None);
+            assert_eq!(fs::read_to_string(&path).unwrap(), after);
+            assert!(!Settings::load(dir.path()).unwrap().wrap());
+        }
+    }
+
+    #[test]
+    fn copies_running_at_once_keep_each_others_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("nested");
+        let mut one = Settings::load(&folder).unwrap();
+        let mut other = Settings::load(&folder).unwrap();
+        assert!(!folder.exists(), "reading leaves no trace");
+        one.save_theme(Theme::Dark);
+        other.save_wrap(false);
+        assert_eq!(failure(&mut one), None);
+        assert_eq!(failure(&mut other), None);
+        // An editor does not know about the lock.
+        let path = folder.join(NAME);
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("# by hand\n{text}")).unwrap();
+        one.save_guides(true);
+        assert_eq!(failure(&mut one), None);
+        assert!(one.wrap(), "what is on screen stays as it is");
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# by hand\nversion=1\n"), "{text}");
+        let now = Settings::load(&folder).unwrap();
         assert_eq!(
-            fs::read_to_string(path.join("settings.conf")).unwrap(),
-            "theme=light\n"
+            (now.theme(), now.wrap(), now.guides()),
+            (Some(Theme::Dark), false, true)
         );
     }
+
     #[test]
     fn oversized_updates_and_concurrent_writers_leave_preferences_intact() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.conf");
-        let large = format!("future={}\n", "x".repeat(LIMIT as usize - 8));
+        let path = dir.path().join(NAME);
+        let large = format!("future={}\n", "x".repeat(LIMIT - 8));
         fs::write(&path, &large).unwrap();
         let mut settings = Settings::load(dir.path()).unwrap();
-        assert!(settings.save_theme(Theme::Dark).is_err());
+        settings.save_theme(Theme::Dark);
+        assert!(failure(&mut settings).is_some());
         assert_eq!(fs::read_to_string(&path).unwrap(), large);
         fs::write(&path, "theme=dark\n").unwrap();
         let mut settings = Settings::load(dir.path()).unwrap();
         let _locked = lock(dir.path()).unwrap();
-        assert!(settings.save_theme(Theme::Light).is_err());
+        settings.save_theme(Theme::Light);
+        assert!(failure(&mut settings).unwrap().contains("Another pica"));
         assert_eq!(fs::read_to_string(path).unwrap(), "theme=dark\n");
     }
+
     #[cfg(unix)]
     #[test]
     fn explicitly_readonly_preferences_remain_readonly() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.conf");
+        let path = dir.path().join(NAME);
         fs::write(&path, "theme=dark\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
         let mut settings = Settings::load(dir.path()).unwrap();
-        assert!(settings.save_theme(Theme::Light).is_err());
+        settings.save_theme(Theme::Light);
+        assert_eq!(
+            failure(&mut settings).as_deref(),
+            Some("The file is read-only")
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "theme=dark\n");
         assert!(fs::metadata(path).unwrap().permissions().readonly());
     }
+
     #[test]
-    fn invalid_and_future_settings_are_retained() {
+    fn files_that_are_not_for_this_pica_are_refused_and_retained() {
         let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
         for bytes in [
             b"version=2\n".as_slice(),
-            b"version=1\nversion=1\n",
-            b"bad",
+            b"version=1\nversion=2\n",
             b"theme=\xff",
             b"theme=dark\0",
         ] {
-            fs::write(dir.path().join("settings.conf"), bytes).unwrap();
+            fs::write(&path, "").unwrap();
+            let mut before = Settings::load(dir.path()).unwrap();
+            fs::write(&path, bytes).unwrap();
             assert!(Settings::load(dir.path()).is_err());
-            assert_eq!(fs::read(dir.path().join("settings.conf")).unwrap(), bytes);
+            // Not even by a copy that started when it was fine.
+            before.save_wrap(false);
+            assert!(failure(&mut before).is_some());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
     }
+
+    #[test]
+    fn a_line_that_makes_no_sense_is_named_and_the_others_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        let text = "# fine\nwrap = off\nbad\n = 3\nguides = on\na\u{7}=1\n";
+        fs::write(&path, text).unwrap();
+        let mut settings = Settings::load(dir.path()).unwrap();
+        assert_eq!(
+            settings.mistakes,
+            [3, 4, 6].map(|line| format!("line {line}: expected KEY = VALUE"))
+        );
+        assert!(!settings.wrap() && settings.guides());
+        settings.save_wrap(true);
+        assert_eq!(failure(&mut settings), None);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            text.replace("wrap = off", "wrap = on")
+        );
+    }
+
+    /// As people have it who keep their settings in a repository.
     #[cfg(unix)]
     #[test]
-    fn symlink_preferences_are_never_overwritten() {
+    fn a_linked_settings_file_is_changed_where_it_is_and_stays_linked() {
         let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("other");
-        fs::write(&target, "theme=light\n").unwrap();
-        std::os::unix::fs::symlink(&target, dir.path().join("settings.conf")).unwrap();
-        assert!(Settings::load(dir.path()).is_err());
-        assert_eq!(fs::read_to_string(target).unwrap(), "theme=light\n");
+        let folder = dir.path().join("pica");
+        fs::create_dir(&folder).unwrap();
+        let target = dir.path().join("dotfiles.conf");
+        std::os::unix::fs::symlink("../dotfiles.conf", folder.join(NAME)).unwrap();
+        assert!(Settings::load(&folder).is_err(), "a link to nothing");
+        assert!(!target.exists());
+        fs::write(&target, "# mine\ntheme=light\n").unwrap();
+        let mut settings = Settings::load(&folder).unwrap();
+        assert_eq!(settings.theme(), Some(Theme::Light));
+        settings.save_theme(Theme::Dark);
+        assert_eq!(failure(&mut settings), None);
+        assert!(folder.join(NAME).is_symlink());
+        let expected = format!("# mine\ntheme={}\n", Theme::Dark.id());
+        assert_eq!(fs::read_to_string(&target).unwrap(), expected);
     }
 }

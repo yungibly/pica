@@ -165,6 +165,15 @@ fn read_keys(path: &Path) -> std::io::Result<Option<String>> {
     std::fs::read_to_string(path).map(Some)
 }
 
+/// The first mistake in a file, and how many there are besides.
+fn first_of(name: &str, mistakes: &[String]) -> Option<String> {
+    let first = mistakes.first()?;
+    Some(match mistakes.len() - 1 {
+        0 => format!("{name} {first}"),
+        more => format!("{name} {first}, and {more} more"),
+    })
+}
+
 impl Workspace {
     pub fn enable_state(&mut self, config: &Path, state: &Path, explicit_theme: bool) {
         let mut warnings = Vec::new();
@@ -193,6 +202,7 @@ impl Workspace {
                 if let Some(name) = settings.unknown_theme() {
                     warnings.push(format!("Unknown theme {name:?} in settings.conf"));
                 }
+                warnings.extend(first_of("settings.conf", &settings.mistakes));
                 Some(settings)
             }
             Err(error) => {
@@ -207,13 +217,7 @@ impl Workspace {
             Ok(Some(text)) => {
                 let (bindings, problems) = super::bindings::Bindings::parse(&text);
                 self.bindings = bindings;
-                if let Some(first) = problems.first() {
-                    let more = match problems.len() - 1 {
-                        0 => String::new(),
-                        more => format!(", and {more} more"),
-                    };
-                    warnings.push(format!("keys.conf {first}{more}"));
-                }
+                warnings.extend(first_of("keys.conf", &problems));
             }
             Ok(None) => {}
             Err(error) => warnings.push(format!(
@@ -243,17 +247,28 @@ impl Workspace {
 
     /// Save one setting for the next launch. The choice holds for this one
     /// even when it cannot be saved.
-    pub(super) fn remember(&mut self, save: impl FnOnce(&mut Settings) -> io::Result<()>) {
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(save);
-        if let Some(Err(error)) = result {
-            let reason = crate::file_io::explain(&error);
-            self.editor_mut()
-                .news(format!("Could not save this setting · {reason}"));
+    pub(super) fn remember(&mut self, save: impl FnOnce(&mut Settings)) {
+        if let Some(settings) = self.settings() {
+            save(settings);
+            if cfg!(test) {
+                settings.finish();
+            }
         }
+        self.hear_of_settings();
+    }
+
+    fn settings(&mut self) -> Option<&mut Settings> {
+        self.persistence.as_mut()?.settings.as_mut()
+    }
+
+    /// Say so if a choice could not be saved. Returns whether to redraw.
+    fn hear_of_settings(&mut self) -> bool {
+        let Some(error) = self.settings().and_then(|settings| settings.failure()) else {
+            return false;
+        };
+        self.editor_mut()
+            .news(format!("Could not save this setting · {}", explain(&error)));
+        true
     }
     pub(super) fn persist_theme(&mut self, theme: Theme) {
         self.remember(|settings| settings.save_theme(theme));
@@ -303,7 +318,7 @@ impl Workspace {
         });
         // A file may have been opened with no event, by work in the background,
         // and what was kept for it may have been found since.
-        let idle = self.tick_picker() | self.offer_kept() | idle;
+        let idle = self.tick_picker() | self.offer_kept() | self.hear_of_settings() | idle;
         let due = self.last_tick.elapsed() >= Duration::from_secs(1);
         if !due && !self.has_overtaken_copies() {
             return idle;
@@ -366,6 +381,9 @@ impl Workspace {
 
     /// The user quit: every text was saved or discarded, so no copy stays.
     pub fn finish_state(&mut self) -> io::Result<()> {
+        if let Some(settings) = self.settings() {
+            settings.finish();
+        }
         match self
             .persistence
             .as_mut()
@@ -409,7 +427,11 @@ impl Workspace {
             })
             .map(|(index, tab)| (tab.number as u64, self.name(index), draft(tab)))
             .collect();
-        keeper.close(edits)
+        let result = keeper.close(edits);
+        if let Some(settings) = self.settings() {
+            settings.finish();
+        }
+        result
     }
 }
 
