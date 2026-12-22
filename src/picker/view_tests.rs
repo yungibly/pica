@@ -305,6 +305,51 @@ fn text_mode_groups_hits_by_file_and_enter_opens_at_the_match() {
 }
 
 #[test]
+fn text_is_looked_for_in_the_project_after_a_folder_was_listed() {
+    let dir = small();
+    let mut bench = open(&dir, Mode::Files, &mut Memory::default());
+    // The folder is still being read when the search begins.
+    let pasted = Event::Paste("./docs/".into());
+    bench.picker.handle(pasted, &mut bench.clipboard);
+    bench.key(KeyCode::Tab);
+    bench.ask("osc 52");
+    std::thread::sleep(Duration::from_millis(50));
+    bench.picker.settle();
+    let screen = bench.screen(120, 12);
+    assert!(screen[3].starts_with("▌     2  "), "{screen:?}");
+    assert_eq!(screen[11], root(&dir).to_str().unwrap());
+    let (path, _) = opened(bench.key(KeyCode::Enter));
+    assert_eq!(path, root(&dir).join("src/app.rs"));
+}
+
+#[test]
+fn a_newer_list_of_files_keeps_the_line_selected() {
+    let dir = small();
+    let mut bench = open(&dir, Mode::Text, &mut Memory::default());
+    bench.type_text("osc 52");
+    bench.key(KeyCode::Down);
+    assert!(bench.screen(80, 12)[6].starts_with("▌     1  // Copies"));
+    // Somebody writes files while the list from last time is shown.
+    put(dir.path(), "src/a.rs", "// OSC 52 as well\n", 1);
+    bench.picker.newer = Some(Listing::whole(root(&dir), Default::default()));
+    bench.picker.settle();
+    let screen = bench.screen(80, 14);
+    assert!(screen[2].starts_with("  a.rs  src"), "{screen:?}");
+    assert!(screen[9].starts_with("▌     1  // Copies"), "{screen:?}");
+    // Whoever has not chosen a line stays at the first.
+    bench.ask("osc 52");
+    put(dir.path(), "src/b.rs", "// OSC 52 too\n", 0);
+    bench.picker.newer = Some(Listing::whole(root(&dir), Default::default()));
+    bench.picker.settle();
+    let screen = bench.screen(80, 14);
+    assert!(screen[2].starts_with("  b.rs  src"), "{screen:?}");
+    assert!(
+        screen[3].starts_with("▌     1  // OSC 52 too"),
+        "{screen:?}"
+    );
+}
+
+#[test]
 fn a_text_search_that_takes_long_says_so_until_it_ends() {
     let dir = small();
     let mut bench = open(&dir, Mode::Text, &mut Memory::default());
