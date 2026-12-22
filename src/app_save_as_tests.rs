@@ -430,9 +430,8 @@ fn tab_completes_the_path_and_lists_what_it_cannot_decide() {
     press(&mut app, KeyCode::Tab);
     assert_eq!(field(&app), format!("{root}/plan.md"));
     let text = screen(&mut app, 100, 24);
-    assert!(text.contains("Tab completes names."), "{text}");
     assert!(
-        text.contains(" ⏎ Save   Tab Complete   Esc Cancel"),
+        text.contains(" tab complete · ⏎ save · esc cancel "),
         "{text}"
     );
     key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);

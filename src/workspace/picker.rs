@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) enum Action {
     None,
@@ -31,7 +32,6 @@ pub(super) struct Picker {
     ready: bool,
     hits: Vec<(Rect, usize)>,
     fuzzy: bool,
-    details: bool,
     empty_message: &'static str,
     search_names: Vec<String>,
 }
@@ -51,14 +51,12 @@ impl Picker {
             ready: false,
             hits: vec![],
             fuzzy: false,
-            details: false,
             empty_message: "No matches",
             search_names: vec![],
         }
     }
     pub fn navigation(mut self) -> Self {
         self.fuzzy = true;
-        self.details = true;
         self
     }
     pub fn empty_message(mut self, message: &'static str) -> Self {
@@ -200,37 +198,30 @@ impl Picker {
             width,
             height,
         );
-        let count = format!("{}/{}", matches.len(), self.entries.len());
+        let count = ui::count(matches.len(), self.entries.len());
         let inner = ui::panel(frame, rect, self.title, Some(&count));
         let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
         let caret = ui::prompt(frame, field, &self.query, "Type to filter…");
         frame.set_cursor_position(caret);
         ui::divider(frame, rect, rect.y + 2);
-        // The selected entry's full detail rides on the divider.
-        if self.details
-            && let Some(&index) = matches.get(self.selected)
-            && !self.entries[index].1.is_empty()
-        {
-            let detail = format!(
-                " {} ",
-                ui::clipped_suffix(&self.entries[index].1, usize::from(width - 8))
-            );
-            frame
-                .buffer_mut()
-                .set_string(rect.x + 2, rect.y + 2, detail, ui::muted());
-        }
         let available = usize::from(height - 4);
         let first = self.selected.saturating_sub(available.saturating_sub(1));
         let query = self.query.text().to_owned();
         for (row, &index) in matches.iter().skip(first).take(available).enumerate() {
             let row_rect = Rect::new(inner.x, rect.y + 3 + row as u16, inner.width, 1);
             let (name, hint) = &self.entries[index];
-            let hint = if self.details { "" } else { hint.as_str() };
+            // A path keeps its end, which tells it from the others.
+            let room = usize::from(inner.width).saturating_sub(name.width() + 5);
+            let hint = if room < 12 && hint.width() > room {
+                String::new()
+            } else {
+                ui::clipped_suffix(hint, room)
+            };
             ui::item(
                 frame,
                 row_rect,
                 name,
-                hint,
+                &hint,
                 first + row == self.selected,
                 &query,
             );
@@ -259,7 +250,6 @@ impl Picker {
 mod tests {
     use super::*;
     use crate::ui::clipped_suffix;
-    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn long_path_details_keep_the_distinguishing_tail_on_grapheme_boundaries() {

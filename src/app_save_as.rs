@@ -427,13 +427,27 @@ impl App {
             state.question_visible.set(shown);
             return;
         }
-        // The field, then two rows that say what Tab found or what went
-        // wrong, so the dialog keeps its size while the path is typed.
-        let Some(area) = ui::dialog_frame(
+        // What Tab found or what went wrong, in at most two rows.
+        let room = usize::from(frame.area().width.min(82)).saturating_sub(8);
+        let note = if !state.problem.is_empty() {
+            Some(Span::styled(
+                safe_text(&state.problem),
+                ui::surface().fg(colors.warning),
+            ))
+        } else {
+            match &state.completions {
+                Completions::Quiet => None,
+                Completions::NoMatch => Some("No name here starts like that.".to_owned()),
+                Completions::Several(names) => Some(listed(names, room * 2)),
+            }
+            .map(|text| Span::styled(text, ui::muted()))
+        }
+        .map(Line::from);
+        let Some(area) = ui::field_frame(
             frame,
             "Save as",
-            |_| 3,
-            &[("⏎", "Save"), ("Tab", "Complete"), ("Esc", "Cancel")],
+            note.as_ref(),
+            "tab complete · ⏎ save · esc cancel",
             78,
         ) else {
             return;
@@ -447,30 +461,14 @@ impl App {
             true,
             None,
         );
-        let room = usize::from(area.width);
-        let note = if !state.problem.is_empty() {
-            Span::styled(safe_text(&state.problem), ui::surface().fg(colors.warning))
-        } else {
-            let text = match &state.completions {
-                Completions::Quiet => {
-                    "Tab completes names. An existing file asks before it is replaced.".to_owned()
-                }
-                Completions::NoMatch => "No name here starts like that.".to_owned(),
-                Completions::Several(names) => listed(names, room * 2),
-            };
-            Span::styled(text, ui::muted())
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(note))
-                .wrap(ratatui::widgets::Wrap { trim: false })
-                .style(ui::surface()),
-            Rect::new(
-                area.x,
-                area.y + 1,
-                area.width,
-                area.height.saturating_sub(1),
-            ),
-        );
+        if let Some(note) = note {
+            frame.render_widget(
+                Paragraph::new(note)
+                    .wrap(ratatui::widgets::Wrap { trim: true })
+                    .style(ui::surface()),
+                Rect::new(area.x, area.y + 1, area.width, area.height - 1),
+            );
+        }
     }
 }
 

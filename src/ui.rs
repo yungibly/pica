@@ -24,8 +24,24 @@ pub fn muted() -> Style {
     theme::dim()
 }
 
-/// Clear `area` and frame it; returns the inner area.
+/// How many of a list's entries are left, for its frame.
+pub fn count(shown: usize, all: usize) -> String {
+    if shown == all {
+        all.to_string()
+    } else {
+        format!("{shown} of {all}")
+    }
+}
+
+/// Clear `area` and frame it; returns the inner area. Where only slivers of
+/// the page would show beside it, they are cleared too.
 pub fn panel(frame: &mut Frame, area: Rect, title: &str, count: Option<&str>) -> Rect {
+    let window = frame.area();
+    if area.x.saturating_sub(window.x) < 4 {
+        let band = Rect::new(window.x, area.y, window.width, area.height).intersection(window);
+        frame.render_widget(Clear, band);
+        frame.buffer_mut().set_style(band, surface());
+    }
     frame.render_widget(Clear, area);
     let mut block = Block::default()
         .borders(Borders::ALL)
@@ -350,41 +366,41 @@ pub fn dialog(
     true
 }
 
-/// The frame and keys of a centered dialog whose body takes `rows` rows at
-/// a given width. Returns the body's area for the caller to fill, or `None`
-/// when the dialog does not fit and a resize notice stands in for it.
-pub fn dialog_frame(
+/// The frame of a dialog around one field, with room for `note` below it.
+/// The field stays where it is when a note comes or goes. Returns the area
+/// for both, or `None` when the dialog does not fit and a resize notice
+/// stands in for it.
+pub fn field_frame(
     frame: &mut Frame,
     title: &str,
-    rows: impl FnOnce(usize) -> u16,
-    keys_row: &[(&str, &str)],
+    note: Option<&Line>,
+    footer: &str,
     max_width: u16,
 ) -> Option<Rect> {
+    /// Rows a note may take.
+    const MOST: u16 = 2;
     let area = frame.area();
     if !dialog_fits(area) {
         resize_notice(frame);
         return None;
     }
     let width = area.width.saturating_sub(4).min(max_width);
-    let inner_width = usize::from(width.saturating_sub(4)).max(1);
-    let height = (rows(inner_width) + 5).min(area.height.saturating_sub(2));
+    let rows = note.map_or(0, |note| {
+        wrapped_rows(std::slice::from_ref(note), width - 4).min(MOST)
+    });
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 3,
+        area.y + (area.height - 3 - MOST) / 3,
         width,
-        height,
+        3 + rows,
     );
     let inner = panel(frame, rect, title, None);
-    keys(
-        frame,
-        Rect::new(inner.x + 1, inner.bottom() - 1, inner.width - 2, 1),
-        keys_row,
-    );
+    hints(frame, rect, footer);
     Some(Rect::new(
         inner.x + 1,
-        inner.y + 1,
+        inner.y,
         inner.width - 2,
-        inner.height.saturating_sub(3),
+        inner.height,
     ))
 }
 
@@ -498,6 +514,27 @@ mod tests {
             }
         }
         crate::theme::set_theme(crate::theme::Theme::Terminal);
+    }
+
+    #[test]
+    fn no_slivers_of_the_page_show_beside_a_panel() {
+        use ratatui::{Terminal, backend::TestBackend};
+        for (window, beside) in [(80, " "), (100, "x")] {
+            let mut terminal = Terminal::new(TestBackend::new(window, 9)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let page = vec![Line::from("x".repeat(usize::from(window))); 9];
+                    frame.render_widget(ratatui::widgets::Paragraph::new(page), frame.area());
+                    panel(frame, Rect::new((window - 76) / 2, 3, 76, 4), "List", None);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            for y in 0..9 {
+                let expected = if (3..7).contains(&y) { beside } else { "x" };
+                assert_eq!(buffer[(0, y)].symbol(), expected);
+                assert_eq!(buffer[(window - 1, y)].symbol(), expected);
+            }
+        }
     }
 
     #[test]
