@@ -31,9 +31,9 @@ Options:
   -V, --version           Show the version
 
 Keys, as in micro (Ctrl+G lists them all):
-  Ctrl+S  Save              Ctrl+O  Open              Ctrl+Q  Close tab, quit
+  Ctrl+S  Save              Ctrl+P  Open              Ctrl+Q  Close tab, quit
   Ctrl+E  Commands          Ctrl+G  Help              Ctrl+L  Go to line
-  Ctrl+F  Find              Ctrl+N  Next match        Ctrl+P  Previous match
+  Ctrl+F  Find              F3      Next match        Shift+F3 Previous match
   Ctrl+Z  Undo              Ctrl+Y  Redo              Ctrl+A  Select all
   Ctrl+C  Copy              Ctrl+X  Cut               Ctrl+V  Paste
   Ctrl+K  Cut line          Ctrl+D  Duplicate         Ctrl+/  Comment

@@ -195,10 +195,6 @@ def protocol(session):
     session.key("Shift+F3")
     expect_match(session, 2, "Legacy previous binding remains usable")
     session.capture("03-legacy-previous-fallback")
-    session.key("Ctrl+n")
-    expect_match(session, 3, "Ctrl+N selects the next match, as in micro")
-    session.key("Ctrl+p")
-    expect_match(session, 2, "Ctrl+P selects the previous match, as in micro")
 
 
 def unicode_and_edits(session):
