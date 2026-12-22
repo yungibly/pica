@@ -214,6 +214,7 @@ impl Workspace {
     pub fn patience(&self) -> Duration {
         match &self.files.picker {
             Some(picker) if picker.busy() => Duration::from_millis(10),
+            None if self.awaits_kept() => Duration::from_millis(10),
             _ => Duration::from_millis(200),
         }
     }
