@@ -23,8 +23,9 @@ const WORD: i32 = 8;
 const HUMP: i32 = 7;
 /// Any letter right after another that matched.
 const RUN: i32 = 4;
-const GAP: i32 = -3;
-const WIDER_GAP: i32 = -1;
+/// Letters skipped cost this much each, and nothing after the last: where
+/// the next word begins matters, not how long this one is.
+const GAP: [i32; 4] = [-3, -1, -1, -1];
 
 /// A word matched perfectly in the name.
 const FULL: i32 = 1000;
@@ -34,7 +35,9 @@ const FOLDER: i32 = 800;
 const EXTRA_LETTER: i32 = 250;
 const SWAPPED: i32 = 120;
 /// Slips are looked for when nothing matches better than this.
-const GOOD: i32 = 620;
+const GOOD: i32 = 850;
+/// A slip that leads to a match worse than this was no slip.
+const DOUBTFUL: i32 = 400;
 /// Next to a match worth ten, one worth less than this is noise.
 const NOISE: i32 = 6;
 
@@ -219,8 +222,17 @@ struct Cell {
     run: i32,
     /// The best of `here` and of matching it earlier, less the gap since.
     best: i32,
+    /// Letters skipped since the match `best` counts.
+    skipped: usize,
     /// Whether `here` runs on from the letter before.
     joined: bool,
+}
+
+impl Cell {
+    /// `best`, had one more letter been skipped.
+    fn waited(self) -> i32 {
+        self.best + GAP.get(self.skipped).copied().unwrap_or(0)
+    }
 }
 
 const NEVER: i32 = i32::MIN / 2;
@@ -258,13 +270,12 @@ fn align(
         here: NEVER,
         run: 0,
         best: NEVER,
+        skipped: 0,
         joined: false,
     };
     cells.clear();
     cells.resize(width * word.len(), empty);
     for (row, wanted) in word.iter().enumerate() {
-        // Whether the last match of this letter was more than one place ago.
-        let mut open = false;
         for column in row..width {
             let at = first + column;
             let mut cell = empty;
@@ -279,12 +290,7 @@ fn align(
                 let mut parted = NEVER;
                 if column >= 2 {
                     let earlier = cells[(row - 1) * width + column - 2];
-                    let gap = if earlier.best == earlier.here {
-                        GAP
-                    } else {
-                        WIDER_GAP
-                    };
-                    parted = earlier.best + gap + LETTER + bonus[at];
+                    parted = earlier.waited() + LETTER + bonus[at];
                 }
                 cell.joined = joined >= parted;
                 (cell.here, cell.run) = if cell.joined {
@@ -294,11 +300,14 @@ fn align(
                 };
             }
             if column > row {
-                let left = cells[row * width + column - 1].best;
-                cell.best = left + if open { WIDER_GAP } else { GAP };
+                let left = cells[row * width + column - 1];
+                cell.best = left.waited();
+                cell.skipped = left.skipped + 1;
             }
-            open = cell.here < cell.best;
-            cell.best = cell.best.max(cell.here);
+            if cell.here >= cell.best {
+                cell.best = cell.here;
+                cell.skipped = 0;
+            }
             cells[row * width + column] = cell;
         }
     }
@@ -406,7 +415,7 @@ fn score(file: &File, query: &Query, forgiving: bool, desk: &mut Desk) -> Option
                 let slipped = desk
                     .score(letters, word.slash, None)
                     .map(|score| score - cost);
-                best = best.max(slipped.filter(|score| *score >= GOOD / 2));
+                best = best.max(slipped.filter(|score| *score >= DOUBTFUL));
             }
         }
         total += best?;
@@ -454,10 +463,17 @@ pub fn rank(
 ) -> Vec<u32> {
     let mut found = matches(files, query, false);
     let best = |found: &[(i32, u32)]| found.iter().map(|(score, _)| *score).max();
-    if best(&found).is_none_or(|best| best < GOOD)
-        && query.words.iter().any(|word| !word.slips.is_empty())
-    {
-        found = matches(files, query, true);
+    let typed = best(&found).unwrap_or(0);
+    if typed < GOOD && query.words.iter().any(|word| !word.slips.is_empty()) {
+        // A slip is assumed only where it explains what was typed better
+        // than taking it at its word.
+        found.extend(
+            matches(files, query, true)
+                .into_iter()
+                .filter(|(score, _)| *score > typed),
+        );
+        found.sort_unstable_by_key(|(score, file)| (*file, std::cmp::Reverse(*score)));
+        found.dedup_by_key(|(_, file)| *file);
     }
     let Some(best) = best(&found) else {
         return vec![];

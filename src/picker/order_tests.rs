@@ -79,7 +79,7 @@ fn the_file_in_front_of_the_user_is_never_first() {
         [1, 0, 2, 3]
     );
     // The only file there is.
-    assert_eq!(before_typing(&[0], &[0], &signals, Some(0)), [0]);
+    assert_eq!(before_typing(&[0], &[0], &HashMap::new(), Some(0)), [0]);
     let mut found = [5, 6];
     yield_first(&mut found, Some(5));
     assert_eq!(found, [6, 5]);

@@ -1,5 +1,4 @@
-//! Ranked, case-insensitive subsequence matching for navigation pickers
-//! and the file browser.
+//! Ranked, case-insensitive subsequence matching for navigation pickers.
 
 pub(crate) fn ranked<'a>(
     entries: impl IntoIterator<Item = (&'a str, &'a str)>,

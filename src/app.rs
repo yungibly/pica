@@ -657,6 +657,11 @@ impl App {
         self.message_origin = MessageOrigin::General;
     }
 
+    /// What the bottom line has to say, if anything.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Show a notice that the next keypress, paste or click clears. It never
     /// replaces a problem that is still showing.
     pub(crate) fn inform(&mut self, message: impl Into<String>) {

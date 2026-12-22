@@ -55,9 +55,10 @@ pub(super) enum Command {
     TabWidth,
     Reload,
     Recover,
+    Start,
 }
 impl Command {
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::New,
         Self::Open,
         Self::FindInFiles,
@@ -102,6 +103,7 @@ impl Command {
         Self::TabWidth,
         Self::Reload,
         Self::Recover,
+        Self::Start,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -149,6 +151,7 @@ impl Command {
             Self::TabWidth => "Tab width…",
             Self::Reload => "Reload file from disk",
             Self::Recover => "Recover documents…",
+            Self::Start => "Start with the picker or a blank page",
         }
     }
     /// The name `keys.conf` binds a key to. Names are part of that file's
@@ -199,6 +202,7 @@ impl Command {
             Self::TabWidth => "tab-width",
             Self::Reload => "reload",
             Self::Recover => "recover-documents",
+            Self::Start => "toggle-start",
         }
     }
     /// The primary key, if any. Ctrl+R names whichever toggle it performs in

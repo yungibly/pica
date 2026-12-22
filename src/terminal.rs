@@ -156,7 +156,7 @@ pub fn run(app: &mut App) -> io::Result<()> {
             execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
         }
         redraw = false;
-        if event::poll(std::time::Duration::from_millis(200))? {
+        if event::poll(app.patience())? {
             app.handle_event(event::read()?);
             redraw = true;
         }

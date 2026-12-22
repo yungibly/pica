@@ -1,8 +1,8 @@
 //! Following links. Only an explicit request gets here: the command, its
 //! key, or Ctrl+click. `links::classify` decides what a destination is; web
 //! and mail addresses go to the platform's opener, local text files open in
-//! a tab, folders in the file browser, and `#fragments` go to a heading.
-use super::{Browser, Workspace, safe_text};
+//! a tab, folders in the picker, and `#fragments` go to a heading.
+use super::{Workspace, safe_text};
 use crate::links::{self, Target};
 use std::{fs, io, path::PathBuf};
 
@@ -35,7 +35,7 @@ impl Workspace {
     }
 
     /// A link to a local path: a text file opens in a tab, or comes to the
-    /// front if it is open already; a folder opens the file browser there.
+    /// front if it is open already; a folder opens the picker there.
     /// Nothing is created, and nothing but a regular file is read. Each
     /// answer leads with what happened, since a long path may be cut short.
     fn open_linked_file(&mut self, path: PathBuf, fragment: Option<String>) {
@@ -55,18 +55,12 @@ impl Workspace {
             }
         };
         if kind.is_dir() {
-            self.editor_mut().deactivate();
-            match Browser::new(path) {
-                Ok(browser) => self.browser = Some(browser),
-                Err(error) => {
-                    let problem = crate::file_io::explain(&error);
-                    self.editor_mut().inform(format!(
-                        "Cannot open the linked folder: {problem} · {shown}"
-                    ));
-                }
+            if let Err(error) = self.open_files_in(&path) {
+                let problem = crate::file_io::explain(&error);
+                self.editor_mut().inform(format!(
+                    "Cannot open the linked folder: {problem} · {shown}"
+                ));
             }
-            self.tab_hits.clear();
-            self.sidebar.invalidate();
             return;
         }
         if !kind.is_file() {

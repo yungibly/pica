@@ -1,5 +1,4 @@
 mod app;
-mod browser;
 mod cli;
 mod clipboard;
 mod file_io;
@@ -78,6 +77,7 @@ fn run() -> io::Result<()> {
         read_stdin = true;
         items.push(workspace::Launch::Piped(stdin_text()?, options.position));
     }
+    let alone = items.is_empty();
     let mut app = workspace::Workspace::launch(items)?;
     if options.source {
         app.show_source();
@@ -86,6 +86,7 @@ fn run() -> io::Result<()> {
         app.set_wrap(false);
     }
     if options.snapshot {
+        app.begin(false);
         print!(
             "{}",
             simulation::snapshot(&mut app, options.size.0, options.size.1)?
@@ -115,6 +116,7 @@ fn run() -> io::Result<()> {
             Err(error) => app.editor_mut().set_message(error.to_string()),
         }
     }
+    app.begin(alone);
     terminal::run(&mut app)
 }
 

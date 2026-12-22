@@ -48,7 +48,7 @@ fn edits_are_changes_newest_first_and_old_or_future_files_are_not() {
 fn a_fresh_clone_has_no_changes_until_somebody_makes_one() {
     // The clone was logged ten minutes ago; writing its files took a while.
     let mut ages: Vec<(String, i64)> = (0..6)
-        .map(|index| (format!("src/{index}.rs"), 10 * MINUTE - index * 900))
+        .map(|index| (format!("src/{index}.rs"), 10 * MINUTE - index * 400))
         .collect();
     let clone = log(&[("0", "a", 10 * MINUTE, "clone: from https://example.com/x")]);
     let build = |ages: &[(String, i64)]| {

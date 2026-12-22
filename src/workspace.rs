@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod answer_tests;
 mod bindings;
+mod files;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
@@ -20,7 +21,6 @@ use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
 use crate::{
     app::App,
-    browser::{Action as BrowserAction, Browser},
     clipboard::Clipboard,
     projection::safe_text,
 };
@@ -176,7 +176,7 @@ pub struct Workspace {
     next_number: usize,
     clipboard: Clipboard,
     pending: Option<Pending>,
-    browser: Option<Browser>,
+    files: files::Files,
     tab_hits: Vec<(Rect, tabs::Target)>,
     sidebar: Sidebar,
     palette: Option<Palette>,
@@ -222,7 +222,7 @@ impl Workspace {
             next_number: 2,
             clipboard: Clipboard::internal(),
             pending: None,
-            browser: None,
+            files: files::Files::default(),
             tab_hits: vec![],
             sidebar: Sidebar::default(),
             palette: None,
@@ -254,8 +254,8 @@ impl Workspace {
     }
 
     /// Open command-line arguments in order, the first one active. Files at
-    /// the same path share one tab; a folder opens the browser there; piped
-    /// text becomes an unsaved buffer. Positions are 1-based line and column.
+    /// the same path share one tab; a folder is where the picker will look;
+    /// piped text becomes an unsaved buffer. Positions are 1-based line and column.
     pub fn launch(items: Vec<Launch>) -> io::Result<Self> {
         let mut workspace = Self::open(None)?;
         workspace.tabs.clear();
@@ -317,7 +317,7 @@ impl Workspace {
             workspace.next_number += 1;
         }
         if let Some(directory) = directory {
-            workspace.browser = Some(Browser::new(directory)?);
+            workspace.files.give(&directory);
         }
         Ok(workspace)
     }
@@ -369,47 +369,17 @@ impl Workspace {
         self.sidebar.invalidate();
     }
 
-    /// Ctrl+P and Ctrl+O, and the command behind them: choose a file. The
-    /// picker's files view belongs here; until it exists, the file browser.
-    fn open_files(&mut self) {
-        self.open_browser();
-    }
-
-    /// Ctrl+Shift+F, and the command behind it: find text in the project's
-    /// files. The picker's text view belongs here; until it exists, the
-    /// file browser.
-    fn open_text_search(&mut self) {
-        self.open_browser();
-    }
-
-    fn open_browser(&mut self) {
-        self.editor_mut().deactivate();
-        let directory = self
-            .editor()
-            .path()
-            .and_then(Path::parent)
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(Path::to_owned)
-            .unwrap_or_else(|| PathBuf::from("."));
-        match Browser::new(directory) {
-            Ok(browser) => self.browser = Some(browser),
-            Err(error) => {
-                let problem = crate::file_io::explain(&error);
-                self.editor_mut()
-                    .set_message(format!("Cannot open the folder: {problem}"));
-            }
-        }
-        self.tab_hits.clear();
-        self.sidebar.invalidate();
-    }
-
     fn open_path(&mut self, path: PathBuf) -> io::Result<()> {
         if let Some(index) = self.same_open_path(&path, None)? {
             self.switch(index);
+            self.note_opened(&path_identity(&path)?);
             return Ok(());
         }
         let editor = App::open_bounded(path, 8 * 1024 * 1024)?;
         let identity = editor.path().map(path_identity).transpose()?;
+        if let Some(identity) = &identity {
+            self.note_opened(identity);
+        }
         self.editor_mut().deactivate();
         self.tabs.push(Tab {
             editor,
@@ -774,6 +744,10 @@ impl Workspace {
                 self.open_recovery();
                 return;
             }
+            Command::Start => {
+                self.toggle_start();
+                return;
+            }
         };
         self.send(code, modifiers);
     }
@@ -1066,7 +1040,7 @@ impl Workspace {
                         | KeyCode::Delete
                         | KeyCode::Tab
                 )
-                && self.browser.is_none()
+                && self.files.picker.is_none()
                 && self.palette.is_none()
                 && self.choice.is_none()
                 && self.pending.is_none()
@@ -1106,36 +1080,8 @@ impl Workspace {
             }
             return;
         }
-        if self.browser.is_some()
-            && matches!(&event, Event::Key(key) if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q'))
-        {
-            // Ctrl+Q closes what is in front. Behind a browser opened from a
-            // directory argument or an empty tab, there is nothing left.
-            self.browser = None;
-            self.tab_hits.clear();
-            self.sidebar.invalidate();
-            let editor = self.editor();
-            if self.tabs.len() == 1
-                && editor.path().is_none()
-                && editor.document.text().is_empty()
-                && !editor.document.is_dirty()
-            {
-                self.should_exit = true;
-            }
-            return;
-        }
-        if let Some(browser) = &mut self.browser {
-            let action = browser.handle_event(event, &mut self.clipboard);
-            match action {
-                BrowserAction::Close => self.browser = None,
-                BrowserAction::Open(path) => match self.open_path(path) {
-                    Ok(()) => self.browser = None,
-                    Err(error) => self.browser.as_mut().unwrap().set_error(error),
-                },
-                BrowserAction::None => {}
-            }
-            self.tab_hits.clear();
-            self.sidebar.invalidate();
+        if self.files.picker.is_some() {
+            self.picker_event(event);
             return;
         }
         if let Some(body) = self.unsaved_question() {
@@ -1192,7 +1138,7 @@ impl Workspace {
             return;
         }
         // The user's own keys come before the defaults, wherever commands
-        // are available: not in the palette, pickers, the browser or prompts.
+        // are available: not in the palette, the pickers or prompts.
         if !self.synthetic
             && self.editor().workspace_commands_allowed()
             && let Event::Key(key) = &event
@@ -1405,7 +1351,7 @@ impl Workspace {
         self.tabs[self.active]
             .editor
             .workspace_event(event, &mut self.clipboard);
-        // Ctrl+click on a link: following it may open a tab or the browser.
+        // Ctrl+click on a link: following it may open a tab or the picker.
         if let Some(destination) = self.editor_mut().link_request.take() {
             self.open_link(&destination);
         }
@@ -1512,9 +1458,11 @@ impl Workspace {
         let area = frame.area();
         self.area = area;
         self.layout_valid = true;
+        if self.draw_picker(frame) {
+            return;
+        }
         let sidebar_visible = self.update_outline();
-        let show_cursor = self.browser.is_none()
-            && self.palette.is_none()
+        let show_cursor = self.palette.is_none()
             && self.choice.is_none()
             && !self.sidebar.focused
             && self.pending.as_ref().is_none_or(|p| p.saving);
@@ -1590,9 +1538,6 @@ impl Workspace {
                 UNSAVED_KEYS,
                 UNSAVED_WIDTH,
             );
-        }
-        if let Some(browser) = &mut self.browser {
-            browser.draw(frame);
         }
         if let Some(palette) = &mut self.palette {
             palette.draw(frame);
