@@ -1,4 +1,5 @@
 use crate::{
+    closing,
     terminal_colors::{Colors, truecolor},
     theme,
     workspace::Workspace as App,
@@ -142,15 +143,51 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(app: &mut App) -> io::Result<()> {
+/// Edit until the user quits or the window closes. Quitting leaves nothing
+/// behind; a closed window keeps the unsaved edits to files, and only those.
+/// Returns whether the user quit.
+pub fn run(app: &mut App) -> io::Result<bool> {
     let guard = TerminalGuard::new();
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
-    let env = |name: &str| std::env::var(name).ok();
     let mut colors = Colors::new(env);
+    let result = edit(app, &mut terminal, &mut colors);
+    if app.should_exit {
+        let finished = app.finish_state();
+        // Answers still on their way would land in the shell.
+        while let Some(wait) = colors.farewell(Instant::now())
+            && matches!(event::poll(wait), Ok(true))
+            && let Ok(event) = event::read()
+        {
+            colors.take(event, Instant::now());
+        }
+        finished?;
+        return Ok(true);
+    }
+    match result {
+        Err(error) if !closing::lost(&error) => Err(error),
+        _ => {
+            // Dropping it would show the cursor, which the guard does too,
+            // and would panic where standard error went with the terminal.
+            std::mem::forget(terminal);
+            app.close_window()?;
+            Ok(false)
+        }
+    }
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+fn edit(
+    app: &mut App,
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    colors: &mut Colors,
+) -> io::Result<()> {
     let mut redraw = true;
-    while !app.should_exit {
+    while !app.should_exit && !closing::closing() {
         if redraw {
             // Present each frame atomically where the terminal supports it.
             queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
@@ -166,6 +203,9 @@ pub fn run(app: &mut App) -> io::Result<()> {
             Write::flush(output)?;
         }
         redraw = false;
+        // With `use-dev-tty`, a closed terminal ends this wait. Crossterm's
+        // default reader would try to read it forever. A wait of zero reads
+        // nothing at all, and `patience` never asks for one.
         let patience = colors.patience(Duration::from_millis(200), Instant::now());
         let events = if event::poll(patience)? {
             colors.take(event::read()?, Instant::now())
@@ -181,18 +221,28 @@ pub fn run(app: &mut App) -> io::Result<()> {
         if let Some(report) = colors.report() {
             redraw |= theme::set_reported(Some(report), truecolor(env));
         }
-        redraw |= app.tick();
+        if closing::closing() {
+            catch_up(app, colors);
+        } else {
+            redraw |= app.tick();
+        }
     }
-    let finished = app.finish_state();
-    // Answers still on their way would land in the shell. A terminal that is
-    // gone has none, and is no reason to report anything.
-    while let Some(wait) = colors.farewell(Instant::now())
-        && matches!(event::poll(wait), Ok(true))
+    Ok(())
+}
+
+/// What was typed before the window closed still counts, if it is here. An
+/// answer about colors is still not typing.
+fn catch_up(app: &mut App, colors: &mut Colors) {
+    let end = Instant::now() + Duration::from_millis(50);
+    while !app.should_exit
+        && Instant::now() < end
+        && event::poll(Duration::from_millis(1)).unwrap_or(false)
         && let Ok(event) = event::read()
     {
-        colors.take(event, Instant::now());
+        for event in colors.take(event, Instant::now()) {
+            app.handle_event(event);
+        }
     }
-    finished
 }
 
 #[cfg(all(test, unix))]

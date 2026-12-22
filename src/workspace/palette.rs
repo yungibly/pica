@@ -152,7 +152,7 @@ impl Command {
             Self::Indentation => "Indentation: tabs or spaces…",
             Self::TabWidth => "Tab width…",
             Self::Reload => "Reload file from disk",
-            Self::Recover => "Recover documents…",
+            Self::Recover => "Recover lost text…",
         }
     }
     /// The name `keys.conf` binds a key to. Names are part of that file's

@@ -154,10 +154,13 @@ impl Colors {
         self.ready.take()
     }
 
-    /// How long the caller may wait for input before calling `expire`.
+    /// How long the caller may wait for input before calling `expire`. Never
+    /// zero: what has already arrived is to be read before giving up on it.
     pub fn patience(&self, most: Duration, now: Instant) -> Duration {
-        self.deadline()
-            .map_or(most, |at| at.saturating_duration_since(now).min(most))
+        let least = Duration::from_millis(1);
+        self.deadline().map_or(most, |at| {
+            at.saturating_duration_since(now).max(least).min(most)
+        })
     }
 
     /// How long to stay for answers when quitting, if any are outstanding.

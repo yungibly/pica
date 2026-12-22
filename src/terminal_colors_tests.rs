@@ -209,6 +209,19 @@ fn a_terminal_without_a_palette_still_reports_its_page() {
 }
 
 #[test]
+fn a_late_look_at_the_input_still_reads_what_is_there() {
+    let start = Instant::now();
+    let mut colors = asked(start);
+    assert_eq!(feed(&mut colors, "\x1b]1", start), []);
+    // However long the last frame took, input is looked for once more.
+    let wait = colors.patience(Duration::from_millis(200), start + GAP * 3);
+    assert_eq!(wait, Duration::from_millis(1));
+    let rest = "1;rgb:0/0/0\x07\x1b]10;rgb:f/f/f\x07";
+    assert_eq!(feed(&mut colors, rest, start + GAP * 3), []);
+    assert!(colors.report().is_some());
+}
+
+#[test]
 fn truecolor_needs_a_sign() {
     let detect = |pairs: &[(&str, &str)]| {
         let pairs: Vec<(String, String)> = pairs
