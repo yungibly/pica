@@ -84,12 +84,16 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
     let field = Rect::new(row.x + 2, row.y, row.width - 2, 1);
     let text = query.text();
     let caret = query.selection().head;
-    let mut start = 0;
-    while UnicodeWidthStr::width(&text[start..caret]) >= usize::from(field.width).max(1) {
-        let Some(grapheme) = text[start..caret].graphemes(true).next() else {
+    let cells = |grapheme: &str| UnicodeWidthStr::width(safe_text(grapheme).as_str()).max(1);
+    // As much of the text before the caret as fits with it, found from the
+    // caret back: the text may be long.
+    let (mut start, mut before) = (caret, 0);
+    for (index, grapheme) in text[..caret].grapheme_indices(true).rev() {
+        let wider = before + cells(grapheme);
+        if wider >= usize::from(field.width) {
             break;
-        };
-        start += grapheme.len();
+        }
+        (start, before) = (index, wider);
     }
     if text.is_empty() {
         buffer.set_stringn(
@@ -104,7 +108,7 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
         let mut column = field.x;
         for (index, grapheme) in text[start..].grapheme_indices(true) {
             let shown = safe_text(grapheme);
-            let width = UnicodeWidthStr::width(shown.as_str()).max(1) as u16;
+            let width = cells(grapheme) as u16;
             if column + width > field.right() {
                 break;
             }
@@ -118,11 +122,7 @@ pub fn prompt(frame: &mut Frame, row: Rect, query: &Document, placeholder: &str)
             column += width;
         }
     }
-    let caret_column = UnicodeWidthStr::width(&text[start..caret]) as u16;
-    (
-        field.x + caret_column.min(field.width.saturating_sub(1)),
-        field.y,
-    )
+    (field.x + before as u16, field.y)
 }
 
 /// The surface of a list row, with the accent bar when it is selected.
@@ -473,6 +473,36 @@ mod tests {
         assert_eq!(marks("Save as…", "SAVE"), "^^^^    ");
         assert_eq!(marks("Save", "zz"), "    ");
         assert_eq!(marks("界面", "面"), " ^");
+    }
+
+    #[test]
+    fn a_huge_paste_in_a_prompt_costs_no_more_than_what_is_shown() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let draw = |query: &Document| {
+            let mut terminal = Terminal::new(TestBackend::new(12, 1)).unwrap();
+            let mut caret = (0, 0);
+            terminal
+                .draw(|frame| caret = prompt(frame, frame.area(), query, ""))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (2..12).map(|x| buffer[(x, 0)].symbol()).collect();
+            (row, caret.0 - 2)
+        };
+        let query = |text: &str| {
+            let mut query = Document::new(text);
+            query.set_caret(text.len()).unwrap();
+            query
+        };
+        assert_eq!(draw(&query("abc")), ("abc       ".into(), 3));
+        assert_eq!(draw(&query("abcdefghijkl")), ("defghijkl ".into(), 9));
+        // The caret is after what is drawn, also of what has no width.
+        let (row, caret) = draw(&query("a\u{200b}b"));
+        assert_eq!(row.trim_end().chars().count(), usize::from(caret));
+        let long = query(&"pasted text ".repeat(20_000));
+        let spent = crate::cpu_time::spent(|| {
+            assert_eq!(draw(&long), ("ted text  ".into(), 9));
+        });
+        assert!(spent < std::time::Duration::from_secs(1), "{spent:?}");
     }
 
     #[test]
