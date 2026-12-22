@@ -127,13 +127,19 @@ fn icon_snapshots_use_explicit_flags_without_reading_or_changing_preferences() {
     fs::create_dir_all(config.join("pica")).unwrap();
     let preferences = config.join("pica/settings.conf");
     fs::write(&preferences, "version=1\nicons=nerd\n").unwrap();
+    let page = directory.path().join("page.md");
+    let other = directory.path().join("other.md");
+    fs::write(&page, "").unwrap();
+    fs::write(&other, "").unwrap();
     for (arguments, nerd) in [
         (vec!["--snapshot"], false),
         (vec!["--snapshot", "--icons=nerd"], true),
         (vec!["--snapshot", "--icons", "plain"], false),
     ] {
+        // Tabs carry the icons, so there have to be two documents.
         let output = binary()
             .args(arguments)
+            .args([&page, &other])
             .env("XDG_CONFIG_HOME", &config)
             .env("XDG_STATE_HOME", &state)
             .output()
@@ -157,7 +163,7 @@ fn pica_command_branding_does_not_initialize_user_state() {
     for (argument, expected) in [
         ("--help", "pica — a small terminal text editor".to_owned()),
         ("--version", format!("pica {}", env!("CARGO_PKG_VERSION"))),
-        ("--snapshot", " untitled ".to_owned()),
+        ("--snapshot", "untitled ".to_owned()),
     ] {
         let output = binary()
             .arg(argument)
@@ -226,7 +232,8 @@ fn several_files_open_as_tabs_with_the_first_active() {
         "{text}"
     );
     assert!(tabs.find("first.md") < tabs.find("second.rs"));
-    assert!(text.contains(" markdown"), "{text}");
+    // The bottom line names the active one.
+    assert!(text.contains("\nfirst.md  "), "{text}");
 }
 
 #[test]
@@ -238,12 +245,12 @@ fn plus_line_and_file_colon_line_place_the_caret() {
     let plus = std::ffi::OsStr::new("+30:4");
     for arguments in [vec![plus, path.as_os_str()], vec![path.as_os_str(), plus]] {
         let text = snapshot(&arguments);
-        assert!(text.contains("Ln 30, Col 4"), "{text}");
+        assert!(text.contains(" 30:4\n"), "{text}");
         assert!(text.contains("line 30"), "{text}");
     }
     let colon = format!("{}:12:2", path.display());
     let text = snapshot(&[std::ffi::OsStr::new(&colon)]);
-    assert!(text.contains("Ln 12, Col 2"), "{text}");
+    assert!(text.contains(" 12:2\n"), "{text}");
     assert!(!directory.path().join("lines.txt:12:2").exists());
     assert_eq!(fs::read_to_string(path).unwrap(), source);
 }
@@ -262,10 +269,9 @@ fn piped_input_opens_as_unsaved_plain_text() {
     let output = piped(&[], b"# not a heading\n  two\r\n");
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains(" untitled \u{25cf}"), "{text}");
+    assert!(text.contains("untitled \u{25cf}"), "{text}");
     assert!(text.contains("# not a heading"), "{text}");
-    assert!(text.contains(" text"), "{text}");
-    assert!(!text.contains("markdown"), "{text}");
+    assert!(text.contains("CRLF   1:1"), "{text}");
     // `-` reads it explicitly, beside files, and takes a position.
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("file.md");
@@ -273,14 +279,10 @@ fn piped_input_opens_as_unsaved_plain_text() {
     let output = piped(&["-", "+2", file.to_str().unwrap()], b"one\ntwo\n");
     let text = String::from_utf8(output.stdout).unwrap();
     // The position binds to the file after it; the piped buffer is first.
-    assert!(text.contains("Ln 1, Col 1"), "{text}");
+    assert!(text.contains(" 1:1\n"), "{text}");
     assert!(text.lines().next().unwrap().contains("untitled"), "{text}");
     let output = piped(&["-", "+2"], b"one\ntwo\n");
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("Ln 2, Col 1")
-    );
+    assert!(String::from_utf8(output.stdout).unwrap().contains(" 2:1\n"));
 }
 
 #[test]
@@ -343,20 +345,20 @@ fn no_wrap_snapshots_keep_each_line_on_one_row_without_touching_preferences() {
     // Wrapped, the long line takes several rows before the closing brace.
     let wrapped = snapshot(&[]);
     let rows: Vec<&str> = wrapped.lines().collect();
-    assert_eq!(rows[0], "   1 fn main() {");
+    assert_eq!(rows[0], "  1  fn main() {");
     assert!(
-        rows[1].starts_with("   2     let total = value +"),
+        rows[1].starts_with("  2      let total = value +"),
         "{wrapped}"
     );
     assert!(rows[2].starts_with("         value +"), "{wrapped}");
     assert!(!wrapped.contains('›'), "{wrapped}");
-    assert!(rows[2..7].contains(&"   3 }"), "{wrapped}");
+    assert!(rows[2..7].contains(&"  3  }"), "{wrapped}");
     // Unwrapped, each line has one row and the cut is marked.
     let unwrapped = snapshot(&["--no-wrap"]);
     let rows: Vec<&str> = unwrapped.lines().collect();
-    assert_eq!(rows[0], "   1 fn main() {");
-    assert_eq!(rows[1], format!("   2 {}›", &long[..33]));
-    assert_eq!(rows[2], "   3 }");
+    assert_eq!(rows[0], "  1  fn main() {");
+    assert_eq!(rows[1], format!("  2  {}›", &long[..33]));
+    assert_eq!(rows[2], "  3  }");
     assert!(
         unwrapped.contains("visual row: 1 · column: 1"),
         "{unwrapped}"
@@ -365,9 +367,9 @@ fn no_wrap_snapshots_keep_each_line_on_one_row_without_touching_preferences() {
     let position = format!("+2:{}", long.len() + 1);
     let scrolled = snapshot(&["--no-wrap", &position]);
     let rows: Vec<&str> = scrolled.lines().collect();
-    assert_eq!(rows[0], "   1‹");
-    assert_eq!(rows[1], format!("   2‹{}", &long[long.len() - 33..]));
-    assert_eq!(rows[2], "   3‹");
+    assert_eq!(rows[0], "  1 ‹");
+    assert_eq!(rows[1], format!("  2 ‹{}", &long[long.len() - 33..]));
+    assert_eq!(rows[2], "  3 ‹");
     assert_eq!(fs::read_to_string(&path).unwrap(), source);
     assert!(!config.exists() && !state.exists());
 }

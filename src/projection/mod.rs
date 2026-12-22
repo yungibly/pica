@@ -146,19 +146,21 @@ pub struct Glyph {
 pub enum FillKind {
     /// A solid surface behind the row's text.
     Band,
-    /// A thin horizontal line, for thematic breaks and the edges of code
-    /// blocks where the theme has no surface color.
+    /// A thin horizontal line, for thematic breaks and underlined headings.
     Rule,
+    /// A hairline in the surface's first cell, which marks a code block
+    /// where the theme has no surface color.
+    Rail,
 }
 
-/// A row surface drawn beneath glyphs, from `from` to the right text edge.
+/// A row surface drawn beneath glyphs, from `from` to the right edge.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
-    /// Relative to the text column; negative values hang into the margin.
-    pub from: isize,
+    /// The column it begins at.
+    pub from: usize,
     pub kind: FillKind,
     pub color: Color,
-    /// Drawn at `from`, such as a code language tab or a heading edge.
+    /// Drawn one cell in from `from`: a code block's language.
     pub label: Option<(String, Style)>,
 }
 

@@ -131,7 +131,7 @@ fn keys_conf_binds_commands_and_keys_and_the_palette_shows_them() {
     let mut app = Workspace::open(Some(file.clone())).unwrap();
     configure(&mut app, dir.path());
     let first = screen(&mut app, 80, 24);
-    assert!(first.contains(" notes.txt "), "{first}");
+    assert!(first.contains("notes.txt "), "{first}");
     // A command by its name; the default key it replaced; a key by a key.
     key(&mut app, KeyCode::Char('j'), KeyModifiers::CONTROL);
     assert_eq!(app.editor().document.text(), "one\none\n");
@@ -177,7 +177,7 @@ fn keys_conf_binds_commands_and_keys_and_the_palette_shows_them() {
 }
 
 #[test]
-fn hints_name_the_keys_that_now_open_commands_and_help() {
+fn the_help_sheet_says_when_keys_are_no_longer_the_defaults() {
     let launch = |keys: &str| {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("config")).unwrap();
@@ -188,42 +188,18 @@ fn hints_name_the_keys_that_now_open_commands_and_help() {
         configure(&mut app, dir.path());
         (dir, app)
     };
-    let status =
-        |app: &mut Workspace, width: u16| screen(app, width, 12).lines().last().unwrap().to_owned();
-    // Untouched, and with bindings that leave both keys alone.
-    let (_dir, mut app) = launch("");
-    assert!(status(&mut app, 100).contains("Ctrl+E commands · Ctrl+G help"));
-    key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
-    assert!(!screen(&mut app, 100, 30).contains("default keys"));
-    app.finish_state().unwrap();
-    let (_dir, mut app) = launch("ctrl+j = duplicate\n");
-    assert!(status(&mut app, 100).contains("Ctrl+E commands · Ctrl+G help"));
-    assert!(status(&mut app, 70).contains("^E commands · ^G help"));
-    assert!(status(&mut app, 44).ends_with("^G help "));
-    // The help sheet says its keys are the defaults once some have changed.
-    key(&mut app, KeyCode::Char('g'), KeyModifiers::CONTROL);
-    assert!(screen(&mut app, 100, 30).contains("default keys"));
-    app.finish_state().unwrap();
-    // Both moved: one to a key pointed at the old one, one to a command.
-    let (_dir, mut app) = launch("alt+p = ctrl+e\nctrl+e = none\nalt+h = help\nctrl+g = none\n");
-    let shown = status(&mut app, 100);
-    assert!(shown.contains("Alt+P commands · Alt+H help"), "{shown}");
-    assert!(
-        !shown.contains("Ctrl+E") && !shown.contains("Ctrl+G"),
-        "{shown}"
-    );
+    for (keys, changed) in [("", false), ("ctrl+j = duplicate\n", true)] {
+        let (_dir, mut app) = launch(keys);
+        app.run_command(Command::Help);
+        assert_eq!(screen(&mut app, 100, 30).contains("default keys"), changed);
+        app.finish_state().unwrap();
+    }
+    // Keys moved with `keys.conf` open the command list from their new place.
+    let (_dir, mut app) = launch("alt+p = ctrl+e\nctrl+e = none\n");
     key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
     assert!(app.palette.is_none());
     key(&mut app, KeyCode::Char('p'), KeyModifiers::ALT);
     assert!(app.palette.is_some());
-    app.finish_state().unwrap();
-    // A key taken away with nothing in its place is not offered.
-    let (_dir, mut app) = launch("ctrl+e = none\n");
-    let shown = status(&mut app, 100);
-    assert!(
-        shown.contains("Ctrl+G help") && !shown.contains("commands"),
-        "{shown}"
-    );
     app.finish_state().unwrap();
 }
 
@@ -561,20 +537,20 @@ fn recovery_notice_counts_in_plain_words_and_goes_with_the_next_key() {
             let mut app = Workspace::open(None).unwrap();
             configure(&mut app, dir.path());
             let row = status_row(&mut app);
-            assert!(row.starts_with(notice), "{row}");
+            assert!(row.contains(notice), "{row}");
             assert!(!row.contains("(s)") && !row.contains("Esc"), "{row}");
             // Looking is not a keypress: the notice waits to be read.
             app.handle_event(Event::Resize(100, 24));
             app.tick();
-            assert!(status_row(&mut app).starts_with(notice));
+            assert!(status_row(&mut app).contains(notice));
             key(&mut app, code, modifiers);
             if modifiers == KeyModifiers::CONTROL {
                 assert!(app.palette.is_some());
                 key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
             }
             let row = status_row(&mut app);
-            assert!(row.starts_with(" untitled"), "{row}");
-            assert!(row.contains("Ln 1, Col") && !row.contains("recovered"));
+            assert!(row.starts_with("untitled"), "{row}");
+            assert!(row.contains(" 1:") && !row.contains("recovered"));
             // The copies are still there to recover.
             app.open_recovery();
             assert!(app.choice.is_some());
@@ -592,16 +568,15 @@ fn a_launch_problem_stays_until_dismissed_and_carries_the_recovery_notice() {
     configure(&mut app, dir.path());
     let problem = status_row(&mut app);
     assert!(
-        problem.starts_with(" 1 document can be recovered · Ctrl+E → Recover documents · Pref"),
+        problem.contains("1 document can be recovered · Ctrl+E → Recover documents · Pref"),
         "{problem}"
     );
-    assert!(problem.trim_end().ends_with("Esc"), "{problem}");
     for code in [KeyCode::Down, KeyCode::Char('x')] {
         key(&mut app, code, KeyModifiers::NONE);
         assert_eq!(status_row(&mut app), problem);
     }
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(status_row(&mut app).starts_with(" untitled ●"));
+    assert!(status_row(&mut app).starts_with("untitled ●"));
 }
 
 #[test]
@@ -611,19 +586,19 @@ fn recovery_answers_are_notices_and_a_recovered_tab_says_so_once() {
     configure(&mut app, dir.path());
     app.open_recovery();
     assert!(app.choice.is_none());
-    assert!(status_row(&mut app).starts_with(" No documents to recover"));
+    assert!(status_row(&mut app).contains("  No documents to recover"));
     key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-    assert!(status_row(&mut app).starts_with(" untitled"));
+    assert!(status_row(&mut app).starts_with("untitled"));
     drop(app);
     abandon(dir.path(), 1);
     let mut app = Workspace::open(None).unwrap();
     configure(&mut app, dir.path());
     app.recover_document(0);
     let row = status_row(&mut app);
-    assert!(row.starts_with(" Recovered as an unsaved copy"), "{row}");
+    assert!(row.contains("  Recovered as an unsaved copy"), "{row}");
     assert!(!row.contains("Esc"), "{row}");
     key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-    assert!(status_row(&mut app).starts_with(" Recovered untitled ●"));
+    assert!(status_row(&mut app).starts_with("Recovered untitled ●"));
     app.finish_state().unwrap();
 }
 
@@ -643,7 +618,7 @@ fn a_recovered_copy_can_be_saved_back_over_its_original_after_asking() {
     app.recover_document(0);
     let row = status_row(&mut app);
     assert!(
-        row.starts_with(" Recovered as an unsaved copy · Ctrl+S saves it"),
+        row.contains("  Recovered as an unsaved copy · Ctrl+S saves it"),
         "{row}"
     );
     // Ctrl+S opens Save As on the file the copy came from, and replacing
@@ -717,7 +692,7 @@ fn external_change_checks_run_even_without_persistent_state() {
     app.last_tick = Instant::now() - Duration::from_secs(2);
     assert!(app.tick());
     assert_eq!(app.editor().document.text(), "after");
-    assert!(status_row(&mut app).starts_with(" Changed on disk: reloaded"));
+    assert!(status_row(&mut app).contains("  Changed on disk: reloaded"));
     // Reload has nothing more to fetch, and undo still has the old text.
     app.run_command(Command::Reload);
     assert_eq!(app.editor().document.text(), "after");
@@ -729,7 +704,7 @@ fn external_change_checks_run_even_without_persistent_state() {
     app.last_tick = Instant::now() - Duration::from_secs(2);
     assert!(app.tick());
     assert_eq!(app.editor().document.text(), "before");
-    assert!(status_row(&mut app).starts_with(" Disk file changed; your text is intact"));
+    assert!(status_row(&mut app).contains("  Disk file changed; your text is intact"));
 }
 
 #[test]
