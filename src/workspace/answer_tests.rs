@@ -164,15 +164,19 @@ fn answers_can_be_clicked_and_a_double_click_answers_once() {
     let taken = dir.path().join("taken.md");
     fs::write(&taken, "theirs").unwrap();
     let mut app = saving_to(&taken, start);
-    click(&mut app, "Save  ", start, 2000);
+    click(&mut app, "save ·", start, 2000);
     click(&mut app, "Choose another name", start, 4000);
     assert_eq!(app.editor().pending_save_path(), Some(taken.clone()));
-    click(&mut app, "Save  ", start, 6000);
+    click(&mut app, "save ·", start, 6000);
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs");
     click(&mut app, "Replace   ", start, 8000);
     assert_eq!(fs::read_to_string(&taken).unwrap(), "mine");
     tap(&mut app, KeyCode::F(4), start, 9000);
-    click(&mut app, "Cancel", start, 9100);
+    // Beside its keys, on the edge they are drawn on, nothing happens.
+    click(&mut app, "· esc", start, 9050);
+    click(&mut app, "─ tab", start, 9060);
+    assert!(app.editor().saving_as());
+    click(&mut app, "cancel", start, 9100);
     assert!(!app.editor().saving_as());
 }
 

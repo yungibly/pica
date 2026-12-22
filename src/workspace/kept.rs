@@ -268,7 +268,12 @@ impl Workspace {
             .collect();
         self.editor_mut().pause();
         self.choice = Some(Choice {
-            picker: Picker::new("Recover lost text", "⏎ open · esc cancel", entries, 0),
+            picker: Picker::new(
+                "Recover lost text",
+                "↑↓ select · ⏎ open · esc close",
+                entries,
+                0,
+            ),
             mode: ChoiceMode::Recovery { found },
         });
         self.tab_hits.clear();

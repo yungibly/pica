@@ -661,8 +661,9 @@ def workflows(session):
 
     def count(title, expected):
         text = session.state()["text"]
-        # The border carries the title and a "shown/total" count on one row.
-        session.check(re.search(re.escape(title) + r".*?\b" + str(expected) + r"/\d+", text),
+        # The border carries the title and, at its end, "shown of total", or
+        # the total alone when all of them are shown.
+        session.check(re.search(re.escape(title) + r" ─.* " + str(expected) + r"(?: of \d+)? ─?╮", text),
                       f"{title} shows exactly {expected} choices", text=text)
 
     def chooser(key, query=""):

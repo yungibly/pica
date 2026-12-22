@@ -9,7 +9,7 @@ use std::path::Path;
 /// the question is open, so the save can prove nothing changed meanwhile.
 const MAX_REPLACED: usize = 8 * 1024 * 1024;
 
-const KEYS: ui::Keys = &[("⏎", "Save"), ("Tab", "Complete"), ("Esc", "Cancel")];
+const KEYS: ui::Keys = &[("tab", "complete"), ("⏎", "save"), ("esc", "cancel")];
 const WIDTH: u16 = 78;
 
 /// What Enter found in the way, awaiting an answer.
@@ -101,8 +101,10 @@ pub(super) struct SaveAs {
     /// Whether the last frame showed the whole question. An unseen question
     /// is never answered.
     question_visible: Cell<bool>,
-    /// Where the keys below the path were last drawn.
-    keys_row: Cell<Rect>,
+    /// The window was too small for the field when it was last drawn.
+    unseen: Cell<bool>,
+    /// The panel around the path, where it was last drawn.
+    panel: Cell<Rect>,
     completions: Completions,
     /// Why the last attempt did not save. It belongs to the dialog and goes
     /// when the path is edited or the dialog closes.
@@ -115,7 +117,8 @@ impl Default for SaveAs {
             path: Document::new(""),
             question: None,
             question_visible: Cell::new(false),
-            keys_row: Cell::new(Rect::default()),
+            unseen: Cell::new(false),
+            panel: Cell::new(Rect::default()),
             completions: Completions::Quiet,
             problem: String::new(),
         }
@@ -260,7 +263,7 @@ impl App {
     pub(super) fn save_as_key_at(&self, area: Rect, at: Position) -> Option<KeyCode> {
         match &self.save_as.question {
             Some(question) => ui::answer_at(area, &question.body(), question.keys(), WIDTH, at),
-            None => ui::key_at(self.save_as.keys_row.get(), KEYS, at),
+            None => ui::hint_at(self.save_as.panel.get(), KEYS, at),
         }
     }
 
@@ -277,7 +280,13 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::Enter if !keys::commanded(&key) => return self.save_as_submit(quit_after),
+            // Nothing is saved to a path that is not on screen.
+            KeyCode::Enter if !keys::commanded(&key) => {
+                if !self.save_as.unseen.get() {
+                    self.save_as_submit(quit_after);
+                }
+                return;
+            }
             KeyCode::Tab if !keys::commanded(&key) => return self.save_as_complete(),
             _ => {}
         }
@@ -457,16 +466,30 @@ impl App {
             state.question_visible.set(shown);
             return;
         }
-        // The field, then two rows that say what Tab found or what went
-        // wrong, so the dialog keeps its size while the path is typed.
-        let Some(area) = ui::dialog_frame(frame, "Save as", |_| 3, KEYS, WIDTH) else {
-            state.keys_row.set(Rect::default());
+        // What Tab found or what went wrong, in at most two rows.
+        let room = usize::from(frame.area().width.min(82)).saturating_sub(8);
+        let note = if !state.problem.is_empty() {
+            Some(Span::styled(
+                safe_text(&state.problem),
+                ui::surface().fg(colors.warning),
+            ))
+        } else {
+            match &state.completions {
+                Completions::Quiet => None,
+                Completions::NoMatch => Some("No name here starts like that.".to_owned()),
+                Completions::Several(names) => Some(listed(names, room * 2)),
+            }
+            .map(|text| Span::styled(text, ui::muted()))
+        }
+        .map(Line::from);
+        let drawn = ui::field_frame(frame, "Save as", note.as_ref(), KEYS, WIDTH);
+        state.unseen.set(drawn.is_none());
+        state
+            .panel
+            .set(drawn.map_or(Rect::default(), |(panel, _)| panel));
+        let Some((_, area)) = drawn else {
             return;
         };
-        // A blank row, then the keys.
-        state
-            .keys_row
-            .set(Rect::new(area.x, area.bottom() + 1, area.width, 1));
         draw_field(
             frame,
             Rect::new(area.x, area.y, area.width, 1),
@@ -476,30 +499,14 @@ impl App {
             !self.help,
             None,
         );
-        let room = usize::from(area.width);
-        let note = if !state.problem.is_empty() {
-            Span::styled(safe_text(&state.problem), ui::surface().fg(colors.warning))
-        } else {
-            let text = match &state.completions {
-                Completions::Quiet => {
-                    "Tab completes names. An existing file asks before it is replaced.".to_owned()
-                }
-                Completions::NoMatch => "No name here starts like that.".to_owned(),
-                Completions::Several(names) => listed(names, room * 2),
-            };
-            Span::styled(text, ui::muted())
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(note))
-                .wrap(ratatui::widgets::Wrap { trim: false })
-                .style(ui::surface()),
-            Rect::new(
-                area.x,
-                area.y + 1,
-                area.width,
-                area.height.saturating_sub(1),
-            ),
-        );
+        if let Some(note) = note {
+            frame.render_widget(
+                Paragraph::new(note)
+                    .wrap(ratatui::widgets::Wrap { trim: true })
+                    .style(ui::surface()),
+                Rect::new(area.x, area.y + 1, area.width, area.height - 1),
+            );
+        }
     }
 }
 

@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) enum Action {
     None,
@@ -33,7 +34,6 @@ pub(super) struct Picker {
     area: Rect,
     hits: Vec<(Rect, usize)>,
     fuzzy: bool,
-    details: bool,
     empty_message: &'static str,
     search_names: Vec<String>,
 }
@@ -54,14 +54,12 @@ impl Picker {
             area: Rect::default(),
             hits: vec![],
             fuzzy: false,
-            details: false,
             empty_message: "No matches",
             search_names: vec![],
         }
     }
     pub fn navigation(mut self) -> Self {
         self.fuzzy = true;
-        self.details = true;
         self
     }
     pub fn empty_message(mut self, message: &'static str) -> Self {
@@ -209,7 +207,7 @@ impl Picker {
             height,
         );
         self.area = rect;
-        let count = format!("{}/{}", matches.len(), self.entries.len());
+        let count = ui::count(matches.len(), self.entries.len());
         let inner = ui::panel(frame, rect, self.title, Some(&count));
         let field = Rect::new(inner.x + 1, inner.y, inner.width - 2, 1);
         let caret = ui::prompt(frame, field, &self.query, "Type to filter…");
@@ -217,34 +215,29 @@ impl Picker {
             frame.set_cursor_position(caret);
         }
         ui::divider(frame, rect, rect.y + 2);
-        // The selected entry's full detail rides on the divider.
-        if self.details
-            && let Some(&index) = matches.get(self.selected)
-            && !self.entries[index].1.is_empty()
-        {
-            let detail = format!(
-                " {} ",
-                ui::clipped_suffix(&self.entries[index].1, usize::from(width - 8))
-            );
-            frame
-                .buffer_mut()
-                .set_string(rect.x + 2, rect.y + 2, detail, ui::muted());
-        }
         let available = usize::from(height - 4);
         let first = self.selected.saturating_sub(available.saturating_sub(1));
         let query = self.query.text().to_owned();
         for (row, &index) in matches.iter().skip(first).take(available).enumerate() {
             let row_rect = Rect::new(inner.x, rect.y + 3 + row as u16, inner.width, 1);
             let (name, hint) = &self.entries[index];
-            let hint = if self.details { "" } else { hint.as_str() };
-            ui::item(
-                frame,
-                row_rect,
-                name,
-                hint,
-                first + row == self.selected,
-                &query,
-            );
+            // A path keeps its end, which tells it from the others.
+            let room = usize::from(inner.width).saturating_sub(name.width() + 5);
+            let selected = first + row == self.selected;
+            // What the selected row has no room for is on the divider.
+            if selected && hint.width() > room {
+                let detail = ui::clipped_suffix(hint, usize::from(width) - 8);
+                let detail = format!(" {detail} ");
+                frame
+                    .buffer_mut()
+                    .set_string(rect.x + 2, rect.y + 2, detail, ui::muted());
+            }
+            let hint = if room < 12 && hint.width() > room {
+                String::new()
+            } else {
+                ui::clipped_suffix(hint, room)
+            };
+            ui::item(frame, row_rect, name, &hint, selected, &query);
             self.hits.push((row_rect, index));
         }
         if matches.is_empty() {
@@ -270,7 +263,6 @@ impl Picker {
 mod tests {
     use super::*;
     use crate::ui::clipped_suffix;
-    use unicode_width::UnicodeWidthStr;
 
     #[test]
     fn long_path_details_keep_the_distinguishing_tail_on_grapheme_boundaries() {
@@ -308,6 +300,35 @@ mod tests {
             Action::Accept(65_535)
         ));
     }
+    #[test]
+    fn a_detail_too_long_for_its_row_is_on_the_divider_while_selected() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let entries = vec![
+            ("Short".into(), "H1 · line 1".into()),
+            (
+                "A heading that nearly fills it".into(),
+                "H2 · line 9".into(),
+            ),
+        ];
+        let mut picker = Picker::new("Headings", "", entries, 0).navigation();
+        let mut lines = |selected| {
+            picker.selected = selected;
+            let mut terminal = Terminal::new(TestBackend::new(42, 12)).unwrap();
+            terminal.draw(|frame| picker.draw(frame, true)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let line = |y| -> String { (0..42).map(|x| buffer[(x, y)].symbol()).collect() };
+            let top = (0..12).find(|y| line(*y).contains('├')).unwrap();
+            [line(top), line(top + 1), line(top + 2)]
+        };
+        let [divider, first, second] = lines(0);
+        assert!(!divider.contains("line"), "{divider}");
+        assert!(first.contains("H1 · line 1 │"), "{first}");
+        assert!(!second.contains("line 9"), "{second}");
+        let [divider, _, second] = lines(1);
+        assert!(divider.contains("├─ H2 · line 9 ─"), "{divider}");
+        assert!(second.contains("that nearly fills it "), "{second}");
+    }
+
     #[test]
     fn bounded_query_can_replace_a_full_selection_without_splitting_graphemes() {
         let mut picker = Picker::new("Test", "", vec![], 0);

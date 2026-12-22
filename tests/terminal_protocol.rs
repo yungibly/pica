@@ -832,7 +832,7 @@ fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     // its name selected, so typing replaces the name and Tab completes it.
     session.send(b"\x05save as\r");
     session.until("save as dialog", |s| {
-        count(&s.transcript, b"Tab completes names") > 0
+        count(&s.transcript, b"tab complete") > 0
     });
     // Frames are sent as differences, so a word drawn over the path misses
     // any letter the temporary folder's name already put there. The answers

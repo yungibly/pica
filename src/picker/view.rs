@@ -27,8 +27,8 @@ impl Picker {
     fn count(&self) -> String {
         if self.mode == Mode::Text {
             let results = self.text.results();
-            let nothing_yet = self.text.busy() && results.matches == 0;
-            if self.query.text().is_empty() || self.text.stale() || nothing_yet {
+            // Without a match, the list says so.
+            if self.query.text().is_empty() || self.text.stale() || results.matches == 0 {
                 return String::new();
             }
             let more = match (self.text.busy(), results.more) {

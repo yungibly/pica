@@ -70,7 +70,7 @@ impl Workspace {
         self.choice = Some(Choice {
             picker: Picker::new(
                 "Open documents",
-                "↑↓ choose · ⏎ switch · esc cancel",
+                "↑↓ select · ⏎ switch · esc close",
                 entries,
                 self.active,
             )
@@ -96,7 +96,11 @@ impl Workspace {
             .map(|heading| {
                 let line = document.line_index(heading.offset) + 1;
                 (
-                    heading.title.clone(),
+                    format!(
+                        "{}{}",
+                        "  ".repeat(usize::from(heading.level) - 1),
+                        heading.title
+                    ),
                     format!("H{} · line {line}", heading.level),
                 )
             })
@@ -111,11 +115,18 @@ impl Workspace {
         self.choice = Some(Choice {
             picker: Picker::new(
                 "Headings",
-                "↑↓ choose · ⏎ jump · esc cancel",
+                "↑↓ select · ⏎ jump · esc close",
                 entries,
                 selected,
             )
             .navigation()
+            .search_names(
+                self.sidebar
+                    .headings
+                    .iter()
+                    .map(|heading| heading.title.clone())
+                    .collect(),
+            )
             .empty_message("No headings in this document"),
             mode: ChoiceMode::Headings {
                 number: self.tabs[self.active].number,
@@ -250,15 +261,18 @@ mod tests {
         app.handle_event(Event::Paste("rém".into()));
         let frame = draw(&mut app, 80, 24);
         assert!(frame.contains("Headings"));
-        assert!(frame.contains(" 2/"));
+        assert!(frame.contains(" 2 of 3 "));
         assert_eq!(app.editor().document.selection(), selection);
         key(&mut app, KeyCode::Esc);
         assert_eq!(app.editor().document.selection(), selection);
         key(&mut app, KeyCode::F(11));
         app.handle_event(Event::Paste("rém 9".into()));
         let frame = draw(&mut app, 80, 24);
-        assert!(frame.contains(" 1/"));
-        assert!(frame.contains("H2 · line 9"));
+        assert!(frame.contains(" 1 of 3 "));
+        // Its level indents it, and its place is at the end of its row.
+        let row = frame.lines().find(|line| line.contains("Résumé")).unwrap();
+        assert!(row.contains("▌   Résumé"), "{row}");
+        assert!(row.contains("H2 · line 9 │"), "{row}");
         key(&mut app, KeyCode::Enter);
         assert_eq!(
             app.editor().document.selection().head,

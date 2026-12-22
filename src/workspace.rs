@@ -2975,7 +2975,7 @@ mod tests {
         assert!(!app.editor().has_modal());
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         let text = crate::simulation::snapshot(&mut app, 120, 36).unwrap();
-        assert!(text.contains("Save as") && text.contains("Tab completes names."));
+        assert!(text.contains("Save as") && text.contains("tab complete · ⏎ save"));
         assert!(app.sidebar.hits.is_empty());
     }
 
@@ -3383,9 +3383,18 @@ mod tests {
             "╭"
         );
         assert_eq!(
-            line.backend().buffer()[(cursor.x - 4, query_y + 4)].symbol(),
+            line.backend().buffer()[(cursor.x - 4, query_y + 1)].symbol(),
             "╰"
         );
+        // What it cannot read, it says below the field, which stays put.
+        app.handle_event(Event::Paste("x".into()));
+        draw(&mut app, 80, 24);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let mut wrong = draw(&mut app, 80, 24);
+        assert_eq!(wrong.get_cursor_position().unwrap().y, query_y);
+        let text = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
+        assert!(text.contains("Enter a line, or line:column"), "{text}");
+        ctrl(&mut app, 'a');
         app.handle_event(Event::Paste("1".into()));
         draw(&mut app, 80, 24);
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
