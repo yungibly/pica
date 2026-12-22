@@ -265,6 +265,27 @@ fn f1_is_help_and_ctrl_w_closes_it_before_the_tab() {
 }
 
 #[test]
+fn held_backspace_and_typing_over_a_selection_undo_in_one_step() {
+    let mut app = Workspace::open(None).unwrap();
+    app.handle_event(Event::Paste("one two three".into()));
+    for _ in 0..5 {
+        key(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    }
+    key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+    }
+    for c in "2 and".chars() {
+        plain(&mut app, c);
+    }
+    assert_eq!(app.editor().document.text(), "one 2 and ");
+    for expected in ["one 2 ", "one two ", "one two three", ""] {
+        ctrl(&mut app, 'z');
+        assert_eq!(app.editor().document.text(), expected);
+    }
+}
+
+#[test]
 fn ctrl_n_and_alt_comma_period_manage_tabs() {
     let mut app = Workspace::open(None).unwrap();
     app.handle_event(Event::Paste("first".into()));

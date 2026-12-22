@@ -57,9 +57,15 @@ fn unusual_line_endings_and_a_byte_order_mark_are_named() {
         let shown = line(&mut app, 60);
         assert!(shown.contains(fact), "{text:?}: {shown}");
         assert!(!shown.contains("UTF-8") && !shown.contains("LF ") || fact.contains("LF"));
+        // The mark is not a column of the first line.
+        press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        assert!(line(&mut app, 60).ends_with("1:1"), "{text:?}");
+        press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+        assert!(line(&mut app, 60).ends_with("1:2"), "{text:?}");
+        press(&mut app, KeyCode::Home, KeyModifiers::NONE);
         // The position outlasts the facts, and the name outlasts both.
         assert!(line(&mut app, 14).starts_with("untitled"));
-        assert!(line(&mut app, 14).ends_with("1:1") || text.starts_with('\u{feff}'));
+        assert!(line(&mut app, 14).ends_with("1:1"));
         assert_eq!(line(&mut app, 9), "untitled ");
         assert_eq!(line(&mut app, 5), "unti…");
     }
