@@ -88,11 +88,11 @@ columns wide, is the file you are on.
 **Files** are those of the Git repository around the folder pica was started
 in, or of that folder when there is none. `pica folder` looks in that folder
 alone. What Git ignores is left out, and so are binary files and other
-worktrees of the same repository; other hidden files are there. Before you type, files that somebody changed in the last day
-come first, newest on top, with how long ago in green; then the ones you
-open most; then the others, last changed first. A clone or a switch of
-branches does not count as a change, and files that only came with one are
-listed by path at the end.
+worktrees of the same repository; other hidden files are there. Before you
+type, files that somebody changed in the last day come first, newest on top,
+with how long ago in green; then the ones you open most; then the others,
+last changed first. A clone or a switch of branches does not count as a
+change, and files that only came with one are listed by path at the end.
 
 Letters need only appear in order, and the name of a file counts for more
 than its folders: `wst` finds `workspace/state_tests.rs`. Two letters that
