@@ -79,11 +79,13 @@ impl TerminalState {
         Ok(())
     }
 
-    fn restore(&self, output: &mut impl Write, disable_raw: impl FnOnce() -> io::Result<()>) {
+    /// Give the screen back, and every mode but the raw one, so that what the
+    /// terminal still sends is neither echoed nor handed to anyone.
+    fn leave(&self, output: &mut impl Write) {
         // The panic hook runs before unwinding drops the guard. Claim cleanup
         // once, including on initialization errors, so a second pop cannot
         // touch the main screen's independent keyboard stack.
-        let modes = self.0.swap(0, Ordering::SeqCst);
+        let modes = self.0.fetch_and(RAW, Ordering::SeqCst);
         if modes & PASTE != 0 {
             let _ = execute!(output, DisableBracketedPaste);
         }
@@ -97,7 +99,11 @@ impl TerminalState {
             let _ = execute!(output, LeaveAlternateScreen);
             let _ = execute!(output, Show);
         }
-        if modes & RAW != 0 {
+    }
+
+    fn restore(&self, output: &mut impl Write, disable_raw: impl FnOnce() -> io::Result<()>) {
+        self.leave(output);
+        if self.0.swap(0, Ordering::SeqCst) & RAW != 0 {
             let _ = disable_raw();
         }
     }
@@ -155,12 +161,13 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     let result = edit(app, &mut terminal, &mut colors);
     if app.should_exit {
         let finished = app.finish_state();
-        // Answers still on their way would land in the shell.
-        while let Some(wait) = colors.farewell(Instant::now())
-            && matches!(event::poll(wait), Ok(true))
-            && let Ok(event) = event::read()
-        {
-            colors.take(event, Instant::now());
+        if colors.expected(Instant::now()) {
+            // Those answers would land in the shell. The screen goes back
+            // first, so that quitting looks as quick as it always is.
+            drop(terminal);
+            guard.state.leave(&mut io::stdout());
+            #[cfg(unix)]
+            let _ = hear_out(&mut io::stdout());
         }
         finished?;
         return Ok(true);
@@ -175,6 +182,50 @@ pub fn run(app: &mut App) -> io::Result<bool> {
             Ok(false)
         }
     }
+}
+
+/// How long to stay for a terminal that does not even say what it is.
+#[cfg(unix)]
+const FAREWELL: Duration = Duration::from_secs(1);
+
+/// Read and drop what the terminal still has to answer. It answers in order,
+/// and every terminal answers the question what it is, so once it has, the
+/// rest is in. Stops right there: what follows was typed for the shell.
+#[cfg(unix)]
+fn hear_out(output: &mut impl Write) -> io::Result<()> {
+    use std::{fs::File, io::IsTerminal, os::fd::AsFd};
+    // Where Crossterm reads keys as well.
+    let stdin = io::stdin();
+    let input = if stdin.is_terminal() {
+        File::from(stdin.as_fd().try_clone_to_owned()?)
+    } else {
+        File::open("/dev/tty")?
+    };
+    output.write_all(b"\x1b[c")?;
+    output.flush()?;
+    until_named(&input, Instant::now() + FAREWELL)
+}
+
+/// Read up to the end of an answer like `ESC [ ? 62 ; 22 c`.
+#[cfg(unix)]
+fn until_named(mut input: &std::fs::File, end: Instant) -> io::Result<()> {
+    use std::{io::Read, os::fd::AsRawFd};
+    const OPENING: &[u8] = b"\x1b[?";
+    let mut matched = 0;
+    let mut byte = [0];
+    while closing::readable(
+        input.as_raw_fd(),
+        end.saturating_duration_since(Instant::now()),
+    ) && input.read(&mut byte)? == 1
+    {
+        matched = match byte[0] {
+            b'c' if matched == OPENING.len() => return Ok(()),
+            b'0'..=b'9' | b';' if matched == OPENING.len() => matched,
+            next if OPENING.get(matched) == Some(&next) => matched + 1,
+            next => usize::from(next == OPENING[0]),
+        };
+    }
+    Ok(())
 }
 
 fn env(name: &str) -> Option<String> {

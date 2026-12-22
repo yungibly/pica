@@ -13,6 +13,10 @@
 //! Events that may begin an answer are held for a moment and passed on
 //! unchanged when they turn out not to. Once `] 11 ;` or its like has been
 //! seen, the rest is never passed on, even when the answer is cut short.
+//!
+//! On a slow line an answer can come in pieces. One that ends right after the
+//! first byte looks exactly like the Esc key, so an Esc is held as well, but
+//! only while answers are to be expected.
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::time::{Duration, Instant};
 
@@ -24,11 +28,15 @@ const QUESTION: &str = "\x1b]4;1;?\x07\x1b]4;2;?\x07\x1b]4;3;?\x07\x1b]4;4;?\x07
 
 /// How long an Alt+] is held, in case it opens an answer.
 const HOLD: Duration = Duration::from_millis(100);
-/// How far apart the first characters of an answer may arrive.
+/// How long an Esc is held before the first answer. Someone who does press
+/// Esc on the first screen of a terminal that never answers waits this long.
+const ESCAPE: Duration = Duration::from_millis(300);
+/// How far apart the pieces of an answer may arrive, and one answer from the
+/// next once the terminal has begun to give them.
 const GAP: Duration = Duration::from_secs(1);
-/// How long to stay for answers still on their way when pica quits, counted
-/// from the question. They would otherwise land in the shell.
-const LEAVE: Duration = Duration::from_millis(500);
+/// An answer is expected for this long after the question or the answer
+/// before it. A later one is still recognized, but nothing waits for it.
+const SOON: Duration = Duration::from_secs(2);
 /// Ask again when input follows this much later: the terminal may have
 /// changed between its light and dark colors in the meantime.
 const AGAIN: Duration = Duration::from_secs(60);
@@ -55,17 +63,22 @@ enum State {
         bracket: bool,
         at: Instant,
     },
+    /// A held Esc that may be the first byte of an answer.
+    Escape {
+        event: Event,
+        until: Instant,
+    },
     /// Held events that may begin an answer: the characters after `]`.
     Opening {
         held: Vec<Event>,
         text: String,
-        since: Instant,
+        until: Instant,
     },
     /// An answer for certain. `escape` is an Esc that may begin its end.
     Answer {
         text: String,
         escape: Option<Event>,
-        since: Instant,
+        until: Instant,
     },
 }
 
@@ -75,6 +88,8 @@ pub struct Colors {
     asked: Option<Instant>,
     /// Answers are still outstanding.
     waiting: bool,
+    /// When the last piece of an answer came, since the last question.
+    heard: Option<Instant>,
     state: State,
     found: Report,
     seen: [bool; 2],
@@ -124,6 +139,7 @@ impl Colors {
             allowed: cfg!(unix) && !deaf,
             asked: None,
             waiting: false,
+            heard: None,
             state: State::Idle,
             found: Report::default(),
             seen: [false; 2],
@@ -144,6 +160,7 @@ impl Colors {
         }
         self.asked = Some(now);
         self.waiting = true;
+        self.heard = None;
         self.found = Report::default();
         self.seen = [false; 2];
         Some(QUESTION)
@@ -162,16 +179,26 @@ impl Colors {
             .max(Duration::from_millis(1))
     }
 
-    /// How long to stay for answers when quitting, if any are outstanding.
-    pub fn farewell(&self, now: Instant) -> Option<Duration> {
-        let until = self.asked.filter(|_| self.waiting)? + LEAVE;
-        until.checked_duration_since(now).filter(|d| !d.is_zero())
+    /// Whether answers may still be on their way.
+    pub fn expected(&self, now: Instant) -> bool {
+        self.waiting
+            && self
+                .heard
+                .or(self.asked)
+                .is_some_and(|last| now.saturating_duration_since(last) < SOON)
+    }
+
+    /// How long to hold an Esc that came just now, if at all.
+    fn escape_hold(&self, now: Instant) -> Option<Duration> {
+        self.expected(now)
+            .then(|| self.heard.map_or(ESCAPE, |_| GAP))
     }
 
     fn deadline(&self) -> Option<Instant> {
         match &self.state {
-            State::Opening { text, since, .. } if text.is_empty() => Some(*since + HOLD),
-            State::Opening { since, .. } | State::Answer { since, .. } => Some(*since + GAP),
+            State::Escape { until, .. }
+            | State::Opening { until, .. }
+            | State::Answer { until, .. } => Some(*until),
             State::Idle | State::Passed { .. } => None,
         }
     }
@@ -183,6 +210,13 @@ impl Colors {
             return Vec::new();
         }
         match std::mem::replace(&mut self.state, State::Idle) {
+            State::Escape { event, .. } => {
+                self.state = State::Passed {
+                    bracket: false,
+                    at: now,
+                };
+                vec![event]
+            }
             State::Opening { held, text, .. } => {
                 if text.is_empty() {
                     self.state = State::Passed {
@@ -218,12 +252,26 @@ impl Colors {
                         self.state = State::Opening {
                             held: vec![event],
                             text,
-                            since: now,
+                            until: now + GAP,
                         };
                         Vec::new()
                     }
                     None => self.begin(event, part, now),
                 }
+            }
+            State::Escape { event: escape, .. } => {
+                if part == Part::Text(']') {
+                    self.state = State::Opening {
+                        held: vec![escape, event],
+                        text: String::new(),
+                        until: now + self.escape_hold(now).unwrap_or(HOLD),
+                    };
+                    return Vec::new();
+                }
+                // It was the key.
+                let mut events = vec![escape];
+                events.extend(self.begin(event, part, now));
+                events
             }
             State::Opening {
                 mut held, mut text, ..
@@ -231,10 +279,11 @@ impl Colors {
                 if let Part::Text(c) = part {
                     text.push(c);
                     if ["10;", "11;", "4;"].contains(&text.as_str()) {
+                        self.heard = Some(now);
                         self.state = State::Answer {
                             text,
                             escape: None,
-                            since: now,
+                            until: now + GAP,
                         };
                         return Vec::new();
                     }
@@ -243,7 +292,7 @@ impl Colors {
                         self.state = State::Opening {
                             held,
                             text,
-                            since: now,
+                            until: now + GAP,
                         };
                         return Vec::new();
                     }
@@ -261,34 +310,34 @@ impl Colors {
                     _ => false,
                 };
                 if ended {
+                    self.heard = Some(now);
                     self.finish(&text);
                     return Vec::new();
                 }
                 if let Some(escape) = escape {
                     // That Esc was a key, or the start of the next answer.
-                    self.state = State::Passed {
-                        bracket: false,
-                        at: now,
+                    self.state = State::Escape {
+                        event: escape,
+                        until: now + GAP,
                     };
-                    let mut events = vec![escape];
-                    events.extend(self.take(event, now));
-                    return events;
+                    return self.take(event, now);
                 }
                 match part {
                     Part::Escape => {
                         self.state = State::Answer {
                             text,
                             escape: Some(event),
-                            since: now,
+                            until: now + GAP,
                         };
                         Vec::new()
                     }
                     Part::Text(c) if text.len() < LONGEST && belongs(c) => {
+                        self.heard = Some(now);
                         text.push(c);
                         self.state = State::Answer {
                             text,
                             escape: None,
-                            since: now,
+                            until: now + GAP,
                         };
                         Vec::new()
                     }
@@ -305,11 +354,18 @@ impl Colors {
                 self.state = State::Opening {
                     held: vec![event],
                     text: String::new(),
-                    since: now,
+                    until: now + self.escape_hold(now).unwrap_or(HOLD),
                 };
                 Vec::new()
             }
             Part::Escape => {
+                if let Some(hold) = self.escape_hold(now) {
+                    self.state = State::Escape {
+                        event,
+                        until: now + hold,
+                    };
+                    return Vec::new();
+                }
                 self.state = State::Passed {
                     bracket: false,
                     at: now,

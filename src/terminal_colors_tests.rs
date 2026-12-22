@@ -73,21 +73,20 @@ fn answers_in_two_pieces_leave_no_text_behind() {
     let start = Instant::now();
     for answer in [ANSWER.to_owned(), ANSWER.replace('\x07', "\x1b\\")] {
         for split in 1..answer.len() {
-            for gap in [1, 90, 400, 900] {
+            for gap in [1, 90, 290, 400, 900] {
                 let mut colors = asked(start);
                 let mut passed = feed(&mut colors, &answer[..split], start);
                 let later = start + Duration::from_millis(gap);
                 passed.extend(colors.expire(later));
                 passed.extend(feed(&mut colors, &answer[split..], later));
-                // A lone Esc or Alt+] cannot be told from a key press. Both
-                // are harmless; characters are what must not get through.
-                for event in &passed {
-                    assert!(
-                        matches!(part(event), Part::Escape | Part::Open),
-                        "{split} {gap}: {passed:?}"
-                    );
+                // The first Esc or Alt+] cannot be told from a key press, so
+                // it is not held for long. Once an answer has come, no gap
+                // makes a key of the next one.
+                if gap < 300 || split > 2 {
+                    assert_eq!(passed, [], "{split} {gap}");
+                } else {
+                    assert_eq!(passed, events(&answer[..split]), "{split} {gap}");
                 }
-                assert!(passed.len() <= 1, "{split} {gap}: {passed:?}");
                 assert_eq!(colors.report(), Some(expected()), "{split} {gap}");
             }
         }
@@ -128,10 +127,51 @@ fn keys_that_only_resemble_an_answer_come_through_unchanged() {
         let mut passed = feed(&mut colors, typed, now);
         // Whatever is still held follows shortly.
         let wait = colors.patience(Duration::from_secs(9), now);
-        assert!(wait <= HOLD || wait == Duration::from_secs(9), "{typed:?}");
-        passed.extend(colors.expire(now + HOLD));
+        assert!(
+            wait <= ESCAPE || wait == Duration::from_secs(9),
+            "{typed:?}"
+        );
+        passed.extend(colors.expire(now + ESCAPE));
         assert_eq!(passed, events(typed), "{typed:?}");
     }
+}
+
+#[test]
+fn an_answer_may_come_byte_by_byte() {
+    for answer in [ANSWER.to_owned(), ANSWER.replace('\x07', "\x1b\\")] {
+        for gap in [1, 30, 290] {
+            let mut now = Instant::now();
+            let mut colors = asked(now);
+            for byte in 0..answer.len() {
+                now += Duration::from_millis(gap);
+                assert_eq!(colors.expire(now), []);
+                assert_eq!(feed(&mut colors, &answer[byte..=byte], now), []);
+            }
+            assert_eq!(colors.report(), Some(expected()), "{gap}");
+        }
+    }
+}
+
+#[test]
+fn the_esc_key_waits_only_while_an_answer_may_come() {
+    let start = Instant::now();
+    let escape = events("\x1b");
+    // Nothing follows it: it is the key, a moment later.
+    let mut colors = asked(start);
+    assert_eq!(feed(&mut colors, "\x1b", start), []);
+    assert_eq!(colors.patience(GAP, start), ESCAPE);
+    assert_eq!(colors.expire(start + ESCAPE), escape);
+    // Another key settles it at once.
+    assert_eq!(feed(&mut colors, "\x1b", start), []);
+    let next = key(KeyCode::Enter, KeyModifiers::NONE);
+    let passed = colors.take(next.clone(), start);
+    assert_eq!(passed, [escape[0].clone(), next]);
+    // Not held for a terminal that has not answered by now, nor for one that
+    // has given every answer.
+    assert_eq!(feed(&mut colors, "\x1b", start + SOON), escape);
+    let mut colors = asked(start);
+    feed(&mut colors, ANSWER, start);
+    assert_eq!(feed(&mut colors, "\x1b", start), escape);
 }
 
 #[test]
@@ -174,12 +214,12 @@ fn the_question_is_asked_once_and_again_only_after_a_long_pause() {
     let start = Instant::now();
     let later = start + AGAIN + Duration::from_secs(1);
     let mut colors = asked(start);
-    assert_eq!(colors.farewell(start), Some(LEAVE));
-    assert_eq!(colors.farewell(start + LEAVE), None);
+    assert!(colors.expected(start));
+    assert!(!colors.expected(start + SOON));
     // Unanswered, it is not repeated.
     assert_eq!(colors.question(true, later), None);
     feed(&mut colors, ANSWER, start);
-    assert_eq!(colors.farewell(start), None);
+    assert!(!colors.expected(start));
     assert_eq!(colors.question(true, start), None);
     assert_eq!(colors.question(false, later), None);
     assert!(colors.question(true, later).is_some());

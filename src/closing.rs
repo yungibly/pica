@@ -85,19 +85,29 @@ mod imp {
     /// input, or an error. `select` rather than `poll`, which on macOS does
     /// not take every terminal device.
     pub(super) fn at_end(file: libc::c_int) -> bool {
+        if !readable(file, Duration::ZERO) {
+            return false;
+        }
+        let mut waiting: libc::c_int = 0;
+        // SAFETY: `waiting` outlives the call that writes to it.
+        unsafe { libc::ioctl(file, libc::FIONREAD as _, &mut waiting) != 0 || waiting == 0 }
+    }
+
+    /// Wait until `file` has something to read, or nothing more to give.
+    /// False when it has not by the end of `most`, or a signal came.
+    pub fn readable(file: libc::c_int, most: Duration) -> bool {
         // SAFETY: `file` is a small open descriptor, and every pointer is to
         // a local that outlives its call.
         unsafe {
             let mut files: libc::fd_set = mem::zeroed();
             libc::FD_ZERO(&mut files);
             libc::FD_SET(file, &mut files);
-            let mut now: libc::timeval = mem::zeroed();
+            let mut most = libc::timeval {
+                tv_sec: most.as_secs() as _,
+                tv_usec: most.subsec_micros() as _,
+            };
             let none = ptr::null_mut();
-            if libc::select(file + 1, &mut files, none, none, &mut now) < 1 {
-                return false;
-            }
-            let mut waiting: libc::c_int = 0;
-            libc::ioctl(file, libc::FIONREAD as _, &mut waiting) != 0 || waiting == 0
+            libc::select(file + 1, &mut files, none, none, &mut most) > 0
         }
     }
 
@@ -132,6 +142,8 @@ mod imp {
     }
 }
 
+#[cfg(unix)]
+pub use imp::readable;
 pub use imp::{status, watch};
 
 /// Whether the window is closing or already gone. Cheap enough to ask

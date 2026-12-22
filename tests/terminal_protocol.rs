@@ -23,6 +23,9 @@ const SAVE: &[u8] = b"\x1b[115;5u";
 const CLOSE: &[u8] = b"\x1b[119;5u";
 const QUIT: &[u8] = b"\x1b[113;5u";
 const EXITED: &[u8] = b"PICA_EXIT=0";
+/// The question what terminal this is, and an answer.
+const NAME: &[u8] = b"\x1b[c";
+const NAMED: &[u8] = b"\x1b[?62;22c";
 
 fn count(bytes: &[u8], sequence: &[u8]) -> usize {
     bytes
@@ -55,6 +58,8 @@ struct Session {
     slave: File,
     original_termios: libc::termios,
     transcript: Vec<u8>,
+    /// Whether to say what terminal this is when asked, as every one does.
+    named: bool,
     fixture: PathBuf,
     _directory: Option<tempfile::TempDir>,
 }
@@ -177,6 +182,7 @@ impl Session {
             slave,
             original_termios,
             transcript: Vec::new(),
+            named: true,
             fixture,
             _directory: None,
         };
@@ -210,6 +216,11 @@ impl Session {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => panic!("PTY read: {error}"),
             }
+        }
+        if self.named && count(&self.transcript, NAME) > 0 {
+            self.named = false;
+            // The editor may have given up on an answer by now.
+            let _ = self.master.write_all(NAMED);
         }
     }
 
@@ -416,16 +427,62 @@ fn answers_about_colors_never_become_text_however_they_are_split() {
     }
 }
 
+/// The Esc that begins an answer is not the key, which would close whatever
+/// is open: on the first screen, the picker.
+#[test]
+fn an_answer_split_after_its_first_byte_closes_nothing() {
+    let second = COLORS[1..].iter().position(|b| *b == 0x1b).unwrap() + 2;
+    for split in [1, second] {
+        let mut session = Session::start("text\n\n```\ncode\n```\n");
+        session.send(b"\x1b[101;5u");
+        session.until("the commands", |s| count(&s.transcript, b"New tab") > 0);
+        session.send(&COLORS[..split]);
+        thread::sleep(Duration::from_millis(100));
+        session.send(&COLORS[split..]);
+        session.until("the reported colors", |s| {
+            count(&s.transcript, b"48;2;") > 0
+        });
+        session.send(b"zz");
+        session.until("no such command", |s| count(&s.transcript, b"matching") > 0);
+        session.send(b"\x1b[27u");
+        session.send(b"one ");
+        session.save_and_expect("one text\n\n```\ncode\n```\n");
+        session.finish();
+    }
+}
+
 #[test]
 fn answers_that_come_while_quitting_do_not_reach_the_shell() {
+    // The second wait stands for a line much slower than most.
+    for wait in [50, 700] {
+        let mut session = Session::start("text\n");
+        session.named = false;
+        session.until("question", |s| count(&s.transcript, b"\x1b]10;?\x07") == 1);
+        session.send(QUIT);
+        // The screen is back at once.
+        session.until("the shell's screen", |s| count(&s.transcript, NAME) == 1);
+        assert!(position(&session.transcript, LEAVE) < position(&session.transcript, NAME));
+        assert_eq!(count(&session.transcript, EXITED), 0);
+        thread::sleep(Duration::from_millis(wait));
+        session.send(COLORS);
+        session.send(NAMED);
+        session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        // The terminal echoes what the shell is given.
+        session.pump();
+        assert_eq!(count(&session.transcript, b"rgb:"), 0);
+        session.left_in_order(EXITED);
+    }
+}
+
+#[test]
+fn quitting_does_not_wait_for_a_terminal_that_keeps_its_colors_to_itself() {
     let mut session = Session::start("text\n");
+    session.until("question", |s| count(&s.transcript, b"\x1b]10;?\x07") == 1);
+    let start = Instant::now();
     session.send(QUIT);
-    thread::sleep(Duration::from_millis(50));
-    session.send(COLORS);
     session.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
-    // The terminal echoes what the shell is given.
-    session.pump();
-    assert_eq!(count(&session.transcript, b"rgb:"), 0);
+    let quit = start.elapsed();
+    assert!(quit < Duration::from_millis(400), "{quit:?}");
     session.left_in_order(EXITED);
 }
 
