@@ -222,10 +222,13 @@ fn edit(
             redraw |= theme::set_reported(Some(report), truecolor(env));
         }
         if closing::closing() {
-            catch_up(app, colors);
-        } else {
-            redraw |= app.tick();
+            break;
         }
+        redraw |= app.tick();
+    }
+    // Out here, because the window can close at any point above.
+    if !app.should_exit {
+        catch_up(app, colors);
     }
     Ok(())
 }
