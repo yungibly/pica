@@ -1725,7 +1725,8 @@ mod tests {
             Event::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 1,
-                row: 22,
+                // The bottom line, where a click does nothing.
+                row: 23,
                 modifiers: KeyModifiers::NONE,
             }),
         ] {

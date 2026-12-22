@@ -2238,10 +2238,12 @@ impl App {
                 event.kind,
                 MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
             );
-        // A press on a line number is one at the start of its row.
+        // A press on a line number is one at the start of its row, and one on
+        // the blank row above the bottom line is one on the last row.
         let text = Rect {
             x: self.editor_area.x,
             width: self.viewport.right() - self.editor_area.x,
+            height: self.viewport.height + status::gap(self.editor_area.height),
             ..self.viewport
         };
         if self.viewport.is_empty() || !dragged && !contains(text, event.column, event.row) {

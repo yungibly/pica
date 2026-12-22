@@ -200,3 +200,30 @@ fn a_click_in_the_text_closes_find_and_places_the_caret() {
     key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     assert_eq!(app.document.selection().range(), 12..15);
 }
+
+#[test]
+fn a_press_anywhere_below_the_text_goes_to_its_last_line() {
+    let mut app = App::new("one\ntwo\nthree".into(), None, true);
+    app.header = false;
+    let draw = |app: &mut App| {
+        Terminal::new(TestBackend::new(40, 24))
+            .unwrap()
+            .draw(|frame| app.draw(frame))
+            .unwrap();
+    };
+    draw(&mut app);
+    // All rows but the bottom line's, the blank one above it included.
+    assert_eq!(app.viewport.bottom(), 22);
+    for row in 3..24 {
+        app.document.set_caret(0).unwrap();
+        pointer(&mut app, MouseEventKind::Down(LEFT), 30, row);
+        pointer(&mut app, MouseEventKind::Up(LEFT), 30, row);
+        draw(&mut app);
+        let expected = if row < 23 { 13 } else { 0 };
+        assert_eq!(
+            app.document.selection(),
+            Selection::caret(expected),
+            "{row}"
+        );
+    }
+}
