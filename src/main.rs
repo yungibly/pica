@@ -4,6 +4,7 @@ mod cli;
 mod clipboard;
 mod file_io;
 mod icons;
+mod keys;
 mod links;
 #[allow(dead_code)] // Used by the picker.
 mod needle;

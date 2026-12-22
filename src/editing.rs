@@ -5,7 +5,8 @@ mod lines;
 mod lists;
 
 pub use general::{
-    cut_lines, duplicate, indent_newline, line_column_offset, smart_home, toggle_comment,
+    cut_lines, delete_to_line_start, duplicate, indent_newline, line_column_offset, smart_home,
+    toggle_comment,
 };
 pub use indent::{Indent, backspace, insert_tab, set_tab_width, tab_width};
 pub(crate) use lines::rearrange as rearrange_lines;

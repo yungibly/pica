@@ -1,5 +1,9 @@
 //! Searchable choices with geometry-gated acceptance and a separate query document.
-use crate::ui;
+use crate::{
+    clipboard::Clipboard,
+    keys::{self, Field},
+    ui,
+};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use pica::Document;
 use ratatui::{
@@ -11,6 +15,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) enum Action {
     None,
+    /// Nothing but something to say, such as that the query was copied.
+    Notice(String),
     Cancel,
     Quit,
     Preview(usize),
@@ -96,7 +102,8 @@ impl Picker {
         self.ready = false;
         self.hits.clear();
     }
-    pub fn handle(&mut self, event: Event) -> Action {
+    pub fn handle(&mut self, event: Event, clipboard: &mut Clipboard) -> Action {
+        let mut notice = None;
         let previous = self.matches().get(self.selected).copied();
         let revision = self.query.revision();
         match event {
@@ -104,15 +111,9 @@ impl Picker {
             Event::Paste(text) => self.insert_query(&text),
             Event::Key(key) => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                 match key.code {
                     KeyCode::Esc => return Action::Cancel,
                     KeyCode::Char('q') if ctrl => return Action::Quit,
-                    KeyCode::Char('a') if ctrl => self.query.select_all(),
-                    KeyCode::Char('u') if ctrl => {
-                        self.query.select_all();
-                        self.query.insert("");
-                    }
                     KeyCode::Up => self.selected = self.selected.saturating_sub(1),
                     KeyCode::Down => {
                         self.selected =
@@ -128,30 +129,11 @@ impl Picker {
                             return Action::Accept(*index);
                         }
                     }
-                    KeyCode::Left => self.query.move_left(shift),
-                    KeyCode::Right => self.query.move_right(shift),
-                    KeyCode::Home => {
-                        self.query.set_caret(0).expect("query start");
-                    }
-                    KeyCode::End => {
-                        self.query
-                            .set_caret(self.query.text().len())
-                            .expect("query end");
-                    }
-                    KeyCode::Backspace => {
-                        self.query.backspace();
-                    }
-                    KeyCode::Delete => {
-                        self.query.delete_forward();
-                    }
-                    KeyCode::Char(c)
-                        if !ctrl
-                            && !key.modifiers.contains(KeyModifiers::ALT)
-                            && !c.is_control() =>
-                    {
-                        self.insert_query(&c.to_string());
-                    }
-                    _ => {}
+                    _ => match keys::edit_field(&mut self.query, &key, clipboard) {
+                        Field::Typed(text) | Field::Pasted(text) => self.insert_query(&text),
+                        Field::Done(said) => notice = said,
+                        Field::Other => {}
+                    },
                 }
             }
             Event::Mouse(mouse) => match mouse.kind {
@@ -183,7 +165,7 @@ impl Picker {
                 return Action::Preview(index);
             }
         }
-        Action::None
+        notice.map_or(Action::None, Action::Notice)
     }
     fn insert_query(&mut self, text: &str) {
         let clean: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -312,10 +294,13 @@ mod tests {
                 .all(|(rect, _)| rect.right() <= 80 && rect.bottom() <= 24)
         );
         assert!(matches!(
-            picker.handle(Event::Key(crossterm::event::KeyEvent::new(
-                KeyCode::Enter,
-                KeyModifiers::NONE
-            ))),
+            picker.handle(
+                Event::Key(crossterm::event::KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE
+                )),
+                &mut Clipboard::internal()
+            ),
             Action::Accept(65_535)
         ));
     }
