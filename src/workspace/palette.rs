@@ -13,6 +13,7 @@ use ratatui::{
 pub(super) enum Command {
     New,
     Open,
+    FindInFiles,
     Save,
     SaveAs,
     Close,
@@ -56,9 +57,10 @@ pub(super) enum Command {
     Recover,
 }
 impl Command {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 44] = [
         Self::New,
         Self::Open,
+        Self::FindInFiles,
         Self::Save,
         Self::SaveAs,
         Self::Close,
@@ -105,6 +107,7 @@ impl Command {
         match self {
             Self::New => "New tab",
             Self::Open => "Open file…",
+            Self::FindInFiles => "Find in files…",
             Self::Save => "Save document",
             Self::SaveAs => "Save as…",
             Self::Close => "Close tab",
@@ -154,6 +157,7 @@ impl Command {
         match self {
             Self::New => "new-tab",
             Self::Open => "open",
+            Self::FindInFiles => "find-in-files",
             Self::Save => "save",
             Self::SaveAs => "save-as",
             Self::Close => "close-tab",
@@ -197,17 +201,18 @@ impl Command {
             Self::Recover => "recover-documents",
         }
     }
-    /// The primary key, if any. Function keys are silent aliases and never
-    /// shown; Ctrl+R names whichever toggle it performs in this document.
+    /// The primary key, if any. Ctrl+R names whichever toggle it performs in
+    /// this document.
     pub fn shortcut(self, markdown: bool) -> &'static str {
         match self {
             Self::New => "Ctrl+T",
-            Self::Open => "Ctrl+O",
+            Self::Open => "Ctrl+P",
+            Self::FindInFiles => "Ctrl+Shift+F",
             Self::Save => "Ctrl+S",
             Self::Close => "Ctrl+Q",
             Self::Find => "Ctrl+F",
-            Self::FindNext => "Ctrl+N",
-            Self::FindPrevious => "Ctrl+P",
+            Self::FindNext => "F3",
+            Self::FindPrevious => "Shift+F3",
             Self::View if markdown => "Ctrl+R",
             Self::Ruler if !markdown => "Ctrl+R",
             Self::Wrap => "Alt+Z",
