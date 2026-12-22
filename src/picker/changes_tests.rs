@@ -162,7 +162,11 @@ fn a_damaged_log_is_read_as_far_as_it_makes_sense() {
         }]
     );
     // A time past what a clock can say is no time.
-    assert!(parse(&good.replace("1700000000", &i64::MAX.to_string())).0.is_empty());
+    assert!(
+        parse(&good.replace("1700000000", &i64::MAX.to_string()))
+            .0
+            .is_empty()
+    );
     assert!(parse("").0.is_empty());
 }
 

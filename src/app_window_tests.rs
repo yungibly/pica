@@ -36,7 +36,11 @@ fn caret_on_screen(app: &App) -> bool {
 
 #[test]
 fn a_fence_with_nothing_in_it_yet_is_drawn_anywhere_in_the_file() {
-    for source in ["```rust\n```\n", "text\n\n```rust\n```\n", "text\n\n```rust"] {
+    for source in [
+        "```rust\n```\n",
+        "text\n\n```rust\n```\n",
+        "text\n\n```rust",
+    ] {
         let mut app = App::new(source.into(), None, true);
         for live in [true, false] {
             app.live = live;

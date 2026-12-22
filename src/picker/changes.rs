@@ -145,11 +145,7 @@ pub fn changed(files: &[File], moves: &[(String, Moves)], now: i64) -> Vec<u32> 
             })
             .collect();
         let times: Vec<i64> = within.iter().map(|place| time(recent[*place])).collect();
-        for step in moves
-            .0
-            .iter()
-            .filter(|step| step.at > window.start - GAP)
-        {
+        for step in moves.0.iter().filter(|step| step.at > window.start - GAP) {
             for place in written_by(*step, &times) {
                 ours[within[place]] = false;
             }
