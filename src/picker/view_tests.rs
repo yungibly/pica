@@ -407,6 +407,7 @@ fn the_mouse_opens_switches_and_scrolls_the_side_it_is_over() {
     // The wheel moves the list and keeps the selection in sight.
     bench.pointer(MouseEventKind::ScrollDown, 6, 5);
     bench.pointer(MouseEventKind::ScrollDown, 6, 5);
+    bench.picker.settle();
     let screen = bench.screen(120, 20);
     assert!(screen[2].starts_with("▌ file16.txt"), "{screen:?}");
     // Over the preview it moves that.

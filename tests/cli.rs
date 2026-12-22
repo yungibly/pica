@@ -256,11 +256,11 @@ fn plus_line_and_file_colon_line_place_the_caret() {
 }
 
 #[test]
-fn a_folder_opens_the_file_browser_there() {
+fn a_folder_opens_the_picker_there() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("inside.md"), "x").unwrap();
     let text = snapshot(&[directory.path().as_os_str()]);
-    assert!(text.contains("Open file"), "{text}");
+    assert!(text.contains("Go to file"), "{text}");
     assert!(text.contains("inside.md"), "{text}");
 }
 

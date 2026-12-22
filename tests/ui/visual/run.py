@@ -751,10 +751,9 @@ def workflows(session):
     other_source = b"# Secondary document\n\nSecond file stays exact.\n"
     other.write_bytes(other_source)
     session.key("Ctrl+o")
-    session.key("Tab")
     session.paste(str(other))
     session.key("Enter")
-    session.check("Secondary document" in session.state()["text"], "Browser opens the scratch path as a third tab")
+    session.check("Secondary document" in session.state()["text"], "The picker opens the scratch path as a third tab")
     chooser("F10", "unt2")
     count("Open documents", 1)
     session.key("Enter")

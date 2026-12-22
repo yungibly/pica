@@ -32,8 +32,8 @@ Shift with the arrows selects. Any other key with Cmd does nothing.
 | Key | Action |
 | --- | --- |
 | Ctrl+S | Save |
-| Ctrl+P or Ctrl+O | Open a file in a new tab |
-| Ctrl+Shift+F | Find in files |
+| Ctrl+P or Ctrl+O | Go to a file; see [the picker](#the-picker) |
+| Ctrl+Shift+F | Find text in every file |
 | Ctrl+T | New untitled Markdown tab |
 | Alt+, / Alt+. | Previous / next tab |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
@@ -68,26 +68,50 @@ those. Saving a document onto its own file is an ordinary save, unless the
 file changed on disk since you opened it; then Save as asks whether to
 replace the version on disk.
 
-## File browser
+## The picker
 
-Ctrl+P lists the folder of the current file: folders first, then text files.
+Ctrl+P or Ctrl+O opens the picker on files, and Ctrl+Shift+F opens it on
+text. `pica` on its own starts with it, over a blank page that Esc leaves
+you on. The list is on the left; on the right, in a window at least 90
+columns wide, is the file you are on.
 
 | Key | Action |
 | --- | --- |
-| Letters and digits | Narrow the listing to matching names. Case does not matter, and letters need only appear in order: `ntm` finds `notes.md`. |
-| Up / Down, PageUp / PageDown, Home / End | Choose among the names shown |
-| Enter | Open the chosen file, or go into the chosen folder |
-| / | After a filter, go into the folder it chose, so `sr/ap` reads like a path. With nothing typed, start a path from the root. |
-| ~ | With nothing typed, start a path from your home folder |
-| Backspace | Delete from the filter; when it is empty, go up to the parent folder |
-| Ctrl+U | Clear the filter |
-| Tab | Switch between the listing and the path field, where a whole path can be typed, pasted or edited |
-| Alt+H | Show or hide hidden (dot) files. A filter that starts with a dot finds them either way. |
-| Alt+A | Show every file, or only those that look like text |
-| Esc or Ctrl+Q | Close the browser |
+| Letters | Narrow the list. The usual editing keys work in the query, and so does a paste. |
+| Up / Down, PageUp / PageDown, Ctrl+Home / Ctrl+End | Choose |
+| Enter, or a click | Open |
+| Tab | Switch between files and text, keeping the query |
+| Shift+Up / Shift+Down, Shift+PageUp / Shift+PageDown | Scroll the preview. The mouse wheel scrolls the side it is over. |
+| Ctrl+P or Ctrl+O | Choose the next file; from text, go back to files |
+| Ctrl+F | Find text |
+| Esc or Ctrl+W | Close the picker |
+| Ctrl+Q | Quit |
 
-The folder and what you have typed read as one path at the top. The same
-controls are along the second row for the mouse.
+**Files** are those of the Git repository around the folder pica was started
+in, or of that folder when there is none. `pica folder` looks in that folder
+alone. What Git ignores is left out, and so are binary files; other hidden
+files are there. Before you type, files that somebody changed in the last day
+come first, newest on top, with how long ago in green; then the ones you
+open most. A clone or a switch of branches does not count as a change.
+
+Letters need only appear in order, and the name of a file counts for more
+than its folders: `wst` finds `workspace/state_tests.rs`. Two letters that
+changed places, or one too many, are forgiven. Several words all have to
+match, in any order, and a part of a path works too: `work/pers`. A line
+number at the end, as in `app.rs:120` or `app.rs:120:5`, opens the file there.
+
+A query that begins with `/`, `~`, `./` or `../` lists that folder instead,
+ignored files included. Enter or `/` goes into the folder you are on.
+
+**Text** is looked for in the same files as you type, exactly as written. Case
+counts only when the query has a capital. Enter opens the file with the match
+selected, and F3 goes on to the next one in it. Opening it again starts from
+the last query, or from what you had selected.
+
+To start with a blank page instead of the picker, choose "Start with the
+picker or a blank page" from Ctrl+E, or put `start = blank` in
+`settings.conf`. pica remembers the last 500 files you opened, in its state
+folder; `--no-state` leaves that out.
 
 ## Editing
 
@@ -223,7 +247,7 @@ line shows where it leads, which the live view otherwise hides.
   through `xdg-open` on Linux and `open` on macOS.
 - A path opens that file in a tab, taken from the folder of the document
   holding the link, if it is an existing text file. `notes.md#a-heading`
-  goes to that heading in it. A folder opens the file browser there.
+  goes to that heading in it. A folder opens the picker there.
 - `#a-heading` alone goes to that heading in the same document.
 
 Nothing opens unless you ask. Every other kind of address (`file:`,
@@ -299,8 +323,8 @@ you bind needs Ctrl, Alt or Cmd, or must be a function key, so typing and plain
 movement always work. If a key appears twice, the later line wins.
 
 A default key keeps its job until you give that key another one. Your keys
-apply in the text and in Find, not while the command palette, a picker, the
-file browser or a prompt has the keyboard. Ctrl+E shows every command with
+apply in the text and in Find, not while the command palette, a picker or a
+prompt has the keyboard. Ctrl+E shows every command with
 the key it has now, and the status line names the keys that now open the
 commands and the help, as do the hints on an empty page; the help sheet
 itself always lists the defaults, and says so once you have changed any.
@@ -357,6 +381,7 @@ below apply to your keys too: some combinations never reach a program.
 | `tab-width` | Tab width |
 | `reload` | Reload file from disk |
 | `recover-documents` | Recover documents |
+| `toggle-start` | Start with the picker or a blank page |
 
 To bind something that has no command name, such as select all or paste,
 point your key at its default key: `alt+a = ctrl+a`.
@@ -366,8 +391,7 @@ point your key at its default key: `alt+a = ctrl+a`.
 Function keys from earlier versions still work but are not shown anywhere:
 F1 help, F2 commands, F4 save as, F5
 reload, F6 live or source view, F7 / F8 previous / next tab, F9 outline
-sidebar, F10 switch document and F11 go to heading. Inside the file browser,
-F2 and F5 are Alt+H and Alt+A. Nano's Ctrl+W also opens Find.
+sidebar, F10 switch document and F11 go to heading. Nano's Ctrl+W also opens Find.
 
 ## Terminal notes
 
@@ -401,7 +425,8 @@ F2 and F5 are Alt+H and Alt+A. Nano's Ctrl+W also opens Find.
 pica notes.md todo.md      # one tab each; the first is active
 pica +120 src/app.rs       # open at line 120 (also: src/app.rs +120)
 pica src/app.rs:120:5      # line and column, when no file has that name
-pica ~/projects            # open the file browser in a folder
+pica                       # choose a file, or Esc for a blank page
+pica ~/projects            # choose a file in that folder
 git log | pica             # read piped input into an unsaved buffer
 pica -                     # read standard input explicitly
 pica --no-wrap server.log  # keep each line on one row for this launch
