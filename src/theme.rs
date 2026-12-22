@@ -9,9 +9,7 @@ use data::BUILTINS;
 mod reported;
 pub use reported::{look, set_reported, settle};
 mod roles;
-pub use roles::{BAR, accent, dim, faint, field_selection, found, picked, row};
-#[allow(unused_imports)] // For the picker.
-pub use roles::{matched, recent};
+pub use roles::{BAR, accent, dim, faint, field_selection, found, matched, picked, recent, row};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
