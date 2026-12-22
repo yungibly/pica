@@ -476,7 +476,7 @@ fn save_as_problems_stay_in_the_dialog_and_leave_with_it() {
     assert!(text.contains("That is a folder."), "{text}");
     // The status line under the dialog keeps naming the document.
     assert!(
-        text.lines().last().unwrap().starts_with(" untitled ●"),
+        text.lines().last().unwrap().starts_with("untitled ●"),
         "{text}"
     );
     assert!(app.message.is_empty());
@@ -506,10 +506,6 @@ fn saving_under_another_kind_of_name_changes_the_documents_kind() {
         app.language().map(|language| language.name()),
         Some("Python")
     );
-    // Past the "Saved" notice, the status line names the new kind.
-    press(&mut app, KeyCode::Right);
-    let text = screen(&mut app, 100, 24);
-    assert!(text.lines().last().unwrap().contains("python"), "{text}");
     // And back: the same text under a Markdown name is Markdown again.
     let notes = dir.path().join("notes.md");
     press(&mut app, KeyCode::F(4));

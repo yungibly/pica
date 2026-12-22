@@ -139,7 +139,7 @@ fn derive(palette: Palette) -> ChromePalette {
         // Preserve the actual theme accent as the small solid badge. Derive
         // its own ink; document foreground or reverse-video may be unreadable.
         status_accent: pair(palette.background, palette.accent),
-        status_alternate: pair(palette.background, palette.headings[1]),
+        status_alternate: pair(palette.background, palette.link),
         status_secondary: pair(palette.foreground, secondary_background),
         status_warning: pair(palette.warning, warning_background),
     }
