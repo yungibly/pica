@@ -64,8 +64,8 @@ impl Picker {
 
     /// Draw over the whole window. `news` is a message pica has for the user,
     /// who would not see it behind the picker; returns whether it is there to
-    /// read now.
-    pub fn draw(&mut self, frame: &mut Frame, news: Option<&str>) -> bool {
+    /// read now. `front` is false while something else has the keys.
+    pub fn draw(&mut self, frame: &mut Frame, news: Option<&str>, front: bool) -> bool {
         let area = frame.area();
         self.places = Places::default();
         frame.render_widget(Clear, area);
@@ -73,7 +73,7 @@ impl Picker {
         if area.height == 0 || area.width < 4 {
             return false;
         }
-        self.draw_query(frame, Rect::new(area.x, area.y, area.width, 1));
+        self.draw_query(frame, Rect::new(area.x, area.y, area.width, 1), front);
         let tall = area.height >= 8;
         // Rows taken above and below the lists, blank ones among them.
         let (above, below) = match area.height {
@@ -136,7 +136,7 @@ impl Picker {
         }
     }
 
-    fn draw_query(&mut self, frame: &mut Frame, row: Rect) {
+    fn draw_query(&mut self, frame: &mut Frame, row: Rect, front: bool) {
         let mut right = row.right();
         let labels = [("text", Mode::Text), ("files", Mode::Files)];
         if row.width >= 30 {
@@ -189,7 +189,7 @@ impl Picker {
             "",
             &self.query,
             Focus::Query,
-            true,
+            front,
             None,
         ));
     }
@@ -219,8 +219,10 @@ impl Picker {
                 self.draw_file_row(frame, line, row, now);
             }
         }
-        if rows == 0 && self.complete() {
+        let slow = self.mode == Mode::Text && self.text.slow();
+        if rows == 0 && (slow || self.complete()) {
             let text = match self.mode {
+                Mode::Text if slow => "Searching…",
                 Mode::Text if self.query.text().is_empty() => "",
                 Mode::Text => "Nothing found",
                 Mode::Files if self.wanted.is_empty() => "No files here",

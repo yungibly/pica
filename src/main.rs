@@ -4,6 +4,7 @@ mod clipboard;
 mod closing;
 mod file_io;
 mod icons;
+mod keeper;
 mod keys;
 mod links;
 mod needle;

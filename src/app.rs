@@ -224,7 +224,6 @@ struct Anchor {
 #[derive(Debug, PartialEq, Eq)]
 enum Overlay {
     None,
-    Help,
     Quit,
     Reload,
     SaveAs { quit_after: bool },
@@ -287,7 +286,13 @@ pub struct App {
     search_geometry: SearchGeometry,
     field_drag: Option<FieldDrag>,
     overlay: Overlay,
+    /// Whether Find was open, with or without Replace, when a dialog took
+    /// its place. It comes back when the dialog closes.
+    find_beneath: Option<bool>,
+    /// The help sheet is in front of everything, which waits as it was.
+    help: bool,
     help_scroll: usize,
+    help_area: Cell<Rect>,
     reload_prompt_visible: Cell<bool>,
     last_disk_change: Option<ExternalChange>,
     /// The smallest indentation step of a revision, for indent guides.
@@ -394,7 +399,7 @@ impl App {
 
     /// What the file held when the document last agreed with it, or `None`
     /// without a file on disk.
-    pub(crate) fn disk_text(&self) -> Option<&[u8]> {
+    pub(crate) fn disk_text(&self) -> Option<&std::sync::Arc<[u8]>> {
         self.file.as_ref().and_then(FileState::baseline)
     }
 
@@ -458,7 +463,7 @@ impl App {
         if self.file.is_none() {
             self.inform("Nothing to reload yet");
         } else if self.document.is_dirty() {
-            self.overlay = Overlay::Reload;
+            self.open_dialog(Overlay::Reload);
             self.reload_prompt_visible.set(false);
         } else {
             self.reload_from_disk();
@@ -576,13 +581,13 @@ impl App {
                     });
                 }
                 Err(_) => {
-                    self.overlay = Overlay::None;
+                    self.close_dialog();
                     self.reload_prompt_visible.set(false);
                     self.inform(format!("Not reloaded · {TOO_LARGE_TO_RELOAD}"));
                 }
             },
             Err(error) => {
-                self.overlay = Overlay::None;
+                self.close_dialog();
                 self.reload_prompt_visible.set(false);
                 self.inform(format!(
                     "Not reloaded · {}",
@@ -597,10 +602,15 @@ impl App {
     }
 
     pub(crate) fn has_modal(&self) -> bool {
-        matches!(
-            self.overlay,
-            Overlay::Help | Overlay::SaveAs { .. } | Overlay::Quit | Overlay::Reload
-        )
+        self.help
+            || matches!(
+                self.overlay,
+                Overlay::SaveAs { .. } | Overlay::Quit | Overlay::Reload
+            )
+    }
+
+    pub(crate) fn helping(&self) -> bool {
+        self.help
     }
 
     pub(crate) fn workspace_commands_allowed(&self) -> bool {
@@ -622,24 +632,54 @@ impl App {
             Overlay::Quit => Some(1),
             Overlay::Reload => Some(2),
             Overlay::SaveAs { .. } => self.save_as.question_kind(),
-            Overlay::None | Overlay::Help | Overlay::Search { .. } => None,
+            Overlay::None | Overlay::Search { .. } => None,
         }
     }
 
-    pub(crate) fn deactivate(&mut self) {
+    /// Something opens in front. What is open here waits underneath, to be
+    /// there again when that closes.
+    pub(crate) fn pause(&mut self) {
         self.document.break_undo_group();
         self.reload_prompt_visible.set(false);
-        self.overlay = Overlay::None;
-        self.close_save_as();
-        if !self.search.query.text().is_empty() {
-            self.last_query = self.search.query.text().to_owned();
-        }
-        self.search = Search::default();
+        self.help = false;
         self.cut_chain = None;
         self.search_geometry = SearchGeometry::default();
         self.field_drag = None;
         self.dragging = false;
         self.anchor_screen_row = None;
+    }
+
+    /// Leave this document for another, or for something to be done to it:
+    /// Find and any dialog close.
+    pub(crate) fn deactivate(&mut self) {
+        self.pause();
+        self.overlay = Overlay::None;
+        self.find_beneath = None;
+        self.close_save_as();
+        if !self.search.query.text().is_empty() {
+            self.last_query = self.search.query.text().to_owned();
+        }
+        self.search = Search::default();
+    }
+
+    /// Ask something, or for a path, in front of the text and of Find.
+    fn open_dialog(&mut self, dialog: Overlay) {
+        if let Overlay::Search { replace } = self.overlay {
+            self.find_beneath = Some(replace);
+        }
+        self.overlay = dialog;
+    }
+
+    /// The dialog is done with. Find, if it was open, takes the keys again
+    /// rather than leave them to the text and the match selected in it.
+    fn close_dialog(&mut self) {
+        self.close_save_as();
+        if !matches!(self.overlay, Overlay::Search { .. }) {
+            self.overlay = self
+                .find_beneath
+                .take()
+                .map_or(Overlay::None, |replace| Overlay::Search { replace });
+        }
     }
 
     pub(crate) fn save_for_workspace(&mut self) {
@@ -794,7 +834,10 @@ impl App {
             search_geometry: SearchGeometry::default(),
             field_drag: None,
             overlay: Overlay::None,
+            find_beneath: None,
+            help: false,
             help_scroll: 0,
+            help_area: Cell::new(Rect::default()),
             reload_prompt_visible: Cell::new(false),
             last_disk_change: None,
             indent_unit: Cell::new(None),
@@ -829,6 +872,7 @@ impl App {
         // Only direct text entry may continue a typing group. UI commands,
         // failed saves, view changes and pointer gestures must end it too.
         let typing = self.overlay == Overlay::None
+            && !self.help
             && matches!(&event, Event::Key(key)
                 if key.kind != KeyEventKind::Release && keys::typed(key).is_some());
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
@@ -861,7 +905,7 @@ impl App {
                 self.field_drag = None;
                 self.key(key);
             }
-            Event::Paste(text) if !text.is_empty() => {
+            Event::Paste(text) if !text.is_empty() && !self.help => {
                 self.search_geometry = SearchGeometry::default();
                 self.field_drag = None;
                 if matches!(self.overlay, Overlay::Search { .. }) {
@@ -870,9 +914,10 @@ impl App {
                     self.save_as_insert(&text, true);
                 } else if self.overlay == Overlay::None {
                     self.finish_gesture();
-                    self.document.insert(&text);
+                    pica::editing::paste(&mut self.document, &text);
                 }
             }
+            Event::Mouse(event) if self.help => self.help_mouse(event),
             Event::Mouse(event) if matches!(self.overlay, Overlay::Search { .. }) => {
                 self.search_mouse(event)
             }
@@ -890,8 +935,12 @@ impl App {
             }
             _ => {}
         }
-        if self.document.revision() != before.0 && self.document.selection().head != before.1 {
-            self.affinity = Affinity::Downstream;
+        if self.document.revision() != before.0 {
+            // Up and Down go on from where the edit left the caret.
+            self.preferred_column = None;
+            if self.document.selection().head != before.1 {
+                self.affinity = Affinity::Downstream;
+            }
         }
     }
 
@@ -1527,6 +1576,10 @@ impl App {
     fn key(&mut self, key: KeyEvent) {
         // A key between two presses makes them separate clicks.
         self.last_click = None;
+        if self.help {
+            self.help_key(key);
+            return;
+        }
         if matches!(self.overlay, Overlay::Search { .. }) {
             self.search_key(key);
             return;
@@ -1597,7 +1650,7 @@ impl App {
                 KeyCode::Char('x') => self.copy(true),
                 KeyCode::Char('v') => match self.clipboard.paste() {
                     Ok(text) => {
-                        self.document.insert(&text);
+                        pica::editing::paste(&mut self.document, &text);
                     }
                     Err(notice) => self.inform(notice),
                 },
@@ -1678,7 +1731,7 @@ impl App {
             }
         }
         match key.code {
-            KeyCode::F(1) => self.open_help(),
+            KeyCode::F(1) => self.toggle_help(),
             KeyCode::F(3) => self.find_adjacent(shift),
             KeyCode::F(4) => self.start_save_as(false),
             KeyCode::F(5) => self.request_reload(),
@@ -1784,9 +1837,54 @@ impl App {
         self.follow_cursor = true;
     }
 
-    fn open_help(&mut self) {
-        self.help_scroll = 0;
-        self.overlay = Overlay::Help;
+    /// F1: the help sheet, over whatever is open, or away again.
+    pub(crate) fn toggle_help(&mut self) {
+        if self.help {
+            self.help = false;
+        } else {
+            self.pause();
+            self.help_scroll = 0;
+            self.help = true;
+        }
+    }
+
+    pub(crate) fn close_help(&mut self) {
+        self.help = false;
+    }
+
+    fn help_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::F(1) | KeyCode::Enter => self.help = false,
+            _ if keys::closes_list(&key) => self.help = false,
+            KeyCode::Up => self.scroll_help(-1),
+            KeyCode::Down => self.scroll_help(1),
+            KeyCode::PageUp => self.scroll_help(-8),
+            KeyCode::PageDown => self.scroll_help(8),
+            KeyCode::Home => self.scroll_help(isize::MIN),
+            KeyCode::End => self.scroll_help(isize::MAX),
+            _ => {}
+        }
+    }
+
+    fn scroll_help(&mut self, rows: isize) {
+        self.help_scroll = self
+            .help_scroll
+            .saturating_add_signed(rows)
+            .min(help_sheet(1).len() - 1);
+    }
+
+    /// The wheel scrolls the sheet, and a click beside it puts it away.
+    fn help_mouse(&mut self, event: MouseEvent) {
+        match event.kind {
+            MouseEventKind::ScrollUp => self.scroll_help(-3),
+            MouseEventKind::ScrollDown => self.scroll_help(3),
+            MouseEventKind::Down(MouseButton::Left)
+                if !contains(self.help_area.get(), event.column, event.row) =>
+            {
+                self.help = false;
+            }
+            _ => {}
+        }
     }
 
     /// Micro's ruler: line numbers on or off in numbered views.
@@ -2267,12 +2365,21 @@ impl App {
             self.search_too_short();
             return;
         }
+        let text = self.with_own_newlines(text);
         if let Some(input) = self.search.input_mut() {
-            input.insert(text);
+            input.insert(&text);
         }
         if self.search.focus == Focus::Query {
             self.update_query();
         }
+    }
+
+    /// Text pasted into Find or Replace, with the line endings the document
+    /// has, so that lines copied from it are found in it.
+    fn with_own_newlines(&self, text: &str) -> String {
+        let at = self.document.selection().range().start;
+        let newline = pica::editing::preferred_newline(self.document.text(), at);
+        pica::editing::with_newlines(text, newline).into_owned()
     }
 
     fn replace_current(&mut self) {
@@ -2336,7 +2443,16 @@ impl App {
             self.overlay = Overlay::None;
             return;
         }
-        if control && matches!(key.code, KeyCode::Char('s' | 'S' | 'q')) {
+        // Saving leaves Find as it is, so what is typed next still goes there.
+        if control && matches!(key.code, KeyCode::Char('s' | 'S')) {
+            if shift {
+                self.start_save_as(false);
+            } else {
+                self.save(false);
+            }
+            return;
+        }
+        if control && key.code == KeyCode::Char('q') {
             self.overlay = Overlay::None;
             self.key(key);
             return;
@@ -2350,7 +2466,7 @@ impl App {
             return;
         }
         if key.code == KeyCode::F(1) {
-            self.open_help();
+            self.toggle_help();
             return;
         }
         if key.code == KeyCode::F(4) {
@@ -2409,9 +2525,11 @@ impl App {
         let before = input.revision();
         let mut notice = None;
         match keys::edit_field(input, &key, &mut self.clipboard) {
-            Field::Typed(text) | Field::Pasted(text) => {
+            Field::Typed(text) => {
                 input.insert(&text);
             }
+            // This looks for the pasted query itself.
+            Field::Pasted(text) => return self.insert_search_text(&text),
             Field::Done(said) => notice = said,
             Field::Other => {}
         }
@@ -2526,7 +2644,7 @@ impl App {
                         crate::file_io::explain(&error),
                         self.next_step("save as")
                     ));
-                    self.overlay = Overlay::None;
+                    self.close_dialog();
                 }
             }
         } else {
@@ -2535,10 +2653,11 @@ impl App {
     }
 
     fn overlay_key(&mut self, key: KeyEvent) {
-        if key.code == KeyCode::Esc {
-            self.overlay = Overlay::None;
+        if key.code == KeyCode::Esc
+            || self.saving_as() && self.question().is_none() && keys::closes_list(&key)
+        {
             self.reload_prompt_visible.set(false);
-            self.close_save_as();
+            self.close_dialog();
             return;
         }
         if let Overlay::SaveAs { quit_after } = self.overlay {
@@ -2551,7 +2670,7 @@ impl App {
             {
                 match key.code {
                     KeyCode::Char('n' | 'N') => {
-                        self.overlay = Overlay::None;
+                        self.close_dialog();
                         self.reload_prompt_visible.set(false);
                     }
                     KeyCode::Char('y' | 'Y') if self.reload_prompt_visible.get() => {
@@ -2562,34 +2681,17 @@ impl App {
             }
             return;
         }
-        match &mut self.overlay {
-            Overlay::Help => {
-                match key.code {
-                    KeyCode::F(1) | KeyCode::Enter => self.overlay = Overlay::None,
-                    KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
-                    KeyCode::Down => self.help_scroll += 1,
-                    KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(8),
-                    KeyCode::PageDown => self.help_scroll += 8,
-                    KeyCode::Home => self.help_scroll = 0,
-                    KeyCode::End => self.help_scroll = usize::MAX,
-                    _ => {}
-                }
-                self.help_scroll = self.help_scroll.min(help_sheet(1).len() - 1);
+        // Like every question, only a plain press answers: never a repeat a
+        // terminal reports as one, nor a chord.
+        if self.overlay == Overlay::Quit
+            && key.kind == KeyEventKind::Press
+            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+        {
+            match key.code {
+                KeyCode::Char('y' | 'Y') => self.save(true),
+                KeyCode::Char('n' | 'N') => self.should_exit = true,
+                _ => {}
             }
-            // Like every question, only a plain press answers: never a
-            // repeat a terminal reports as one, nor a chord.
-            Overlay::Quit
-                if key.kind == KeyEventKind::Press
-                    && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT) =>
-            {
-                match key.code {
-                    KeyCode::Char('y' | 'Y') => self.save(true),
-                    KeyCode::Char('n' | 'N') => self.should_exit = true,
-                    _ => {}
-                }
-            }
-            Overlay::Quit => {}
-            Overlay::None | Overlay::Search { .. } | Overlay::Reload | Overlay::SaveAs { .. } => {}
         }
     }
 
@@ -2599,11 +2701,15 @@ impl App {
 
     pub(crate) fn draw_with_cursor(&mut self, frame: &mut Frame, show_cursor: bool) {
         self.draw_in(frame, frame.area(), show_cursor);
+        if self.help {
+            self.draw_help(frame);
+        }
     }
 
     /// Draw inside an absolute editor slice, preserving the reserved header rows.
     pub(crate) fn draw_in(&mut self, frame: &mut Frame, area: Rect, show_cursor: bool) {
         let area = area.intersection(frame.area());
+        let show_cursor = show_cursor && !self.help;
         if self.editor_area != area {
             self.dragging = false;
             self.field_drag = None;
@@ -3268,7 +3374,6 @@ impl App {
         let text = |line: &'static str| Line::from(line);
         match &self.overlay {
             Overlay::None | Overlay::Search { .. } => {}
-            Overlay::Help => self.draw_help(frame),
             Overlay::Reload => {
                 let shown = ui::dialog(
                     frame,
@@ -3305,8 +3410,9 @@ impl App {
     /// A two-column keyboard reference when both columns fit whole, one
     /// otherwise. The panel is as wide as its text, so nothing in it is cut
     /// off while the window can hold the longest line.
-    fn draw_help(&self, frame: &mut Frame) {
+    pub(crate) fn draw_help(&self, frame: &mut Frame) {
         let area = frame.area();
+        self.help_area.set(area);
         let width = area.width.saturating_sub(4);
         let height = area.height.saturating_sub(2);
         if width < 24 || height < 5 {
@@ -3328,6 +3434,7 @@ impl App {
             width,
             height,
         );
+        self.help_area.set(rect);
         // The sheet lists the keys pica ships with; say so when the user
         // has changed some.
         let note = self.custom_keys.is_some().then_some("default keys");
@@ -3882,7 +3989,7 @@ mod tests {
             )));
         }
         assert_eq!(app.document.text(), "one\ntwo");
-        app.open_help();
+        app.toggle_help();
         key(
             &mut app,
             KeyCode::Down,
@@ -4007,13 +4114,14 @@ mod tests {
     #[test]
     fn dialogs_do_not_repeat_their_instructions_in_the_statusline() {
         let mut app = App::new("one two".into(), None, true);
-        for overlay in [
-            Overlay::Help,
-            Overlay::Quit,
-            Overlay::Reload,
-            Overlay::SaveAs { quit_after: false },
+        for (overlay, help) in [
+            (Overlay::None, true),
+            (Overlay::Quit, false),
+            (Overlay::Reload, false),
+            (Overlay::SaveAs { quit_after: false }, false),
         ] {
             app.overlay = overlay;
+            app.help = help;
             let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
             terminal
                 .draw(|frame| app.draw_footer(frame, frame.area()))
@@ -5246,7 +5354,8 @@ mod tests {
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.document.text(), "- [x] Done\n- [ ] ");
         app.handle_event(Event::Paste("one\n- untouched\r\n".into()));
-        assert!(app.document.text().ends_with("one\n- untouched\r\n"));
+        // Literal but for its line endings, which become the document's.
+        assert_eq!(app.document.text(), "- [x] Done\n- [ ] one\n- untouched\n");
         let selection = app.document.selection();
         key(&mut app, KeyCode::F(6), KeyModifiers::NONE);
         assert_eq!(app.document.selection(), selection);
@@ -5386,7 +5495,7 @@ mod tests {
     fn untitled_save_failure_can_be_recovered_through_save_as() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = App::new(String::new(), None, true);
-        app.handle_event(Event::Paste("draft\r\n".into()));
+        app.document.insert("draft\r\n");
         key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
         app.handle_event(Event::Paste(
@@ -6109,8 +6218,10 @@ mod tests {
         search(&mut app, "cat", false);
         key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert_eq!(std::fs::read_to_string(path).unwrap(), "new cat");
-        assert_eq!(app.overlay, Overlay::None);
+        // Find stays, so what is typed next does not replace the match.
+        assert_eq!(app.overlay, Overlay::Search { replace: false });
         assert!(!app.document.is_dirty());
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         app.document.insert("dog");
         search(&mut app, "dog", true);
         key(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
@@ -6120,6 +6231,8 @@ mod tests {
         search(&mut app, "dog", false);
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         assert!(matches!(app.overlay, Overlay::SaveAs { .. }));
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.overlay, Overlay::Search { replace: false });
     }
 
     fn pointer(
@@ -6831,7 +6944,7 @@ mod tests {
                     Block::default().style(Style::default().bg(Color::Magenta)),
                     Rect::new(0, 0, 26, 36),
                 );
-                app.draw_overlay(frame);
+                app.draw_help(frame);
             })
             .unwrap();
         // The modal straddles the sidebar boundary and must win at that cell.

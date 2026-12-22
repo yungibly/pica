@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 impl Workspace {
     pub(super) fn open_documents(&mut self) {
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         self.sidebar.focused = false;
         let directory = std::env::current_dir().ok();
         let paths: Vec<_> = self.tabs.iter().map(|tab| tab.editor.path()).collect();
@@ -85,7 +85,7 @@ impl Workspace {
     }
 
     pub(super) fn open_headings(&mut self) {
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         self.sidebar.focused = false;
         self.refresh_outline(true);
         let document = &self.editor().document;

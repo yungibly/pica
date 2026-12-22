@@ -360,10 +360,12 @@ fn edit(
     Ok(())
 }
 
-/// What was typed before the window closed still counts, if it is here. An
-/// answer about colors is still not typing.
+/// What was typed before the window closed still counts, if it is here. That
+/// can be a good deal, with saves among it, when pica was waiting for a slow
+/// disk. The limit is for a terminal that never stops. An answer about colors
+/// is still not typing.
 fn catch_up(app: &mut App, colors: &mut Colors) {
-    let end = Instant::now() + Duration::from_millis(50);
+    let end = Instant::now() + Duration::from_secs(3);
     while !app.should_exit
         && Instant::now() < end
         && event::poll(Duration::from_millis(1)).unwrap_or(false)

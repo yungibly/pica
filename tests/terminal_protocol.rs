@@ -1101,6 +1101,28 @@ fn what_was_typed_just_before_the_window_closed_is_kept() {
     assert_eq!(count(&records[0], b"last words disk"), 1);
 }
 
+/// Saves among it take their time with a file this large, as with a small one
+/// on a busy disk. What was typed after them still counts.
+#[test]
+fn what_was_typed_behind_a_slow_save_is_kept_when_the_window_closes() {
+    let state = tempfile::tempdir().unwrap();
+    let source = "some words to a line\n".repeat(200_000);
+    let mut session = Session::start_with_state(&source, Some(state.path()));
+    session.send(b"one \x13two \x13three \x13four ");
+    // SAFETY: the pre-exec setsid gives this session its own group.
+    unsafe { libc::kill(-(session.child.id() as i32), libc::SIGTERM) };
+    session.until("the editor's exit", |s| {
+        count(&s.transcript, b"PICA_EXIT=143") == 1
+    });
+    let start = |bytes: &[u8]| String::from_utf8_lossy(&bytes[..30]).into_owned();
+    let saved = fs::read(&session.fixture).unwrap();
+    assert_eq!(start(&saved), "one two three some words to a ");
+    let records = records(state.path());
+    assert_eq!(records.len(), 1);
+    assert_eq!(count(&records[0], b"one two three four some"), 1);
+    session.left_in_order(b"PICA_EXIT=143");
+}
+
 /// Closing reads out the input too, and an answer about colors in it is
 /// still not typing, whole or cut short.
 #[test]
@@ -1149,7 +1171,8 @@ fn a_closed_window_keeps_edits_to_files_and_drops_untitled_text() {
             } else {
                 // Nothing kept, and no empty folder left to say so.
                 let sessions = fs::read_dir(state.path().join("state/pica/recovery"))
-                    .unwrap()
+                    .into_iter()
+                    .flatten()
                     .count();
                 assert_eq!(sessions, 0, "{ending:?}, untitled: {untitled}");
             }
