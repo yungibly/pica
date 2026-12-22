@@ -15,7 +15,7 @@ use crossterm::event::{
 use pica::{BlockKind, Document, InlineStyle, MarkdownSnapshot, Selection, editing::Indent};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
@@ -220,6 +220,25 @@ struct Anchor {
     line: usize,
     row: usize,
 }
+
+fn reload_body() -> [Line<'static>; 2] {
+    [
+        "Replace local edits with disk text?".into(),
+        Line::from(Span::styled(
+            "Undo can restore your local edits.",
+            ui::muted(),
+        )),
+    ]
+}
+
+/// The answers when a reload would replace unsaved edits, and when quitting
+/// would lose them.
+const RELOAD_KEYS: ui::Keys = &[("Y", "Reload"), ("N", "Keep editing ⏎")];
+const QUIT_KEYS: ui::Keys = &[
+    ("Y", "Save and quit ⏎"),
+    ("N", "Discard"),
+    ("Esc", "Keep editing"),
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Overlay {
@@ -2665,33 +2684,33 @@ impl App {
             return;
         }
         if self.overlay == Overlay::Reload {
-            if key.kind == KeyEventKind::Press
-                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            {
-                match key.code {
-                    KeyCode::Char('n' | 'N') => {
-                        self.close_dialog();
-                        self.reload_prompt_visible.set(false);
-                    }
-                    KeyCode::Char('y' | 'Y') if self.reload_prompt_visible.get() => {
-                        self.reload_from_disk()
-                    }
-                    _ => {}
+            match ui::answer(&key, RELOAD_KEYS) {
+                Some('n') => {
+                    self.close_dialog();
+                    self.reload_prompt_visible.set(false);
                 }
+                Some('y') if self.reload_prompt_visible.get() => self.reload_from_disk(),
+                _ => {}
             }
             return;
         }
-        // Like every question, only a plain press answers: never a repeat a
-        // terminal reports as one, nor a chord.
-        if self.overlay == Overlay::Quit
-            && key.kind == KeyEventKind::Press
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-        {
-            match key.code {
-                KeyCode::Char('y' | 'Y') => self.save(true),
-                KeyCode::Char('n' | 'N') => self.should_exit = true,
+        if self.overlay == Overlay::Quit {
+            match ui::answer(&key, QUIT_KEYS) {
+                Some('y') => self.save(true),
+                Some('n') => self.should_exit = true,
                 _ => {}
             }
+        }
+    }
+
+    /// The key that a click at `at` stands for, when it is on one of the keys
+    /// of the dialog in front.
+    pub(crate) fn dialog_key_at(&self, area: Rect, at: Position) -> Option<KeyCode> {
+        match self.overlay {
+            _ if self.help => None,
+            Overlay::Reload => ui::answer_at(area, &reload_body(), RELOAD_KEYS, 60, at),
+            Overlay::SaveAs { .. } => self.save_as_key_at(area, at),
+            Overlay::None | Overlay::Quit | Overlay::Search { .. } => None,
         }
     }
 
@@ -3371,35 +3390,18 @@ impl App {
 
     pub(crate) fn draw_overlay(&self, frame: &mut Frame) {
         self.reload_prompt_visible.set(false);
-        let text = |line: &'static str| Line::from(line);
         match &self.overlay {
             Overlay::None | Overlay::Search { .. } => {}
             Overlay::Reload => {
-                let shown = ui::dialog(
-                    frame,
-                    "Reload from disk",
-                    &[
-                        text("Replace local edits with disk text?"),
-                        Line::from(Span::styled(
-                            "Undo can restore your local edits.",
-                            ui::muted(),
-                        )),
-                    ],
-                    &[("Y", "Reload"), ("N", "Keep editing")],
-                    60,
-                );
+                let shown = ui::dialog(frame, "Reload from disk", &reload_body(), RELOAD_KEYS, 60);
                 self.reload_prompt_visible.set(shown);
             }
             Overlay::Quit => {
                 ui::dialog(
                     frame,
                     "Unsaved changes",
-                    &[text("Save before quitting?")],
-                    &[
-                        ("Y", "Save and quit"),
-                        ("N", "Discard"),
-                        ("Esc", "Keep editing"),
-                    ],
+                    &["Save before quitting?".into()],
+                    QUIT_KEYS,
                     64,
                 );
             }

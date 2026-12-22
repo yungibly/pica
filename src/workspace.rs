@@ -26,7 +26,7 @@ use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
 use crate::{app::App, clipboard::Clipboard, keys, projection::safe_text};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use palette::{Action as PaletteAction, Command, Palette};
 use persistence::Persistence;
@@ -34,7 +34,7 @@ use pica::editing::Indent;
 use picker::{Action as ChoiceAction, Picker};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::Modifier,
     text::{Line, Span},
 };
@@ -95,14 +95,14 @@ impl Held {
         }
     }
 
-    /// The only kind of key a question takes as its answer.
+    /// The only kinds of key a question takes as its answer.
     fn answers(self) -> bool {
-        matches!(self.code, KeyCode::Char(_)) && !self.chord
+        matches!(self.code, KeyCode::Char(_) | KeyCode::Enter) && !self.chord
     }
 }
 
 /// The answers to the unsaved-document question, and its greatest width.
-const UNSAVED_KEYS: &[(&str, &str)] = &[("Y", "Save"), ("N", "Discard"), ("Esc", "Cancel")];
+const UNSAVED_KEYS: crate::ui::Keys = &[("Y", "Save ⏎"), ("N", "Discard"), ("Esc", "Cancel")];
 const UNSAVED_WIDTH: u16 = 72;
 
 struct Tab {
@@ -978,6 +978,14 @@ impl Workspace {
         if matches!(event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             return;
         }
+        // A click on an answer, or on another key a dialog shows, is that key.
+        let event = match event {
+            Event::Mouse(mouse) => match self.dialog_key_at(&mouse) {
+                Some(code) => Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+                None => Event::Mouse(mouse),
+            },
+            event => event,
+        };
         let now = clock();
         // Keys a command or a binding sends are not presses.
         let pressed = match &event {
@@ -993,15 +1001,13 @@ impl Workspace {
             }
             self.answered = None;
         }
-        let asked = pressed
-            .filter(|key| key.answers())
-            .and_then(|key| Some((key, self.question()?)));
+        let asked = self.question();
         self.dispatch(event);
-        self.offer_kept();
-        // A character that made the question go away, or gave way to the
-        // next one, answered it.
-        if let Some((key, asked)) = asked
-            && self.question() != Some(asked)
+        // The key that brought a question up has not read it. One that made a
+        // question go away, or give way to the next one, has answered.
+        if let Some(key) = pressed
+            && self.question() != asked
+            && (asked.is_none() || key.answers())
         {
             // Acting on an answer can take a while, a save to a slow disk
             // most of all, and the presses that queued up behind it arrive
@@ -1012,6 +1018,34 @@ impl Workspace {
                 at: done,
                 last: done,
             });
+        }
+        self.offer_kept();
+    }
+
+    /// Take no more presses of `code` until it is let go.
+    fn hold(&mut self, code: KeyCode) {
+        let now = Instant::now();
+        self.answered = Some(Answer {
+            key: Held { code, chord: false },
+            at: now,
+            last: now,
+        });
+    }
+
+    /// The key a click stands for, when it is on one a dialog shows.
+    fn dialog_key_at(&self, mouse: &MouseEvent) -> Option<KeyCode> {
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) || !self.layout_valid {
+            return None;
+        }
+        let at = Position::new(mouse.column, mouse.row);
+        if self.choice.is_some() || self.palette.is_some() || self.files.picker.is_some() {
+            None
+        } else if self.offer.is_some() {
+            self.offer_key_at(at)
+        } else if let Some(body) = self.unsaved_question() {
+            crate::ui::answer_at(self.area, &body, UNSAVED_KEYS, UNSAVED_WIDTH, at)
+        } else {
+            self.editor().dialog_key_at(self.area, at)
         }
     }
 
@@ -1142,17 +1176,12 @@ impl Workspace {
                 return;
             }
             if let Event::Key(key) = event {
-                if key.kind != KeyEventKind::Press
-                    || !(key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-                {
-                    return;
-                }
-                match key.code {
-                    KeyCode::Esc => {
+                match crate::ui::answer(&key, UNSAVED_KEYS) {
+                    _ if key.code == KeyCode::Esc => {
                         self.pending = None;
                     }
-                    KeyCode::Char('n' | 'N') => self.advance(true),
-                    KeyCode::Char('y' | 'Y') => {
+                    Some('n') => self.advance(true),
+                    Some('y') => {
                         self.editor_mut().save_for_workspace();
                         if !self.editor().document.is_dirty() {
                             self.advance(true);

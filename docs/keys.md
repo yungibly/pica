@@ -51,7 +51,7 @@ working folder.
 | --- | --- |
 | Enter | Save. A new name saves at once. |
 | Tab | Complete the folder or name from what is on disk. When several match, they are listed and the path is completed as far as they agree. |
-| Y / N | Answer when pica asks before replacing an existing file or creating a missing folder. N goes back to the path. |
+| Y / N | Answer when pica asks before replacing an existing file or creating a missing folder. N goes back to the path. Enter creates the folder, but never replaces a file. |
 | Left / Right, Home / End, Shift with them | Move and select in the path; with Ctrl or Alt, Left / Right move by word |
 | Ctrl+A, Ctrl+U | Select the whole path; clear it |
 | Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+Z / Ctrl+Y | Copy, cut and paste; undo and redo, in the path |
@@ -289,16 +289,19 @@ Only choosing something closes what was underneath. A question takes its
 answer and nothing else.
 
 Questions such as "Save changes before closing?", "Replace file?" and
-"Replace local edits with disk text?" take one plain press of Y or N, and
-only while the whole question is on screen. A key held down answers one
-question and no more: until it is let go, or another key is pressed, it
-neither answers the next question nor types. When several unsaved tabs are
+"Replace local edits with disk text?" take one plain press of Y or N, or a
+click on the answer, and only while the whole question is on screen. Enter
+takes the answer marked ⏎, which is always one that loses nothing: save when
+closing, keep your edits, choose another name instead of replacing a file. A
+key held down answers one question and no more: until it is let go, or
+another key is pressed, it neither answers the next question nor types, and
+an Enter still held from the step before answers nothing. When several unsaved tabs are
 asked about in turn, press the key again for each, a moment apart.
 
 A file with edits that an earlier window or a crash left unsaved asks about
-them when it opens: R restores them as one change you can undo, D discards
-them, and Esc decides later. R and D wait until you have not typed for a
-moment, so typing ahead never answers.
+them when it opens: R or Enter restores them as one change you can undo, D
+discards them, and Esc decides later. The answers wait until you have not
+typed for a moment, so typing ahead never answers.
 
 The outline sidebar is a preference: once turned on, it shows beside every
 Markdown document that has at least one heading, in a window at least 60
