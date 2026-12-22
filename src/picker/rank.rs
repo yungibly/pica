@@ -314,7 +314,7 @@ impl Text {
     fn find_folder(&mut self) {
         let stem = &self.letters[self.name..self.name + self.stem];
         let same = |name: &&str| name.len() == stem.len() && name.chars().eq(stem.iter().copied());
-        self.folder = (self.name > 1 && NAMELESS.iter().any(|name| same(name))).then(|| {
+        self.folder = (self.name > 1 && NAMELESS.iter().any(same)).then(|| {
             let above = &self.letters[..self.name - 1];
             above.iter().rposition(|c| *c == '/').map_or(0, |at| at + 1)
         });
