@@ -363,7 +363,7 @@ fn a_table_over_the_row_limit_stays_source_and_bounded() {
         .flat_map(|y| (0..80).map(move |x| (x, y)))
         .map(|cell| screen.backend().buffer()[cell].symbol().to_string())
         .collect();
-    assert!(shown.contains("| cell 0 |") && !shown.contains('╭'));
+    assert!(shown.contains("| cell 0 |") && !shown.contains('─'));
     press(&mut app, KeyCode::End, KeyModifiers::CONTROL);
     draw(&mut app, 80, 24);
     assert!(caret_on_screen(&app) && bounded(&app));
@@ -378,7 +378,7 @@ fn a_table_over_the_row_limit_stays_source_and_bounded() {
         .flat_map(|y| (0..80).map(move |x| (x, y)))
         .map(|cell| screen.backend().buffer()[cell].symbol().to_string())
         .collect();
-    assert!(shown.contains('╭'));
+    assert!(shown.contains('─') && !shown.contains('|'));
     let columns = usize::from(app.viewport.width);
     let steps = TABLE_ROW_LIMIT + 10;
     assert_eq!(

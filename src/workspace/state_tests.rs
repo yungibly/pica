@@ -141,7 +141,7 @@ fn keys_conf_binds_commands_and_keys_and_the_palette_shows_them() {
     assert_eq!(app.editor().document.selected_text(), "one\none\n");
     // Two keys that swap commands do not chase each other.
     key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
-    assert!(screen(&mut app, 80, 24).contains(" Find "));
+    assert!(screen(&mut app, 80, 24).contains("Find   "));
     assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
