@@ -51,7 +51,7 @@ working folder.
 | --- | --- |
 | Enter | Save. A new name saves at once. |
 | Tab | Complete the folder or name from what is on disk. When several match, they are listed and the path is completed as far as they agree. |
-| Y / N | Answer when pica asks before replacing an existing file or creating a missing folder. N goes back to the path. |
+| Y / N | Answer when pica asks before replacing an existing file or creating a missing folder. N goes back to the path. Enter creates the folder, but never replaces a file. |
 | Left / Right, Home / End, Shift with them | Move and select in the path; with Ctrl or Alt, Left / Right move by word |
 | Ctrl+A, Ctrl+U | Select the whole path; clear it |
 | Ctrl+C / Ctrl+X / Ctrl+V, Ctrl+Z / Ctrl+Y | Copy, cut and paste; undo and redo, in the path |
@@ -116,7 +116,7 @@ folder; `--no-state` leaves that out.
 
 | Key | Action |
 | --- | --- |
-| Ctrl+Z / Ctrl+Y | Undo / redo (Ctrl+Shift+Z also redoes) |
+| Ctrl+Z / Ctrl+Y | Undo / redo (Ctrl+Shift+Z also redoes). Typing goes back a word at a time, and a run of Backspace or Delete as a whole. |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste the selection |
 | Ctrl+K | Cut the current line, or every line the selection touches. Pressing it again right away adds the next line to the same clipboard entry; each cut is still its own undo step. |
 | Ctrl+D | Duplicate the selection, or the current line when nothing is selected |
@@ -164,17 +164,17 @@ indentation. The whole change is one undo step.
 
 | Key | Action |
 | --- | --- |
-| Arrows | Move |
+| Arrows | Move. Up on the first row goes to the start of the text, and Down on the last to its end. |
 | Shift+arrows | Extend the selection |
 | Ctrl+Left / Ctrl+Right | Move by word (Alt also works, as do Alt+B / Alt+F) |
-| Home | First non-blank character of the line; press again for the line start |
+| Home | Start of the row. On a line's first row, or pressed again from the start of a later one: the first non-blank character of the line, then the line start. |
 | Shift+Home | Extend the selection the same way |
-| End | End of the row |
+| End | End of the row; press again for the end of the line |
 | Ctrl+Home / Ctrl+End | Start / end of the file |
 | PageUp / PageDown | Scroll a screen. The caret moves with the view and keeps its row on screen; at either end of the file it goes on to the first or last line. |
 | Ctrl+G or Ctrl+L | Go to a line, or `line:column` |
 | Ctrl+A | Select all |
-| Click, Shift+click, drag | Place the caret, extend the selection to the pointer, select |
+| Click, Shift+click, drag | Place the caret, extend the selection to the pointer, select. A click on a line number goes to the start of that line. Held past the top or bottom of the window, a drag scrolls and goes on selecting. |
 | Double click | Select the word; dragging on extends word by word |
 | Triple click | Select the whole line; dragging on extends line by line |
 | Alt+L | Open the link under the caret |
@@ -192,15 +192,16 @@ selects the word first clicked.
 | --- | --- |
 | Ctrl+F | Find, ignoring letter case. The selection, if any, becomes the query. |
 | Alt+C, in Find | Match case, or ignore it again; the **Aa** toggle beside the count does the same |
-| F3 / Shift+F3 | Next / previous match. With Find closed, they reuse the last query; with no query yet, they open Find. |
+| F3 / Shift+F3 | Next / previous match. With Find closed, they reuse the last query, from whichever tab; with no query yet, they open Find. |
 | Enter / Shift+Enter, or Down / Up | Next / previous match, in Find |
 | PageUp / PageDown, in Find | Scroll the text a screen without leaving the current match |
 | Ctrl+R, in Find | Expand Find to Replace |
 | Tab | Switch between the Find and With fields |
 | Enter, in With | Replace this match and go to the next |
 | Alt+R / Alt+A | Replace one / replace all |
+| Ctrl+Z / Ctrl+Y, in Find | Undo / redo the replacement just made, or else the typing in the field |
 | Ctrl+S, in Find | Save, and stay in Find |
-| Esc | Close Find |
+| Esc, or a click in the text | Close Find |
 
 Find matches text literally and ignores letter case: `pica` finds `Pica` and
 `PICA`, and `école` finds `École`. Alt+C switches to an exact match and back.
@@ -291,16 +292,19 @@ Only choosing something closes what was underneath. A question takes its
 answer and nothing else.
 
 Questions such as "Save changes before closing?", "Replace file?" and
-"Replace local edits with disk text?" take one plain press of Y or N, and
-only while the whole question is on screen. A key held down answers one
-question and no more: until it is let go, or another key is pressed, it
-neither answers the next question nor types. When several unsaved tabs are
+"Replace local edits with disk text?" take one plain press of Y or N, or a
+click on the answer, and only while the whole question is on screen. Enter
+takes the answer marked ⏎, which is always one that loses nothing: save when
+closing, keep your edits, choose another name instead of replacing a file. A
+key held down answers one question and no more: until it is let go, or
+another key is pressed, it neither answers the next question nor types, and
+an Enter still held from the step before answers nothing. When several unsaved tabs are
 asked about in turn, press the key again for each, a moment apart.
 
 A file with edits that an earlier window or a crash left unsaved asks about
-them when it opens: R restores them as one change you can undo, D discards
-them, and Esc decides later. R and D wait until you have not typed for a
-moment, so typing ahead never answers.
+them when it opens: R or Enter restores them as one change you can undo, D
+discards them, and Esc decides later. The answers wait until you have not
+typed for a moment, so typing ahead never answers.
 
 The outline sidebar is a preference: once turned on, it shows beside every
 Markdown document that has at least one heading, in a window at least 60
