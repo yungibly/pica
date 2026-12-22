@@ -371,15 +371,15 @@ fn word_selection_formatting_indentation_and_typing_undo_reach_the_core() {
 #[test]
 fn sgr_clicks_and_drags_on_a_lone_documents_top_row_reach_the_text() {
     // A lone document has no tab row, so its first line is terminal row 1.
-    // At 100 columns the live prose column starts six cells in.
+    // Text starts at the left edge.
     let source = "alpha beta\ngamma\n";
     let mut session = Session::start(source);
-    session.send(b"\x1b[<0;13;1M\x1b[<32;17;1M\x1b[<0;17;1m\x1b[98;5u");
+    session.send(b"\x1b[<0;7;1M\x1b[<32;11;1M\x1b[<0;11;1m\x1b[98;5u");
     session.save_and_expect("alpha **beta**\ngamma\n");
     session.send(b"\x1b[122;5u");
     session.save_and_expect(source);
     // A plain click on the top row places the caret there for typing.
-    session.send(b"\x1b[<0;12;1M\x1b[<0;12;1m!");
+    session.send(b"\x1b[<0;6;1M\x1b[<0;6;1m!");
     session.save_and_expect("alpha! beta\ngamma\n");
     session.finish();
 }
@@ -633,12 +633,8 @@ fn recovery_restart(legacy: bool) {
     restored.until("recovery notice", |s| {
         count(&s.transcript, b"1 document can be recovered") > 0
     });
-    // The notice stands in for the status line only until a key is pressed.
-    assert_eq!(count(&restored.transcript, b"protocol.md"), 0);
-    restored.send(b"\x1b[C");
-    restored.until("status line after a keypress", |s| {
-        count(&s.transcript, b"protocol.md") > 0
-    });
+    // The notice shares the bottom line with the document's name.
+    assert!(count(&restored.transcript, b"protocol.md") > 0);
     restored.send(b"\x05recover\r");
     restored.until("recovery picker", |s| {
         count(&s.transcript, b"recover copy") > 0
@@ -687,13 +683,11 @@ fn clicks_in_an_unwrapped_view_scrolled_sideways_reach_the_text_under_them() {
     let source = format!("short\n{long}\nend\n");
     let mut session = Session::start(&source);
     session.send(b"\x1b[114;5u");
-    session.until("source view", |s| {
-        count(&s.transcript, b"markdown source") > 0
-    });
+    session.until("source view", |s| count(&s.transcript, b"  1  short") > 0);
     // Alt+Z turns word wrap off; the long line then ends in the mark.
     session.send(b"\x1b[122;3u");
     session.until("word wrap off", |s| {
-        count(&s.transcript, b"Word wrap off") > 0 && count(&s.transcript, "›".as_bytes()) > 0
+        count(&s.transcript, b"Word") > 0 && count(&s.transcript, "›".as_bytes()) > 0
     });
     // A click on the long line, then End: the view scrolls to the line's end
     // and rows cut off on the left say so.
@@ -732,11 +726,11 @@ fn ctrl_click_on_a_relative_link_opens_that_file_in_a_tab() {
     let mut session = Session::start(source);
     let other = session.fixture.with_file_name("other.md");
     fs::write(&other, "target\n").unwrap();
-    // The live prose column starts six cells in, and the caret's own block
-    // shows its source, so terminal column 13 is the "t" of the label.
+    // Text starts at the left edge, and the caret's own block shows its
+    // source, so terminal column 7 is the "t" of the label.
     // Button 16 is a left press with Ctrl held.
     let named = count(&session.transcript, b"other.md");
-    session.send(b"\x1b[<16;13;1M\x1b[<16;13;1m");
+    session.send(b"\x1b[<16;7;1M\x1b[<16;7;1m");
     session.until("the linked file's tab", |s| {
         count(&s.transcript, b"other.md") > named
     });

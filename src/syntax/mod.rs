@@ -95,6 +95,7 @@ enum Lexer {
 
 impl Language {
     /// Human display name, e.g. "Rust", "C++", "JavaScript", "Shell", "JSON".
+    #[cfg(test)]
     pub fn name(&self) -> &'static str {
         self.name
     }
