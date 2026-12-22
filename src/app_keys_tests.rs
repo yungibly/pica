@@ -1,4 +1,4 @@
-//! The micro-aligned keymap and everyday editing, through the real key path.
+//! The key map and everyday editing, through the real key path.
 use super::*;
 use crate::clipboard::tests::{Fake, State};
 use ratatui::{Terminal, backend::TestBackend};
@@ -128,7 +128,7 @@ fn ctrl_k_cuts_lines_and_consecutive_cuts_collect() {
     ctrl(&mut app, 'k');
     assert_eq!(app.document.text(), "three\nfour\n");
     assert_eq!(state.lock().unwrap().text, "one\ntwo\n");
-    assert!(app.message.contains("Cut 2 lines"), "{}", app.message);
+    assert_eq!(app.message, "Cut 2 lines");
     // Releases and redraws do not end a run of cuts.
     app.handle_event(Event::Key(KeyEvent::new_with_kind(
         KeyCode::Char('k'),
@@ -301,13 +301,13 @@ fn ctrl_r_toggles_line_numbers_in_code_and_the_view_in_markdown() {
 #[test]
 fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
     let mut app = code("a.txt", "cat dog cat dog cat", 0);
-    // Without any query, Ctrl+N opens Find.
-    ctrl(&mut app, 'n');
+    // Without any query, F3 opens Find.
+    key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     assert_eq!(app.overlay, Overlay::Search { replace: false });
     app.handle_event(Event::Paste("cat".into()));
     assert_eq!(app.document.selection(), Selection { anchor: 0, head: 3 });
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    ctrl(&mut app, 'n');
+    key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     assert_eq!(app.overlay, Overlay::None);
     assert_eq!(
         app.document.selection(),
@@ -316,9 +316,9 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
             head: 11
         }
     );
-    ctrl(&mut app, 'p');
+    key(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
     assert_eq!(app.document.selection(), Selection { anchor: 0, head: 3 });
-    ctrl(&mut app, 'p');
+    key(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
     assert_eq!(
         app.document.selection(),
         Selection {
@@ -326,11 +326,11 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
             head: 19
         }
     );
-    assert!(app.message.contains("wrapped"), "{}", app.message);
-    // Switching tabs clears Find, but the query survives for Ctrl+N.
+    assert_eq!(app.message, "Wrapped to the end");
+    // Switching tabs clears Find, but the query survives for F3.
     app.deactivate();
     app.document.set_caret(1).unwrap();
-    ctrl(&mut app, 'n');
+    key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
     assert_eq!(
         app.document.selection(),
         Selection {
@@ -338,9 +338,9 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
             head: 11
         }
     );
-    // Inside Find, Ctrl+N and Ctrl+P step through matches too.
+    // Inside Find, Down and Up step through matches too.
     ctrl(&mut app, 'f');
-    ctrl(&mut app, 'n');
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(
         app.document.selection(),
         Selection {
@@ -348,7 +348,7 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
             head: 19
         }
     );
-    ctrl(&mut app, 'p');
+    key(&mut app, KeyCode::Up, KeyModifiers::NONE);
     assert_eq!(
         app.document.selection(),
         Selection {
@@ -359,22 +359,18 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
     assert_eq!(app.document.revision(), 0);
     let mut app = code("a.txt", "nothing here", 0);
     app.last_query = "absent".into();
-    ctrl(&mut app, 'n');
-    assert!(app.message.contains("No matches"), "{}", app.message);
+    key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(app.message, "No matches");
 }
 
 #[test]
-fn help_find_and_task_keys_follow_the_micro_aligned_map() {
+fn help_and_task_keys_reach_the_document() {
     let mut app = markdown("- [ ] task", 6);
-    ctrl(&mut app, 'g');
+    key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     assert_eq!(app.overlay, Overlay::Help);
-    ctrl(&mut app, 'g');
+    key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
     assert_eq!(app.overlay, Overlay::None);
-    // Ctrl+W is nano's "Where Is": a silent alias for Find.
-    ctrl(&mut app, 'w');
-    assert_eq!(app.overlay, Overlay::Search { replace: false });
-    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    // Ctrl+T no longer toggles tasks; Alt+T does.
+    // Ctrl+T is the workspace's, for a new tab; Alt+T toggles a task.
     ctrl(&mut app, 't');
     assert_eq!(app.document.text(), "- [ ] task");
     alt(&mut app, 't');
@@ -394,12 +390,10 @@ fn help_find_and_task_keys_follow_the_micro_aligned_map() {
 fn empty_document_hint_names_primary_keys_only() {
     let mut app = App::open(None).unwrap();
     let screen = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-    for hint in ["Ctrl+E", "Ctrl+P", "Ctrl+G"] {
+    for hint in ["Ctrl+E", "Ctrl+P", "F1"] {
         assert!(screen.contains(hint), "{hint}: {screen}");
     }
-    for alias in ["F1", "F2"] {
-        assert!(!screen.contains(alias), "{alias}: {screen}");
-    }
+    assert!(!screen.contains("F2"), "{screen}");
 }
 
 #[test]

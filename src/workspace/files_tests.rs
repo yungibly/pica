@@ -118,6 +118,52 @@ fn a_file_that_does_not_open_says_why_and_leaves_the_picker_open() {
 }
 
 #[test]
+fn the_picker_closes_like_every_list_and_ctrl_q_quits() {
+    let dir = folder();
+    let control = KeyModifiers::CONTROL;
+    let shift = control | KeyModifiers::SHIFT;
+    for text in [false, true] {
+        let start = || {
+            let mut app = launch(vec![], &dir);
+            app.editor_mut().document.insert("draft");
+            if text {
+                app.open_text_search();
+            } else {
+                app.open_files();
+            }
+            app
+        };
+        for (c, modifiers) in [('w', control), ('e', control), ('P', shift)] {
+            let mut app = start();
+            key(&mut app, KeyCode::Char(c), modifiers);
+            assert!(app.files.picker.is_none(), "{c}");
+            assert!(app.palette.is_none() && app.pending.is_none() && !app.should_exit);
+        }
+        let mut app = start();
+        key(&mut app, KeyCode::Char('q'), control);
+        assert!(app.files.picker.is_none() && app.pending.is_some());
+        // Someone whose Ctrl+Q does something else only leaves the picker.
+        let mut app = start();
+        app.bindings = crate::workspace::bindings::Bindings::parse("ctrl+q = close-tab\n").0;
+        key(&mut app, KeyCode::Char('q'), control);
+        assert!(app.files.picker.is_none() && app.pending.is_none());
+    }
+}
+
+#[test]
+fn a_message_in_the_picker_counts_as_seen_there() {
+    let dir = folder();
+    let mut app = launch(vec![], &dir);
+    app.begin(true);
+    app.editor_mut().news("keys.conf line 1");
+    assert!(screen(&mut app).contains("keys.conf line 1"));
+    assert!(app.editor().message_was_drawn());
+    app.editor().age_message(Duration::from_secs(5));
+    app.tick();
+    assert!(!screen(&mut app).contains("keys.conf line 1"));
+}
+
+#[test]
 fn opened_files_come_first_next_time_unless_state_is_off() {
     let (dir, home) = (folder(), tempfile::tempdir().unwrap());
     // Long enough ago that nothing here reads as just changed.

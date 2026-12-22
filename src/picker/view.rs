@@ -63,14 +63,15 @@ impl Picker {
     }
 
     /// Draw over the whole window. `news` is a message pica has for the user,
-    /// who would not see it behind the picker.
-    pub fn draw(&mut self, frame: &mut Frame, news: Option<&str>) {
+    /// who would not see it behind the picker; returns whether it is there to
+    /// read now.
+    pub fn draw(&mut self, frame: &mut Frame, news: Option<&str>) -> bool {
         let area = frame.area();
         self.places = Places::default();
         frame.render_widget(Clear, area);
         frame.buffer_mut().set_style(area, document_style());
         if area.height == 0 || area.width < 4 {
-            return;
+            return false;
         }
         self.draw_query(frame, Rect::new(area.x, area.y, area.width, 1));
         let tall = area.height >= 8;
@@ -102,8 +103,10 @@ impl Picker {
             .folder
             .as_ref()
             .and_then(|open| open.problem.as_deref());
-        let note = self.note.as_deref().or(problem).or(news);
-        let note = note.filter(|note| !note.is_empty());
+        let own = self.note.as_deref().or(problem);
+        let own = own.filter(|note| !note.is_empty());
+        let news = news.filter(|news| own.is_none() && !news.is_empty());
+        let note = own.or(news);
         if tall || note.is_some() {
             let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
             let room = usize::from(area.width);
@@ -117,6 +120,7 @@ impl Picker {
                 .set_string(row.x, row.y, " ".repeat(room), style);
             frame.buffer_mut().set_string(row.x, row.y, text, style);
         }
+        news.is_some()
     }
 
     /// The folder all this is in, as a person writes it.

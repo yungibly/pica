@@ -52,7 +52,6 @@ pub enum Action {
     None,
     Close,
     /// Close, and quit pica.
-    Quit,
     Open(PathBuf, Spot),
 }
 
@@ -500,7 +499,7 @@ impl Picker {
         let shift = held(KeyModifiers::SHIFT);
         let page = usize::from(self.places.list.height).max(2) as isize - 1;
         match key.code {
-            KeyCode::Esc => return Action::Close,
+            _ if keys::closes_list(&key) => return Action::Close,
             KeyCode::Enter => return self.enter(),
             KeyCode::Tab | KeyCode::BackTab => self.switch(match self.mode {
                 Mode::Files => Mode::Text,
@@ -517,8 +516,6 @@ impl Picker {
             KeyCode::Home if command => self.select(0, true),
             KeyCode::End if command => self.select(usize::MAX, false),
             KeyCode::Char(c) if command => match c {
-                'q' => return Action::Quit,
-                'w' => return Action::Close,
                 // Pressed again, the key that opens the picker goes down the
                 // list, as it does in other editors.
                 'p' | 'o' if self.mode == Mode::Files => self.step(1),

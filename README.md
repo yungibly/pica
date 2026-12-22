@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/yungibly/pica/actions/workflows/ci.yml/badge.svg)](https://github.com/yungibly/pica/actions/workflows/ci.yml)
 
-A small terminal text editor in the nano and micro family: micro's keys, nano's quiet, and Markdown rendered as you write.
+A small, quiet terminal text editor with the keys you use everywhere else, and Markdown rendered as you write.
 
 ```sh
 brew install yungibly/tap/pica
 pica notes.md
 ```
 
-It opens however you launch it, uses the keys you already know from micro, takes your terminal's own colors, and stays out of the way. Configs, scripts, and commit messages get a plain, fast editor. Markdown also gets rendered headings, tables, code, and checklists that turn back into their exact source as soon as you edit them.
+It opens however you launch it, takes your terminal's own colors and cursor, and stays out of the way. Configs, scripts, and commit messages get a plain, fast editor. Markdown also gets rendered headings, tables, code, and checklists that turn back into their exact source as soon as you edit them.
 
 ## Install
 
@@ -36,15 +36,15 @@ With no arguments, `pica` opens the picker over a blank page: choose a file, or 
 
 ## Keys
 
-The defaults follow micro's. Press **Ctrl+G** for help and **Ctrl+E** for every command with its key; the status line always shows both.
+The keys are the ones other apps use, and in terminals that pass it on, Cmd works as in a Mac app. Press **F1** for help and **Ctrl+E** for every command with its key.
 
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
 | Ctrl+S | Save | Ctrl+F | Find (F3 / Shift+F3: next / previous) |
 | Ctrl+P | Go to a file; Tab there finds text | Ctrl+R / Alt+C in Find | Replace / match case |
-| Ctrl+T | New tab | Ctrl+L | Go to line |
+| Ctrl+N | New tab | Ctrl+G | Go to line |
 | Alt+, / Alt+. | Previous / next tab | Ctrl+K | Cut line; repeat to collect more |
-| Ctrl+Q | Close tab; the last one quits | Ctrl+D | Duplicate line or selection |
+| Ctrl+W / Ctrl+Q | Close tab / quit | Ctrl+D | Duplicate line or selection |
 | Ctrl+Z / Ctrl+Y | Undo / redo | Ctrl+/ or Alt+/ | Comment or uncomment |
 | Ctrl+C / X / V | Copy / cut / paste | Alt+↑ / Alt+↓ | Move lines |
 | Ctrl+A | Select all | Home | Line text, then line start |
@@ -54,7 +54,7 @@ Enter keeps the current line's indentation and continues Markdown lists. Tab ind
 
 The mouse places the caret and drags select; a double click selects a word and a triple click a line. PageUp and PageDown scroll a screen at a time.
 
-To change a key, add a line such as `ctrl+j = duplicate` to `~/.config/pica/keys.conf`. [The full key reference](docs/keys.md) lists every key, the command names for that file, the differences from micro, and terminal quirks. Function keys from earlier versions still work but are not shown.
+To change a key, add a line such as `ctrl+j = duplicate` to `~/.config/pica/keys.conf`. [The full key reference](docs/keys.md) lists every key, the command names for that file, and terminal quirks.
 
 ## Markdown
 
@@ -75,14 +75,14 @@ Theme, icon, outline, guide, indentation, tab width, Find, word wrap, start, and
 ## Files and safety
 
 - **Exact bytes.** Opening, viewing, and saving never reformat a file. Line endings, a BOM, and trailing whitespace are kept outside your edits.
-- **Changed on disk.** The open file is checked about once a second. With no unsaved edits, pica reloads a changed file where you are, keeping the caret and the view on their lines, and says so; Ctrl+Z brings the previous text back. While a file keeps changing, the reloads that follow one another are a single undo step, back to the text from before the first, so they never push your own edits out of the undo history. A file found empty is given a second to be filled again before it is shown empty, since many programs write a file by emptying it first. With unsaved edits your text is never touched: pica tells you, and Reload (undoable) or Save as from Ctrl+E decides. The same goes for edits you have undone and could still redo, which a reload would drop. A changed disk version is never silently overwritten.
+- **Changed on disk.** The open file is checked about once a second. With no unsaved edits, pica reloads a changed file where you are, keeping the caret and the view on their lines; Ctrl+Z brings the previous text back. While a file keeps changing, the reloads that follow one another are a single undo step, back to the text from before the first, so they never push your own edits out of the undo history. A file found empty is given a second to be filled again before it is shown empty, since many programs write a file by emptying it first. With unsaved edits your text is never touched: pica tells you, and Reload (undoable) or Save as from Ctrl+E decides. The same goes for edits you have undone and could still redo, which a reload would drop. A changed disk version is never silently overwritten.
 - **Careful saves.** Saves are atomic and keep the file's permissions, group, and (on macOS) extended attributes. A file opened through a symbolic link, as dotfile managers create, is saved to the file the link pointed to when opened. pica refuses saves if that link has moved, if the file has other hard links, if it belongs to another user, or if you cannot write it; Save as stays available.
 - **Save as.** Ctrl+E → **Save as** starts from the document's own path with the name selected, and Tab completes folders and names. It asks before replacing an existing file and before creating a missing folder, and it refuses the same files a save refuses. A file that changed on disk is replaced only if you say so there.
 - **Speed.** Typing stays around a millisecond or two whatever the file's size: only what is on screen is laid out and highlighted. Files over 256 KiB open in a plain source mode without Markdown rendering.
 - **Links.** A link opens only when you ask, with Alt+L or Ctrl+click. Only `http`, `https`, and `mailto` addresses are handed to your browser or mail program, through `xdg-open` or `open`, as a single argument and never through a shell; other schemes are refused. Local links open existing text files in a tab and never create or run anything.
 - **Limits.** Files must be UTF-8 text without NUL bytes, up to 8 MiB. Hostile Markdown, such as deep nesting or runaway emphasis, cannot stall the editor. Control and bidirectional characters are shown as symbols, never sent to the terminal.
 - **Unsaved work.** Closing without saving discards your changes for good. If pica never got to ask, because the terminal window closed, the connection dropped, or something crashed, unsaved edits to a file are kept, and pica offers them the next time you open that file: restore them as one unsaved change, discard them, or decide later. Untitled text goes with its window. Only a crash keeps it: the next start says so once, and it stays under Ctrl+E → **Recover lost text** for two weeks. Copies are written about once a second to `$XDG_STATE_HOME/pica/recovery`, where only you can read them, and never over your files.
-- **Clipboard.** Ctrl+C/X/V use the system clipboard: natively on macOS and X11, and through `wl-copy` and `wl-paste` (wl-clipboard) on Wayland. Over SSH, or where no system clipboard can be reached, a copy goes to your terminal by OSC 52, which puts it on the clipboard of the machine you are sitting at in terminals that allow it (inside tmux: `set -g set-clipboard on`). Ctrl+V then pastes pica's own last copy, and your terminal's own paste, which always works and is inserted literally, brings the system clipboard. pica never asks the terminal to read your clipboard. The status line says where each copy went.
+- **Clipboard.** Ctrl+C/X/V use the system clipboard: natively on macOS and X11, and through `wl-copy` and `wl-paste` (wl-clipboard) on Wayland. Over SSH, or where no system clipboard can be reached, a copy goes to your terminal by OSC 52, which puts it on the clipboard of the machine you are sitting at in terminals that allow it (inside tmux: `set -g set-clipboard on`). Ctrl+V then pastes pica's own last copy, and your terminal's own paste, which always works and is inserted literally, brings the system clipboard. pica never asks the terminal to read your clipboard.
 
 ## Development
 

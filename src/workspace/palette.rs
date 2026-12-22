@@ -5,7 +5,7 @@ use crate::{
     keys::{self, Field},
     ui,
 };
-use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, MouseButton, MouseEventKind};
 use pica::Document;
 use ratatui::{
     Frame,
@@ -213,11 +213,13 @@ impl Command {
     /// this document.
     pub fn shortcut(self, markdown: bool) -> &'static str {
         match self {
-            Self::New => "Ctrl+T",
+            Self::New => "Ctrl+N",
             Self::Open => "Ctrl+P",
             Self::FindInFiles => "Ctrl+Shift+F",
             Self::Save => "Ctrl+S",
-            Self::Close => "Ctrl+Q",
+            Self::SaveAs => "Ctrl+Shift+S",
+            Self::Close => "Ctrl+W",
+            Self::Quit => "Ctrl+Q",
             Self::Find => "Ctrl+F",
             Self::FindNext => "F3",
             Self::FindPrevious => "Shift+F3",
@@ -227,8 +229,8 @@ impl Command {
             Self::OpenLink => "Alt+L",
             Self::NextTab => "Alt+.",
             Self::PreviousTab => "Alt+,",
-            Self::GoToLine => "Ctrl+L",
-            Self::Help => "Ctrl+G",
+            Self::GoToLine => "Ctrl+G",
+            Self::Help => "F1",
             Self::Undo => "Ctrl+Z",
             Self::Redo => "Ctrl+Y",
             Self::CutLine => "Ctrl+K",
@@ -246,6 +248,17 @@ impl Command {
             Self::DuplicateDown => "Alt+Shift+Down",
             _ => "",
         }
+    }
+}
+
+/// A second key some commands have, to show when the user gave the first one
+/// another job.
+fn second_shortcut(command: Command) -> &'static str {
+    match command {
+        Command::New => "Ctrl+T",
+        Command::Open => "Ctrl+O",
+        Command::GoToLine => "Ctrl+L",
+        _ => "",
     }
 }
 
@@ -315,7 +328,14 @@ impl Palette {
             error: None,
             shortcuts: Command::ALL
                 .into_iter()
-                .map(|command| keys.shortcut(command, command.shortcut(markdown)))
+                .map(|command| {
+                    let key = keys.shortcut(command, command.shortcut(markdown));
+                    if key.is_empty() {
+                        keys.key_for(second_shortcut(command))
+                    } else {
+                        key
+                    }
+                })
                 .collect(),
         }
     }
@@ -355,38 +375,32 @@ impl Palette {
         match event {
             Event::Resize(..) => self.invalidate(),
             Event::Paste(text) => self.insert_query(&text),
-            Event::Key(key) => {
-                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-                match key.code {
-                    // Ctrl+Q aborts the prompt, as at micro's command line.
-                    KeyCode::Esc => return Action::Close,
-                    KeyCode::Char('q') if ctrl => return Action::Close,
-                    KeyCode::Up if !self.line_mode => {
-                        self.selected = self.selected.saturating_sub(1);
-                        self.hits.clear();
-                    }
-                    KeyCode::Down if !self.line_mode => {
-                        self.selected =
-                            (self.selected + 1).min(self.entries().len().saturating_sub(1));
-                        self.hits.clear();
-                    }
-                    KeyCode::Enter if self.ready => {
-                        if self.line_mode {
-                            match parse_line(self.query.text()) {
-                                Some((line, column)) => return Action::Line(line, column),
-                                None => self.error = Some("Enter a line, or line:column"),
-                            }
-                        } else if let Some(entry) = self.entries().get(self.selected) {
-                            return entry.action();
-                        }
-                    }
-                    _ => match keys::edit_field(&mut self.query, &key, clipboard) {
-                        Field::Typed(text) | Field::Pasted(text) => self.insert_query(&text),
-                        Field::Done(said) => notice = said,
-                        Field::Other => {}
-                    },
+            Event::Key(key) => match key.code {
+                _ if keys::closes_list(&key) => return Action::Close,
+                KeyCode::Up if !self.line_mode => {
+                    self.selected = self.selected.saturating_sub(1);
+                    self.hits.clear();
                 }
-            }
+                KeyCode::Down if !self.line_mode => {
+                    self.selected = (self.selected + 1).min(self.entries().len().saturating_sub(1));
+                    self.hits.clear();
+                }
+                KeyCode::Enter if self.ready => {
+                    if self.line_mode {
+                        match parse_line(self.query.text()) {
+                            Some((line, column)) => return Action::Line(line, column),
+                            None => self.error = Some("Enter a line, or line:column"),
+                        }
+                    } else if let Some(entry) = self.entries().get(self.selected) {
+                        return entry.action();
+                    }
+                }
+                _ => match keys::edit_field(&mut self.query, &key, clipboard) {
+                    Field::Typed(text) | Field::Pasted(text) => self.insert_query(&text),
+                    Field::Done(said) => notice = said,
+                    Field::Other => {}
+                },
+            },
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
                 if let Some((_, entry)) = self
                     .hits
@@ -488,9 +502,9 @@ impl Palette {
             for (row, entry) in entries.iter().skip(start).take(available).enumerate() {
                 let row_rect = Rect::new(inner.x, rect.y + 3 + row as u16, inner.width, 1);
                 let (label, shortcut) = match entry {
-                    Entry::Line(line, 1) => (format!("Go to line {line}"), "Ctrl+L"),
+                    Entry::Line(line, 1) => (format!("Go to line {line}"), ""),
                     Entry::Line(line, column) => {
-                        (format!("Go to line {line}, column {column}"), "Ctrl+L")
+                        (format!("Go to line {line}, column {column}"), "")
                     }
                     Entry::Command(command) => {
                         (command.label().to_owned(), self.shortcut(*command))

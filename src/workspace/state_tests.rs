@@ -216,7 +216,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
         let (_dir, mut app) = launch(keys);
         let page = screen(&mut app, 100, 12);
         assert!(
-            page.contains("Ctrl+E commands   Ctrl+P open   Ctrl+G help"),
+            page.contains("Ctrl+E commands   Ctrl+P open   F1 help"),
             "{keys:?}: {page}"
         );
         app.finish_state().unwrap();
@@ -224,14 +224,14 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     // Each given another job, and its own moved to another key: the page
     // names the keys that work, not ones that now duplicate a line or find.
     let (_dir, mut app) = launch(
-        "alt+p = ctrl+e\nctrl+e = duplicate\nalt+h = help\nctrl+g = find\nalt+o = open\nctrl+p = none\n",
+        "alt+p = ctrl+e\nctrl+e = duplicate\nalt+h = help\nf1 = find\nalt+o = open\nctrl+p = none\n",
     );
     let page = screen(&mut app, 100, 12);
     assert!(
         page.contains("Alt+P commands   Alt+O open   Alt+H help"),
         "{page}"
     );
-    for old in ["Ctrl+E", "Ctrl+P", "Ctrl+G"] {
+    for old in ["Ctrl+E", "Ctrl+P", "F1"] {
         assert!(!page.contains(old), "{old} in {page}");
     }
     // The keys it names do what it says.
@@ -245,7 +245,7 @@ fn an_empty_page_offers_the_keys_that_lead_in_now() {
     let (_dir, mut app) = launch("ctrl+e = none\nctrl+p = duplicate\n");
     let page = screen(&mut app, 100, 12);
     assert!(page.contains("Start writing"), "{page}");
-    assert!(page.contains("Ctrl+G help"), "{page}");
+    assert!(page.contains("F1 help"), "{page}");
     assert!(
         !page.contains("commands") && !page.contains(" open"),
         "{page}"
@@ -284,7 +284,7 @@ fn a_keys_conf_with_mistakes_says_so_and_keeps_its_good_lines() {
     fs::create_dir_all(odd.path().join("config/keys.conf")).unwrap();
     let mut app = Workspace::open(None).unwrap();
     configure(&mut app, odd.path());
-    assert!(screen(&mut app, 100, 12).contains("Key bindings unavailable"));
+    assert!(screen(&mut app, 100, 12).contains("Could not read keys.conf · "));
     app.finish_state().unwrap();
 }
 
@@ -338,7 +338,7 @@ fn a_chosen_tab_width_is_saved_and_restored_on_restart() {
     draw(&mut app, 80, 24);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(pica::editing::tab_width(), 8);
-    assert!(screen(&mut app, 80, 24).contains("Tabs are 8 columns wide"));
+    assert!(screen(&mut app, 80, 24).contains("Tab width 8"));
     let saved = fs::read_to_string(dir.path().join("config/settings.conf")).unwrap();
     assert!(saved.contains("tab-width=8\n"), "{saved}");
     app.finish_state().unwrap();
@@ -445,13 +445,32 @@ fn status_row(app: &mut Workspace) -> String {
 }
 
 #[test]
+fn a_settings_file_that_cannot_be_read_is_mentioned_plainly_and_leaves_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("config")).unwrap();
+    fs::write(dir.path().join("config/settings.conf"), "not a setting\n").unwrap();
+    let mut app = Workspace::open(None).unwrap();
+    configure(&mut app, dir.path());
+    let row = status_row(&mut app);
+    assert!(row.contains("  Could not read settings.conf · "), "{row}");
+    assert!(!app.editor().message_is_a_problem());
+    // Typing at once does not hide it; it leaves by itself all the same.
+    key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+    assert!(status_row(&mut app).contains("Could not read settings.conf"));
+    app.editor().age_message(Duration::from_secs(5));
+    assert!(app.tick());
+    assert!(status_row(&mut app).starts_with("untitled ●"));
+    app.finish_state().unwrap();
+}
+
+#[test]
 fn external_change_checks_run_even_without_persistent_state() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("draft.md");
     fs::write(&file, "before").unwrap();
     let mut app = Workspace::open(Some(file.clone())).unwrap();
     // Written a few seconds ago, so it is whole. The tick loads it into the
-    // clean buffer, and says so.
+    // clean buffer.
     fs::write(&file, "after").unwrap();
     fs::File::options()
         .write(true)
@@ -462,7 +481,6 @@ fn external_change_checks_run_even_without_persistent_state() {
     app.last_tick = Instant::now() - Duration::from_secs(2);
     assert!(app.tick());
     assert_eq!(app.editor().document.text(), "after");
-    assert!(status_row(&mut app).contains("  Changed on disk: reloaded"));
     // Reload has nothing more to fetch, and undo still has the old text.
     app.run_command(Command::Reload);
     assert_eq!(app.editor().document.text(), "after");
@@ -474,7 +492,7 @@ fn external_change_checks_run_even_without_persistent_state() {
     app.last_tick = Instant::now() - Duration::from_secs(2);
     assert!(app.tick());
     assert_eq!(app.editor().document.text(), "before");
-    assert!(status_row(&mut app).contains("  Disk file changed; your text is intact"));
+    assert!(status_row(&mut app).contains("  Changed on disk · Ctrl+E to reload or save as"));
 }
 
 #[test]
@@ -537,7 +555,7 @@ fn word_wrap_choice_applies_to_every_tab_and_survives_restart() {
 
     // Alt+Z turns wrap off: one row for each line, and the choice is saved.
     key(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
-    assert!(status_row(&mut app).contains("Word wrap off · long lines scroll sideways"));
+    assert!(status_row(&mut app).contains("   Word wrap off  "));
     assert!(app.editor().unwrapped());
     assert_eq!(app.editor().projection.row_count(), 3);
     assert!(saved().contains("wrap=off\n"), "{}", saved());
@@ -563,10 +581,7 @@ fn word_wrap_choice_applies_to_every_tab_and_survives_restart() {
     // in the live view the notice says where wrap applies.
     for (on, notice) in [
         (true, "Word wrap on"),
-        (
-            false,
-            "Word wrap off for code and source views · the live view always wraps",
-        ),
+        (false, "Word wrap off · the live view always wraps"),
     ] {
         key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL);
         app.handle_event(Event::Paste("word wrap".into()));

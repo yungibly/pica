@@ -1,6 +1,6 @@
 //! Where the picker meets the open documents: what opens it, and what
 //! happens to the file it hands back.
-use super::{Intent, Workspace, safe_text};
+use super::{Workspace, safe_text};
 use crate::picker::{self, Action, History, Memory, Mode, Picker, Spot};
 use crossterm::event::Event;
 use ratatui::Frame;
@@ -123,10 +123,6 @@ impl Workspace {
         match action {
             Action::None => {}
             Action::Close => self.close_picker(),
-            Action::Quit => {
-                self.close_picker();
-                self.request(Intent::Quit);
-            }
             Action::Open(path, spot) => {
                 let blank = self.is_blank(self.active).then_some(self.active);
                 match self.open_path(path) {
@@ -221,7 +217,9 @@ impl Workspace {
             return false;
         };
         let news = safe_text(self.tabs[self.active].editor.message());
-        picker.draw(frame, Some(&news));
+        if picker.draw(frame, Some(&news)) {
+            self.tabs[self.active].editor.message_drawn();
+        }
         crate::theme::settle(frame.buffer_mut());
         true
     }
@@ -236,21 +234,18 @@ impl Workspace {
     /// Whether `pica` on its own opens the picker or a blank page.
     pub(super) fn toggle_start(&mut self) {
         let on = !self.starts_with_picker();
-        let saved = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(|settings| settings.save_starts_with_picker(on));
-        match saved {
-            Some(Ok(())) if on => self.editor_mut().inform("pica starts with the picker"),
-            Some(Ok(())) => self.editor_mut().inform("pica starts with a blank page"),
-            Some(Err(error)) => self
-                .editor_mut()
-                .set_message(format!("Could not save preferences: {error}")),
-            None => self
-                .editor_mut()
-                .inform("Preferences are off, so this cannot be remembered"),
+        let settings = self.persistence.as_ref().map(|state| &state.settings);
+        if !matches!(settings, Some(Some(_))) {
+            self.editor_mut()
+                .inform("Settings are not saved in this session");
+            return;
         }
+        self.editor_mut().inform(if on {
+            "pica starts with the picker"
+        } else {
+            "pica starts with a blank page"
+        });
+        self.remember(|settings| settings.save_starts_with_picker(on));
     }
 }
 

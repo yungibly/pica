@@ -179,6 +179,8 @@ class Session:
     def start(self, *app_args):
         """Start pica. Calling it again starts another one with the same HOME and settings."""
         self.started = True
+        # Where this pica's part of the log begins.
+        self.begun = self.log.stat().st_size if self.log.exists() else 0
         env = [f"--env={name}={value}" for name, value in self.app_env.items()]
         args = app_args or [*self.app_args, *([self.fixture] if self.fixture else [])]
         run = self.call("--verbose", "run", "--restart", "--backend", "ghostty", "--cols", self.size[0],

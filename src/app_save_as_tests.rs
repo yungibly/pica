@@ -77,7 +77,7 @@ fn save_as_starts_from_the_documents_path_with_its_name_selected() {
     assert_eq!(app.path(), Some(plan.as_path()));
     assert_eq!(fs::read_to_string(&notes).unwrap(), "notes\n");
     assert!(!app.saving_as() && !app.document.is_dirty());
-    assert!(app.message.starts_with("Saved ") && !app.message_is_error);
+    assert!(app.message == "Saved" && !app.message_is_error);
 
     // An untitled document starts in the working folder, ready for a name.
     let mut app = App::new(String::new(), None, true);
@@ -214,7 +214,7 @@ fn saving_over_an_existing_file_asks_first_and_replaces_only_on_y() {
     assert_eq!(fs::read_to_string(&other).unwrap(), "my text\n");
     assert_eq!(app.path(), Some(other.as_path()));
     assert!(!app.saving_as() && !app.document.is_dirty());
-    assert!(app.message.starts_with("Saved "));
+    assert_eq!(app.message, "Saved");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -360,7 +360,7 @@ fn save_as_onto_its_own_file_saves_and_asks_only_when_the_disk_version_changed()
     assert!(app.message_is_error);
     assert_eq!(
         app.message,
-        "The file changed on disk. Your edits are intact · Ctrl+E: Save as"
+        "Not saved · The file changed on disk · Ctrl+E to save as"
     );
     assert_eq!(fs::read_to_string(&notes).unwrap(), "theirs");
     press(&mut app, KeyCode::F(4));
@@ -523,7 +523,7 @@ fn a_failed_save_says_so_in_a_sentence() {
     assert!(app.message_is_error);
     assert_eq!(
         app.message,
-        "The file was removed from disk. Your edits are intact · Ctrl+E: Save as"
+        "Not saved · The file was removed from disk · Ctrl+E to save as"
     );
     assert_plain(&app.message);
     // Save As offers to put the folder back.
