@@ -11,7 +11,8 @@ command with its key.
 | Key | Action |
 | --- | --- |
 | Ctrl+S | Save |
-| Ctrl+O | Open a file in a new tab (file browser) |
+| Ctrl+P or Ctrl+O | Open a file in a new tab |
+| Ctrl+Shift+F | Find in files |
 | Ctrl+T | New untitled Markdown tab |
 | Alt+, / Alt+. | Previous / next tab |
 | Ctrl+PageUp / Ctrl+PageDown | Previous / next tab |
@@ -48,7 +49,7 @@ replace the version on disk.
 
 ## File browser
 
-Ctrl+O lists the folder of the current file: folders first, then text files.
+Ctrl+P lists the folder of the current file: folders first, then text files.
 
 | Key | Action |
 | --- | --- |
@@ -146,7 +147,7 @@ selects the word first clicked.
 | --- | --- |
 | Ctrl+F | Find, ignoring letter case. The selection, if any, becomes the query. |
 | Alt+C, in Find | Match case, or ignore it again; the **Aa** toggle beside the count does the same |
-| Ctrl+N / Ctrl+P | Next / previous match. With Find closed, they reuse the last query; with no query yet, they open Find. |
+| F3 / Shift+F3 | Next / previous match. With Find closed, they reuse the last query; with no query yet, they open Find. |
 | Enter / Shift+Enter | Next / previous match, in Find |
 | PageUp / PageDown, in Find | Scroll the text a screen without leaving the current match |
 | Ctrl+R, in Find | Expand Find to Replace |
@@ -282,8 +283,8 @@ commands and the help, as do the hints on an empty page; the help sheet
 itself always lists the defaults, and says so once you have changed any.
 
 In Find your key wins over Find's own, so a binding on one of them changes
-what it does there too: Find uses Enter, Tab, Esc, PageUp, PageDown, Ctrl+N,
-Ctrl+P, Ctrl+R, Ctrl+F, Alt+R, Alt+A and Alt+C. Lines pica cannot use are skipped and named in the
+what it does there too: Find uses Enter, Tab, Esc, PageUp, PageDown, F3,
+Ctrl+R, Ctrl+F, Alt+R, Alt+A and Alt+C. Lines pica cannot use are skipped and named in the
 status line at startup; `--no-state` ignores the file. The terminal notes
 below apply to your keys too: some combinations never reach a program.
 
@@ -291,6 +292,7 @@ below apply to your keys too: some combinations never reach a program.
 | --- | --- |
 | `new-tab` | New tab |
 | `open` | Open file |
+| `find-in-files` | Find in files |
 | `save` | Save document |
 | `save-as` | Save as |
 | `close-tab` | Close tab |
@@ -339,7 +341,7 @@ point your key at its default key: `alt+a = ctrl+a`.
 ## Function keys
 
 Function keys from earlier versions still work but are not shown anywhere:
-F1 help, F2 commands, F3 / Shift+F3 next / previous match, F4 save as, F5
+F1 help, F2 commands, F4 save as, F5
 reload, F6 live or source view, F7 / F8 previous / next tab, F9 outline
 sidebar, F10 switch document and F11 go to heading. Inside the file browser,
 F2 and F5 are Alt+H and Alt+A. Nano's Ctrl+W also opens Find.

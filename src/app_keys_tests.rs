@@ -394,7 +394,7 @@ fn help_find_and_task_keys_follow_the_micro_aligned_map() {
 fn empty_document_hint_names_primary_keys_only() {
     let mut app = App::open(None).unwrap();
     let screen = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-    for hint in ["Ctrl+E", "Ctrl+O", "Ctrl+G"] {
+    for hint in ["Ctrl+E", "Ctrl+P", "Ctrl+G"] {
         assert!(screen.contains(hint), "{hint}: {screen}");
     }
     for alias in ["F1", "F2"] {
