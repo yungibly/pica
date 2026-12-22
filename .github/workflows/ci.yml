@@ -2,15 +2,18 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Every other run has a
+# group of its own: sharing one would drop a waiting run on main when the next
+# merge arrives, even without cancel-in-progress, and releases need that run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
