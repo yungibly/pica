@@ -90,7 +90,7 @@ impl Workspace {
         self.editor_mut().pause();
         self.sidebar.focused = false;
         let current = self.tabs[self.active].identity.clone();
-        let selected = self.editor().document.selected_text();
+        let selected = self.editor().document.copied_text();
         let text =
             (!selected.is_empty() && !selected.contains(['\n', '\r'])).then(|| selected.to_owned());
         let memory = &mut self.files.memory;

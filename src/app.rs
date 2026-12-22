@@ -2469,7 +2469,7 @@ impl App {
 
     fn copy(&mut self, cut: bool) {
         if !self.document.selection().is_empty() {
-            let copied = self.clipboard.copy(self.document.selected_text());
+            let copied = self.clipboard.copy(self.document.copied_text());
             self.inform(copied.notice(if cut { "Cut" } else { "Copied" }));
             if cut {
                 self.document.insert("");
@@ -2490,7 +2490,7 @@ impl App {
         }
         if !self.document.selection().is_empty() {
             self.search.query.select_all();
-            self.search.query.insert(self.document.selected_text());
+            self.search.query.insert(self.document.copied_text());
         }
         self.search.query.select_all();
         self.search.focus = Focus::Query;

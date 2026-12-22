@@ -141,7 +141,7 @@ pub fn edit_field(field: &mut Document, key: &KeyEvent, clipboard: &mut Clipboar
             if field.selection().is_empty() {
                 return Field::Done(None);
             }
-            let copied = clipboard.copy(field.selected_text());
+            let copied = clipboard.copy(field.copied_text());
             if key.code == KeyCode::Char('c') {
                 return Field::Done(Some(copied.notice("Copied")));
             }

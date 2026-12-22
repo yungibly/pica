@@ -109,10 +109,7 @@ fn column(source: &str, start: usize, offset: usize) -> usize {
 /// that reach the next indent stop.
 pub fn insert_tab(document: &mut Document, indent: Indent) -> bool {
     let source = document.text();
-    // A caret before a byte order mark types after it; the mark stays first.
-    let floor = crate::markdown::bom_len(source);
-    let range = document.selection().range();
-    let range = range.start.max(floor)..range.end.max(floor);
+    let range = document.selected_range();
     let text = match indent {
         Indent::Tabs => "\t".to_owned(),
         Indent::Spaces(width) => {

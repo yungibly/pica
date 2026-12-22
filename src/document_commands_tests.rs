@@ -1078,3 +1078,55 @@ fn replacing_all_can_ignore_case_in_one_undo_step() {
     assert_eq!(same.replace_all("pica", "pica"), 2);
     assert!(!same.is_dirty() && !same.can_undo());
 }
+
+#[test]
+fn a_byte_order_mark_stays_first_and_is_neither_copied_nor_deleted() {
+    type Edit = fn(&mut Document) -> bool;
+    let typed: Edit = |doc| doc.type_text("X");
+    let pasted: Edit = |doc| crate::editing::paste(doc, "X");
+    let enter: Edit = Document::enter;
+    let cases: [(usize, usize, Edit, &str); 14] = [
+        // As a file is opened, before anything has moved the caret.
+        (0, 0, typed, "\u{feff}Xab cd"),
+        (3, 3, typed, "\u{feff}Xab cd"),
+        (0, 4, typed, "\u{feff}Xb cd"),
+        (8, 0, typed, "\u{feff}X"),
+        (0, 0, pasted, "\u{feff}Xab cd"),
+        (0, 8, pasted, "\u{feff}X"),
+        (0, 0, enter, "\u{feff}\nab cd"),
+        (0, 0, Document::backspace, "\u{feff}ab cd"),
+        (3, 3, Document::backspace, "\u{feff}ab cd"),
+        (0, 8, Document::backspace, "\u{feff}"),
+        (3, 3, Document::delete_word_backward, "\u{feff}ab cd"),
+        (0, 0, Document::delete_forward, "\u{feff}b cd"),
+        (0, 0, Document::delete_word_forward, "\u{feff} cd"),
+        (0, 8, crate::editing::duplicate, "\u{feff}ab cdab cd"),
+    ];
+    for (index, (anchor, head, edit, expected)) in cases.into_iter().enumerate() {
+        let source = "\u{feff}ab cd";
+        let mut doc = Document::new(source);
+        doc.set_selection(Selection { anchor, head }).unwrap();
+        assert_eq!(edit(&mut doc), expected != source, "{index}");
+        assert_eq!(doc.text(), expected, "{index}");
+        if expected != source {
+            assert!(doc.undo());
+            assert_eq!(doc.text(), source, "{index}");
+        }
+    }
+    let mut doc = Document::new("\u{feff}ab");
+    doc.select_all();
+    assert_eq!(doc.copied_text(), "ab");
+    // A word typed there is one step, as anywhere else.
+    doc.set_caret(0).unwrap();
+    for letter in ["x", "y"] {
+        doc.type_text(letter);
+    }
+    assert_eq!(doc.text(), "\u{feff}xyab");
+    assert!(doc.undo());
+    assert_eq!(doc.text(), "\u{feff}ab");
+    // Later in the text it is a character like any other.
+    let mut doc = Document::new("a\u{feff}b");
+    doc.set_caret(4).unwrap();
+    assert!(doc.backspace());
+    assert_eq!(doc.text(), "ab");
+}

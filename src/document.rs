@@ -1178,6 +1178,20 @@ impl Document {
         &self.text()[self.selection().range()]
     }
 
+    /// The selection without a byte order mark before it. The mark is the
+    /// file's, not text: nothing typed goes before it, and it is neither
+    /// copied nor deleted.
+    pub fn selected_range(&self) -> Range<usize> {
+        let first = crate::markdown::bom_len(self.text());
+        let range = self.selection().range();
+        range.start.max(first)..range.end.max(first)
+    }
+
+    /// The selected text as it goes to the clipboard or into a field.
+    pub fn copied_text(&self) -> &str {
+        &self.text()[self.selected_range()]
+    }
+
     /// The source line containing `offset`, without its line ending. CRLF,
     /// LF, and a lone CR each end a line.
     pub fn line_range(&self, offset: usize) -> Range<usize> {
@@ -1475,7 +1489,7 @@ impl Document {
 
     /// Insert literal bytes, replacing the selection. Paste never invokes Enter helpers.
     pub fn insert(&mut self, text: &str) -> bool {
-        self.replace_range(self.selection().range(), text)
+        self.replace_range(self.selected_range(), text)
             .expect("valid document selection")
     }
 
@@ -1546,8 +1560,9 @@ impl Document {
         if !selection.is_empty() {
             return self.insert("");
         }
-        let start = previous_boundary(self.text(), selection.head);
-        self.delete_beside_caret(start..selection.head)
+        let head = self.selected_range().end;
+        let start = previous_boundary(self.text(), head);
+        self.delete_beside_caret(start..head)
     }
 
     pub fn delete_forward(&mut self) -> bool {
@@ -1555,13 +1570,17 @@ impl Document {
         if !selection.is_empty() {
             return self.insert("");
         }
-        let end = next_boundary(self.text(), selection.head);
-        self.delete_beside_caret(selection.head..end)
+        let head = self.selected_range().end;
+        let end = next_boundary(self.text(), head);
+        self.delete_beside_caret(head..end)
     }
 
     /// Delete whole characters on one side of the caret, as part of the run
     /// of such deletions before it if there is one.
     pub(crate) fn delete_beside_caret(&mut self, range: Range<usize>) -> bool {
+        // Nothing is before the first character but a byte order mark.
+        let first = crate::markdown::bom_len(self.text());
+        let range = range.start.max(first)..range.end.max(first);
         let head = self.selection().head;
         let run = if range.end == head {
             Run::Backspace
@@ -1661,9 +1680,10 @@ impl Document {
         };
         let coalesce = joins && !self.undo.is_empty();
         self.break_undo_group();
-        let after = Selection::caret(selection.range().start.saturating_add(text.len()));
+        let range = self.selected_range();
+        let after = Selection::caret(range.start.saturating_add(text.len()));
         let changed = self
-            .apply_replacement(selection.range(), text, after, coalesce)
+            .apply_replacement(range, text, after, coalesce)
             .expect("valid document selection");
         if changed && let Some(run) = run {
             self.run = Some((run, self.selection().head));
@@ -1805,23 +1825,20 @@ impl Document {
     }
 
     pub fn delete_word_backward(&mut self) -> bool {
-        let selection = self.selection();
-        let range = if selection.is_empty() {
-            self.word_left(selection.head)..selection.head
-        } else {
-            selection.range()
-        };
+        let mut range = self.selected_range();
+        if range.is_empty() {
+            let first = crate::markdown::bom_len(self.text());
+            range.start = self.word_left(range.end).max(first);
+        }
         self.replace_range(range, "")
             .expect("valid word boundaries")
     }
 
     pub fn delete_word_forward(&mut self) -> bool {
-        let selection = self.selection();
-        let range = if selection.is_empty() {
-            selection.head..self.word_right(selection.head)
-        } else {
-            selection.range()
-        };
+        let mut range = self.selected_range();
+        if range.is_empty() {
+            range.end = self.word_right(range.start);
+        }
         self.replace_range(range, "")
             .expect("valid word boundaries")
     }
