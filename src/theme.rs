@@ -7,7 +7,7 @@ mod data;
 use data::BUILTINS;
 
 mod reported;
-pub use reported::{look, set_reported, settle};
+pub use reported::{colorless, look, set_colorless, set_reported, settle};
 mod roles;
 pub use roles::{BAR, accent, dim, faint, field_selection, found, matched, picked, recent, row};
 
