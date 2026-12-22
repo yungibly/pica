@@ -56,10 +56,11 @@ prefix.
 
 ## CI and supported packages
 
-Pull requests and branch pushes run locked Cargo tests on Linux and macOS with
-Rust stable and the minimum toolchain, 1.89.0. Stable also runs formatting,
-strict all-target Clippy, theme catalog/attribution checks, and Python release
-tool regressions. Real-process PTY tests cover terminal cleanup, editing,
+Pull requests and every push to `main` run locked Cargo tests on Linux and
+macOS with Rust stable and the minimum toolchain, 1.89.0. A branch without a
+pull request can be checked by dispatching **CI** on it. Stable also runs
+formatting, strict all-target Clippy, theme catalog/attribution checks, and
+Python release tool regressions. Real-process PTY tests cover terminal cleanup, editing,
 saving, and crash recovery without reading the machine's native clipboard.
 
 Release builds use Rust 1.98.0 and three native runners:
@@ -79,7 +80,9 @@ terminal/font combinations are outside this compatibility claim. Linux ARM and W
 ## Prepare and review a release
 
 1. Update the package version and lockfile together. Review the changes, then
-   require green CI on the release commit.
+   require green CI on the release commit. A commit on `main` has its own run,
+   which later merges do not cancel; for any other commit, dispatch **CI** on
+   its branch.
 2. Create and push a matching tag, for example `v0.1.0`. The **Release archives**
    workflow checks the tag against Cargo metadata and builds that exact commit.
    Manual dispatch can rebuild an existing tag for validation; its default
