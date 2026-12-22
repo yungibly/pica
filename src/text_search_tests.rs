@@ -187,7 +187,7 @@ fn snippets_keep_the_first_match_in_sight() {
     let hit = &files[0].lines[0];
     assert!(hit.cut && hit.snippet.len() <= BEFORE + AFTER);
     assert_eq!(pieces(hit, 30), "…d word word [needle] tail tail ");
-    assert_eq!(pieces(hit, 8), "…[needle] ");
+    assert_eq!(pieces(hit, 8), "… [needle]");
     assert_eq!(pieces(hit, 5), "…[need]");
     assert_eq!(pieces(hit, 1), "…");
     assert_eq!(pieces(hit, 0), "");
@@ -310,6 +310,39 @@ fn abandoned_searches_end_at_once() {
         assert!(start.elapsed() < Duration::from_secs(40), "left behind");
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn a_burst_of_queries_ends_with_the_results_of_the_last() {
+    let folder = Folder::new();
+    for index in 0..200 {
+        folder.file(&index.to_string(), "OSC 52");
+    }
+    folder.finish();
+    for _ in 0..20 {
+        let mut found = TextSearch::new();
+        for query in [
+            "O", "OS", "OSC", "OSC ", "OSC 5", "x", "52", "5", "SC", "C 52",
+        ] {
+            found.start(query, &folder.1);
+            assert!(Arc::strong_count(&found.threads) <= MAX_THREADS + 1);
+        }
+        settle(&mut found);
+        assert_eq!(found.results().files.len(), 200);
+        assert_eq!(marked(&found.results().files[199].lines[0]), "1|OS[C 52]");
+        assert!(!found.results().more);
+    }
+    // Threads that never end are given up on, and the search says so.
+    let mut found = TextSearch::new();
+    let stuck: Vec<_> = (0..MAX_THREADS).map(|_| found.threads.clone()).collect();
+    found.start("5", &folder.1);
+    assert!(!found.tick() && found.busy());
+    found.started = Instant::now().checked_sub(PATIENCE).unwrap();
+    assert!(found.tick() && !found.busy() && found.results().more);
+    drop(stuck);
+    found.start("5", &folder.1);
+    settle(&mut found);
+    assert_eq!(found.results().files.len(), 200);
 }
 
 #[test]
