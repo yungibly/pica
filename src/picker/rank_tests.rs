@@ -246,6 +246,46 @@ fn the_file_a_person_means_comes_first() {
 }
 
 #[test]
+fn files_named_for_their_place_are_found_by_their_folder() {
+    let files = files(
+        "asyncio/queues.py\nasyncio/__init__.py\ncsv.py\nhttp/client.py\nhttp/server.py\n\
+         json/__init__.py\njson/decoder.py\nlogging/__init__.py\nlogging/config.py\n\
+         pathlib/__init__.py\npathlib/_local.py\nre/__init__.py\nreprlib.py\n\
+         subprocess.py\nsupport/asynchat.py\nsupport/logging_helper.py\nunittest/case.py\n\
+         unittest/result.py\nurllib/parse.py\nurllib/robotparser.py\n\
+         ui/button/index.tsx\nui/button/button.test.tsx\nui/dialog/index.tsx\n\
+         ui/README.md\napp/orders/page.tsx\napp/orders/orders.sql",
+    );
+    let mut wrong = String::new();
+    for (query, meant) in [
+        ("logging", "logging/__init__.py"),
+        ("json", "json/__init__.py"),
+        ("re", "re/__init__.py"),
+        ("pathlib", "pathlib/__init__.py"),
+        ("dialog", "ui/dialog/index.tsx"),
+        ("btn index", "ui/button/index.tsx"),
+        ("orders page", "app/orders/page.tsx"),
+        ("ui read", "ui/README.md"),
+        ("jsondec", "json/decoder.py"),
+        ("asyq", "asyncio/queues.py"),
+        ("httpcli", "http/client.py"),
+        ("http/ser", "http/server.py"),
+        ("unitcase", "unittest/case.py"),
+        ("logcfg", "logging/config.py"),
+        ("urllib parse", "urllib/parse.py"),
+        ("subproc", "subprocess.py"),
+        ("csv", "csv.py"),
+    ] {
+        let found = found(&files, query);
+        if found.first().map(String::as_str) != Some(meant) {
+            let top = &found[..found.len().min(4)];
+            wrong.push_str(&format!("{query:?} means {meant}, not {top:?}\n"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+#[test]
 fn what_barely_matches_is_left_out_beside_what_matches_well() {
     let files = files(TREE);
     assert_eq!(found(&files, "clip"), ["src/clipboard.rs"]);

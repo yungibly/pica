@@ -275,6 +275,8 @@ fn a_query_that_is_a_path_lists_that_folder() {
     bench.picker.settle();
     assert!(bench.screen(80, 24)[0].starts_with("› ./docs/ "));
     assert_eq!(bench.listed(), ["deep/", "keys.md"]);
+    let place = root(&dir).join("docs");
+    assert_eq!(bench.screen(120, 24)[23], place.to_str().unwrap());
     bench.type_text("de/");
     assert!(bench.screen(80, 24)[0].starts_with("› ./docs/deep/ "));
     assert_eq!(bench.listed(), ["a.md"]);

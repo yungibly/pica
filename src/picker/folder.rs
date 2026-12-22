@@ -31,10 +31,13 @@ pub struct Entry {
     pub folder: bool,
 }
 
-type Read = io::Result<Vec<Entry>>;
+/// The folder without `..` and links in its path, and what is in it.
+type Read = io::Result<(PathBuf, Vec<Entry>)>;
 
 pub struct Folder {
     pub path: PathBuf,
+    /// The same as it is best shown.
+    pub place: PathBuf,
     /// Folders first, then files; dot files after the others in each.
     pub entries: Vec<Entry>,
     /// The same as files to match, by name alone.
@@ -55,6 +58,7 @@ impl Folder {
                 let _ = sender.send(read(&folder));
             });
         Self {
+            place: path.components().collect(),
             path,
             entries: vec![],
             names: vec![],
@@ -72,7 +76,8 @@ impl Folder {
             return false;
         };
         match reading.try_recv() {
-            Ok(Ok(entries)) => {
+            Ok(Ok((place, entries))) => {
+                self.place = place;
                 self.names = entries
                     .iter()
                     .map(|entry| File::new(Path::new(&entry.name), 0))
@@ -129,7 +134,7 @@ fn read(folder: &Path) -> Read {
             entry.name.to_lowercase(),
         )
     });
-    Ok(entries)
+    Ok((fs::canonicalize(folder)?, entries))
 }
 
 #[cfg(test)]

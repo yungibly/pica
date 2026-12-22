@@ -121,7 +121,7 @@ impl Picker {
     /// The folder all this is in, as a person writes it.
     fn place(&self) -> String {
         let folder = match &self.folder {
-            Some(folder) => folder.path.as_path(),
+            Some(folder) => folder.place.as_path(),
             None => &self.listing.root,
         };
         let text = safe_text(&crate::paths::folder_prompt(folder));

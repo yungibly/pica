@@ -31,8 +31,14 @@ const GAP: [i32; 4] = [-3, -1, -1, -1];
 const FULL: i32 = 1000;
 /// The same in the folders.
 const FOLDER: i32 = 800;
+/// What a name taken from the folder is worth less than one of its own.
+const NAMED_AFTER: i32 = 30;
 /// What a slip costs.
-const EXTRA_LETTER: i32 = 250;
+/// The same for a letter that should not be there, by how much of the word
+/// it was.
+fn extra_letter(word: usize) -> i32 {
+    150 + 1000 / word as i32
+}
 const SWAPPED: i32 = 120;
 /// Slips are looked for when nothing matches better than this.
 const GOOD: i32 = 850;
@@ -176,7 +182,7 @@ fn slips(word: &[char]) -> Vec<Slip> {
         if at == 0 || word[at] != word[at - 1] {
             let mut shorter = word.to_vec();
             shorter.remove(at);
-            add(shorter, EXTRA_LETTER);
+            add(shorter, extra_letter(word.len()));
         }
     }
     found
@@ -244,7 +250,17 @@ struct Text {
     name: usize,
     /// How long the name is without its last ending.
     stem: usize,
+    /// Where the folder starts that gives the file its name, when its own
+    /// says nothing.
+    folder: Option<usize>,
 }
+
+/// Names a file has for its place, not for what is in it. People ask for
+/// `logging/__init__.py` as `logging`, and for `button/index.ts` as `button`.
+const NAMELESS: [&str; 11] = [
+    "__init__", "__main__", "default", "index", "init", "layout", "lib", "main", "mod", "page",
+    "readme",
+];
 
 impl Text {
     fn offset(&self, place: usize) -> usize {
@@ -269,6 +285,7 @@ impl Text {
             let name = &bytes[self.name..];
             let dot = name.iter().rposition(|byte| *byte == b'.');
             self.stem = dot.filter(|at| *at > 0).unwrap_or(name.len());
+            self.find_folder();
             return;
         }
         self.letters.clear();
@@ -291,6 +308,16 @@ impl Text {
             before = kind;
         }
         self.stem = dot.unwrap_or(self.letters.len()) - self.name;
+        self.find_folder();
+    }
+
+    fn find_folder(&mut self) {
+        let stem = &self.letters[self.name..self.name + self.stem];
+        let same = |name: &&str| name.len() == stem.len() && name.chars().eq(stem.iter().copied());
+        self.folder = (self.name > 1 && NAMELESS.iter().any(|name| same(name))).then(|| {
+            let above = &self.letters[..self.name - 1];
+            above.iter().rposition(|c| *c == '/').map_or(0, |at| at + 1)
+        });
     }
 }
 
@@ -454,6 +481,25 @@ impl Desk {
             });
             if name == 0 || best.is_some_and(|score| score >= FOLDER) {
                 return best;
+            }
+            if let Some(folder) = text.folder {
+                let mut other = Vec::new();
+                let spelled = &text.letters[folder..name - 1];
+                let wanted = places.is_some().then_some(&mut other);
+                let found = align(letters, text, folder..name - 1, cells, wanted).map(|quality| {
+                    let covered = 60 * letters.len() as i32 / spelled.len() as i32;
+                    let whole = if letters == spelled { 130 } else { 0 };
+                    FULL * quality / 1000 + covered + whole - NAMED_AFTER
+                });
+                if found > best {
+                    best = found;
+                    if let Some(places) = places.as_deref_mut() {
+                        *places = other;
+                    }
+                }
+                if best.is_some_and(|score| score >= FOLDER) {
+                    return best;
+                }
             }
         }
         let mut other = Vec::new();
