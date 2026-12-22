@@ -128,7 +128,7 @@ fn ctrl_k_cuts_lines_and_consecutive_cuts_collect() {
     ctrl(&mut app, 'k');
     assert_eq!(app.document.text(), "three\nfour\n");
     assert_eq!(state.lock().unwrap().text, "one\ntwo\n");
-    assert!(app.message.contains("Cut 2 lines"), "{}", app.message);
+    assert_eq!(app.message, "Cut 2 lines");
     // Releases and redraws do not end a run of cuts.
     app.handle_event(Event::Key(KeyEvent::new_with_kind(
         KeyCode::Char('k'),
@@ -326,7 +326,7 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
             head: 19
         }
     );
-    assert!(app.message.contains("wrapped"), "{}", app.message);
+    assert_eq!(app.message, "Wrapped to the end");
     // Switching tabs clears Find, but the query survives for F3.
     app.deactivate();
     app.document.set_caret(1).unwrap();
@@ -360,7 +360,7 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
     let mut app = code("a.txt", "nothing here", 0);
     app.last_query = "absent".into();
     key(&mut app, KeyCode::F(3), KeyModifiers::NONE);
-    assert!(app.message.contains("No matches"), "{}", app.message);
+    assert_eq!(app.message, "No matches");
 }
 
 #[test]

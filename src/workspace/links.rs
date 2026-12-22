@@ -11,7 +11,7 @@ impl Workspace {
     pub(super) fn open_link_at_caret(&mut self) {
         match self.editor_mut().link_at_caret() {
             Some(destination) => self.open_link(&destination),
-            None => self.editor_mut().inform("No link under the caret"),
+            None => self.editor_mut().inform("No link here"),
         }
     }
 
@@ -26,7 +26,7 @@ impl Workspace {
                 }
                 Err(error) => self
                     .editor_mut()
-                    .set_message(format!("Could not open the link: {error}")),
+                    .inform(format!("Could not open the link · {error}")),
             },
             Target::Heading(fragment) => self.go_to_fragment(&fragment),
             Target::File { path, fragment } => self.open_linked_file(path, fragment),
@@ -43,14 +43,13 @@ impl Workspace {
         let kind = match fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.editor_mut()
-                    .inform(format!("The linked file does not exist: {shown}"));
+                self.editor_mut().inform(format!("No such file · {shown}"));
                 return;
             }
             Err(error) => {
                 let problem = crate::file_io::explain(&error);
                 self.editor_mut()
-                    .inform(format!("Cannot open the linked file: {problem} · {shown}"));
+                    .inform(format!("Could not open it · {problem} · {shown}"));
                 return;
             }
         };
@@ -60,9 +59,8 @@ impl Workspace {
                 Ok(browser) => self.browser = Some(browser),
                 Err(error) => {
                     let problem = crate::file_io::explain(&error);
-                    self.editor_mut().inform(format!(
-                        "Cannot open the linked folder: {problem} · {shown}"
-                    ));
+                    self.editor_mut()
+                        .inform(format!("Could not open it · {problem} · {shown}"));
                 }
             }
             self.tab_hits.clear();
@@ -70,8 +68,7 @@ impl Workspace {
             return;
         }
         if !kind.is_file() {
-            self.editor_mut()
-                .inform(format!("The link does not lead to a file: {shown}"));
+            self.editor_mut().inform(format!("Not a file · {shown}"));
             return;
         }
         match self.open_path(path) {
@@ -83,7 +80,7 @@ impl Workspace {
             Err(error) => {
                 let problem = crate::file_io::explain(&error);
                 self.editor_mut()
-                    .inform(format!("Cannot open the linked file: {problem} · {shown}"));
+                    .inform(format!("Could not open it · {problem} · {shown}"));
             }
         }
     }
@@ -100,7 +97,7 @@ impl Workspace {
             None => {
                 let shown = safe_text(fragment);
                 self.editor_mut()
-                    .inform(format!("No heading here matches #{shown}"));
+                    .inform(format!("No heading #{shown} here"));
             }
         }
     }

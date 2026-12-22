@@ -561,7 +561,11 @@ fn large_files_open_as_plain_source_without_changing_the_live_preference() {
     text.push_str("- last");
     let mut app = App::new(text.clone(), None, true);
     assert!(app.large && app.live && !app.live_view());
-    assert!(app.message.contains("Large file"));
+    // Said when someone asks for the live view, not at every launch.
+    assert!(app.message.is_empty());
+    press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_eq!(app.message, "Too large for the live view");
+    assert!(app.live && !app.live_view());
     let screen = draw(&mut app, 80, 24);
     let first: String = (0..80)
         .map(|x| {
@@ -579,11 +583,9 @@ fn large_files_open_as_plain_source_without_changing_the_live_preference() {
     assert!(app.document.text().ends_with("- last\n"));
     press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
     assert!(app.document.text().ends_with("- last\n"));
-    // Toggling records the preference; the view stays source while large.
+    // Asking for the live view here does not turn it off elsewhere.
     press(&mut app, KeyCode::F(6), KeyModifiers::NONE);
-    assert!(!app.live && !app.live_view());
-    press(&mut app, KeyCode::F(6), KeyModifiers::NONE);
-    assert!(app.live && !app.live_view());
+    assert!(app.live && !app.live_view() && !app.view_toggled);
     // Shrinking well below the threshold restores the live view.
     press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
     app.handle_event(Event::Paste("- small\n".into()));

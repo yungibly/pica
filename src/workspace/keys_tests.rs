@@ -518,3 +518,22 @@ fn keys_conf_can_name_cmd_and_leaves_the_other_cmd_keys_alone() {
     cmd(&mut app, KeyCode::Char('z'));
     assert_eq!(app.editor().document.text(), "line");
 }
+
+#[test]
+fn a_message_leaves_by_itself_but_not_from_behind_the_file_browser() {
+    let mut app = Workspace::open(None).unwrap();
+    app.editor_mut().inform("Copied");
+    draw(&mut app);
+    assert!(!app.tick());
+    app.editor().age_message(std::time::Duration::from_secs(5));
+    assert!(app.tick());
+    assert!(!app.tick());
+    app.open_files();
+    app.editor_mut().inform("Copied");
+    draw(&mut app);
+    assert!(!app.editor().message_was_drawn());
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    app.editor_mut().inform("Copied");
+    draw(&mut app);
+    assert!(app.editor().message_was_drawn());
+}

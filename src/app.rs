@@ -128,6 +128,9 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
+/// Why a version on disk is left alone: Undo could not bring this text back.
+const TOO_LARGE_TO_RELOAD: &str = "Too large to undo";
+
 /// Presses on one cell this close together are one double or triple click.
 const MULTI_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -248,12 +251,6 @@ enum Overlay {
     Search { replace: bool },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MessageOrigin {
-    General,
-    Disk,
-}
-
 pub struct App {
     pub document: Document,
     file: Option<FileState>,
@@ -327,6 +324,10 @@ pub struct App {
     message: String,
     message_is_error: bool,
     message_origin: MessageOrigin,
+    /// Keys pressed before there was time to read it leave it be.
+    message_waits: bool,
+    /// When the message was first on screen.
+    message_seen: Cell<Option<std::time::Instant>>,
     layout_key: Option<LayoutKey>,
     editor_area: Rect,
     terminal_height: u16,
@@ -416,46 +417,36 @@ impl App {
         if self.last_disk_change.as_ref() == Some(&status) {
             return false;
         }
-        self.last_disk_change = Some(status.clone());
+        let differed = self
+            .last_disk_change
+            .replace(status.clone())
+            .is_some_and(|before| before != ExternalChange::Unchanged);
         self.unloadable = None;
-        let message = match status {
+        let (what, then) = match status {
             ExternalChange::Unchanged => {
                 if self.message_origin == MessageOrigin::Disk {
-                    self.message.clear();
-                    self.message_is_error = false;
-                    self.message_origin = MessageOrigin::General;
-                    return true;
+                    self.dismiss_message();
                 }
-                return false;
+                return differed;
             }
-            ExternalChange::Changed if undone => {
-                "Disk file changed; not reloaded, so Ctrl+Y can still redo. Ctrl+E: Reload".into()
+            ExternalChange::Changed if undone => ("Changed on disk".into(), "reload"),
+            ExternalChange::Changed => ("Changed on disk".into(), "reload or save as"),
+            ExternalChange::Missing => ("Deleted on disk".into(), "save as"),
+            ExternalChange::Unreadable(error) => {
+                (format!("Cannot read it on disk · {error}"), "save as")
             }
-            ExternalChange::Changed => {
-                "Disk file changed; your text is intact. Ctrl+E: Reload or Save as".into()
-            }
-            ExternalChange::Missing => {
-                "Disk file is missing; your text is intact. Ctrl+E: Save as, or restore the file"
-                    .into()
-            }
-            ExternalChange::Unreadable(error) => format!(
-                "Cannot read disk file: {error}. Your text is intact; Ctrl+E: Reload or Save as"
-            ),
         };
-        self.set_message(message);
-        self.message_origin = MessageOrigin::Disk;
+        self.disk_news(format!("{what}{}", self.next_step(then)));
         true
     }
 
-    /// Reload clean files immediately; dirty buffers require a visible Y/N
-    /// confirmation. Read and history-capacity errors always retain local text.
     pub(crate) fn request_reload(&mut self) {
         self.document.break_undo_group();
         if self.has_modal() {
             return;
         }
         if self.file.is_none() {
-            self.inform("This buffer has no disk file. Save it first with Ctrl+S");
+            self.inform("Nothing to reload yet");
         } else if self.document.is_dirty() {
             self.overlay = Overlay::Reload;
             self.reload_prompt_visible.set(false);
@@ -468,7 +459,8 @@ impl App {
     /// is. Nothing of the user's is replaced, and Ctrl+Z brings back the
     /// text from before: one step for a run of these, however long. A file
     /// still being written, or one that cannot be read as text, is left for
-    /// a later look; the second is said once.
+    /// a later look; the second is said once. A reload that worked is not
+    /// mentioned: the new text is on screen.
     fn follow_disk(&mut self) -> bool {
         // Not under a dialog or a drag in progress; the next look will do.
         if self.has_modal() || self.dragging {
@@ -491,37 +483,22 @@ impl App {
         if !file.settled(quiet) {
             return false;
         }
-        let again = self.document.following();
         // `None`: nothing to say, the next look will do.
         let result = file
             .reload_bounded(8 * 1024 * 1024)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::Interrupted => None,
-                io::ErrorKind::InvalidData => {
-                    Some("On disk the file is no longer text pica can open".to_owned())
-                }
-                _ => Some(format!(
-                    "The file changed on disk and cannot be loaded: {}",
-                    crate::file_io::explain(&error)
-                )),
+                io::ErrorKind::InvalidData => Some("It is no longer text".to_owned()),
+                _ => Some(crate::file_io::explain(&error)),
             })
             .and_then(|(text, file)| {
                 self.accept_disk(text, file, true)
-                    .map_err(|error| Some(error.to_string()))
+                    .map_err(|_| Some(TOO_LARGE_TO_RELOAD.to_owned()))
             });
         match result {
             Ok(_) => {
-                // A notice, unless a problem of another kind is showing.
-                if !self.message_is_error || self.message_origin == MessageOrigin::Disk {
-                    // A run of these is one undo step: see `follow_saved`.
-                    self.message = if again {
-                        "Changed on disk again: reloaded · Ctrl+Z undoes these reloads"
-                    } else {
-                        "Changed on disk: reloaded · Ctrl+Z restores the previous text"
-                    }
-                    .into();
-                    self.message_is_error = false;
-                    self.message_origin = MessageOrigin::General;
+                if self.message_origin == MessageOrigin::Disk {
+                    self.dismiss_message();
                 }
                 true
             }
@@ -529,8 +506,7 @@ impl App {
             Err(Some(reason)) => {
                 self.unloadable = stamp;
                 self.last_disk_change = Some(ExternalChange::Changed);
-                self.set_message(format!("{reason}. Your text is intact"));
-                self.message_origin = MessageOrigin::Disk;
+                self.disk_news(format!("Changed on disk, but not reloaded · {reason}"));
                 true
             }
         }
@@ -583,26 +559,24 @@ impl App {
                     self.deactivate();
                     self.preferred_column = None;
                     self.follow_cursor = true;
-                    self.message = if changed {
-                        "Reloaded disk version · Ctrl+Z restores previous text"
+                    self.dismiss_message();
+                    self.inform(if changed {
+                        "Reloaded"
                     } else {
-                        "Disk version already matches your text"
-                    }
-                    .into();
-                    self.message_is_error = false;
-                    self.message_origin = MessageOrigin::General;
+                        "Already up to date"
+                    });
                 }
-                Err(error) => {
+                Err(_) => {
                     self.overlay = Overlay::None;
                     self.reload_prompt_visible.set(false);
-                    self.set_message(error.to_string());
+                    self.inform(format!("Not reloaded · {TOO_LARGE_TO_RELOAD}"));
                 }
             },
             Err(error) => {
                 self.overlay = Overlay::None;
                 self.reload_prompt_visible.set(false);
-                self.set_message(format!(
-                    "Reload failed: {}. Your text is intact",
+                self.inform(format!(
+                    "Not reloaded · {}",
                     crate::file_io::explain(&error)
                 ));
             }
@@ -640,31 +614,6 @@ impl App {
             Overlay::Reload => Some(2),
             Overlay::SaveAs { .. } => self.save_as.question_kind(),
             Overlay::None | Overlay::Help | Overlay::Search { .. } => None,
-        }
-    }
-
-    /// Show a problem the user must not miss. It stays through typing and
-    /// movement until Esc dismisses it or its cause goes away.
-    pub(crate) fn set_message(&mut self, message: impl Into<String>) {
-        self.message = message.into();
-        self.message_is_error = true;
-        self.message_origin = MessageOrigin::General;
-    }
-
-    /// Show a notice that the next keypress, paste or click clears. It never
-    /// replaces a problem that is still showing.
-    pub(crate) fn inform(&mut self, message: impl Into<String>) {
-        if !self.message_is_error {
-            self.message = message.into();
-            self.message_origin = MessageOrigin::General;
-        }
-    }
-
-    /// Clear a notice, as any keypress does; a problem stays until dismissed.
-    /// The workspace calls this for the keys it handles without the editor.
-    pub(crate) fn clear_notice(&mut self) {
-        if !self.message_is_error {
-            self.message.clear();
         }
     }
 
@@ -768,18 +717,6 @@ impl App {
         } else {
             length > LARGE_FILE
         };
-        // Plain text loses nothing, so only files that render say so.
-        let lost = if self.markdown {
-            Some("plain source view without Markdown rendering")
-        } else {
-            self.language.map(|_| "no syntax highlighting")
-        };
-        if large
-            && !self.large
-            && let Some(lost) = lost
-        {
-            self.inform(format!("Large file ({} KiB): {lost}", length / 1024));
-        }
         self.large = large;
         self.highlighter = match (self.language, self.highlighter.take()) {
             (Some(language), Some(kept)) if !large && kept.language() == language => Some(kept),
@@ -859,6 +796,8 @@ impl App {
             message: String::new(),
             message_is_error: false,
             message_origin: MessageOrigin::General,
+            message_waits: false,
+            message_seen: Cell::new(None),
             layout_key: None,
             editor_area: Rect::new(0, 0, 80, 24),
             terminal_height: 24,
@@ -901,12 +840,11 @@ impl App {
         if !passive {
             self.cut_chain = None;
         }
-        if !self.message_is_error
-            && (matches!(&event, Event::Key(key) if key.kind != KeyEventKind::Release)
-                || matches!(&event, Event::Paste(text) if !text.is_empty())
-                || matches!(&event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left)))
+        if matches!(&event, Event::Key(key) if key.kind != KeyEventKind::Release)
+            || matches!(&event, Event::Paste(text) if !text.is_empty())
+            || matches!(&event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left))
         {
-            self.message.clear();
+            self.clear_message_on_input();
         }
         let before = (self.document.revision(), self.document.selection().head);
         match event {
@@ -1719,9 +1657,7 @@ impl App {
             KeyCode::F(6) => self.toggle_view(),
             KeyCode::Esc => {
                 let _ = self.document.set_caret(self.document.selection().head);
-                self.message.clear();
-                self.message_is_error = false;
-                self.message_origin = MessageOrigin::General;
+                self.dismiss_message();
             }
             KeyCode::Left => {
                 self.document.move_left(shift);
@@ -1849,14 +1785,13 @@ impl App {
         }
         self.find_next(backwards);
         if self.overlay == Overlay::None {
-            let query = safe_text(self.search.query.text());
             if self.search.matches.is_empty() {
-                self.inform(format!("No matches for “{query}”"));
+                self.inform("No matches");
             } else if self.search.wrapped {
                 self.inform(if backwards {
-                    "Search wrapped to the end"
+                    "Wrapped to the end"
                 } else {
-                    "Search wrapped to the start"
+                    "Wrapped to the start"
                 });
             }
         }
@@ -1878,9 +1813,11 @@ impl App {
         let mut text = chained.map(|(_, _, text)| text).unwrap_or_default();
         text.push_str(&removed);
         let lines = text.lines().count();
-        let unit = if lines == 1 { "line" } else { "lines" };
         let copied = self.clipboard.copy(&text);
-        self.inform(copied.notice(&format!("Cut {lines} {unit}")));
+        self.inform(match lines {
+            1 => copied.notice("Cut"),
+            _ => copied.notice(&format!("Cut {lines} lines")),
+        });
         self.cut_chain = Some((
             self.document.revision(),
             self.document.selection().head,
@@ -1941,12 +1878,11 @@ impl App {
         } else {
             offset
         };
-        if let Err(error) = self.document.set_selection(Selection {
+        // Both ends are on grapheme boundaries, so this cannot be refused.
+        let _ = self.document.set_selection(Selection {
             anchor,
             head: offset,
-        }) {
-            self.set_message(error.to_string());
-        }
+        });
     }
 
     fn vertical(&mut self, delta: isize, extend: bool) {
@@ -2103,10 +2039,8 @@ impl App {
                     .pointer_task(&self.parsed, row, col, usize::from(self.viewport.width))
                     .cloned()
                 {
-                    match self.document.toggle_task(&task) {
-                        Ok(_) => self.inform("Task toggled · Ctrl+Z undo"),
-                        Err(error) => self.set_message(error.to_string()),
-                    }
+                    // A stale row is drawn afresh before the next click.
+                    let _ = self.document.toggle_task(&task);
                     self.follow_cursor = false;
                     return;
                 }
@@ -2227,17 +2161,17 @@ impl App {
             anchor: self.document.floor_grapheme_boundary(anchor),
             head: self.document.floor_grapheme_boundary(head),
         };
-        if let Err(error) = self.document.set_selection(selection) {
-            self.set_message(error.to_string());
-        }
+        let _ = self.document.set_selection(selection);
     }
 
     fn toggle_view(&mut self) {
         if self.markdown {
-            self.live = !self.live;
             if self.large {
-                self.inform("Large file: live view stays off until the file is smaller");
+                // Nothing would change here, so nothing is remembered either.
+                self.inform("Too large for the live view");
+                return;
             }
+            self.live = !self.live;
             self.view_toggled = true;
         }
     }
@@ -2278,11 +2212,11 @@ impl App {
 
     fn select_match(&mut self, index: usize, wrapped: bool) {
         let range = self.search.matches[index].clone();
-        if let Err(error) = self.document.set_selection(Selection {
+        let selected = self.document.set_selection(Selection {
             anchor: range.start,
             head: range.end,
-        }) {
-            self.set_message(error.to_string());
+        });
+        if selected.is_err() {
             return;
         }
         self.search.wrapped = wrapped;
@@ -2317,30 +2251,19 @@ impl App {
         self.search.refresh(&self.document);
         let Some(index) = self.search.current(self.document.selection()) else {
             self.find_next(false);
-            if !self.search.matches.is_empty() {
-                self.inform("Match selected · Replace again to change it");
-            }
             return;
         };
         let range = self.search.matches[index].clone();
         let next = range.start + self.search.replacement.text().len();
-        match self
+        let replaced = self
             .document
-            .replace_range(range, self.search.replacement.text())
-        {
-            Ok(changed) => {
-                self.search.refresh(&self.document);
-                if let Some((index, wrapped)) = self.search.near(next) {
-                    self.select_match(index, wrapped);
-                }
-                self.inform(if changed {
-                    "Replaced one · Esc then Ctrl+Z to undo"
-                } else {
-                    "Match unchanged: replacement is identical"
-                });
-                self.follow_cursor = true;
+            .replace_range(range, self.search.replacement.text());
+        if replaced.is_ok() {
+            self.search.refresh(&self.document);
+            if let Some((index, wrapped)) = self.search.near(next) {
+                self.select_match(index, wrapped);
             }
-            Err(error) => self.set_message(error.to_string()),
+            self.follow_cursor = true;
         }
     }
 
@@ -2351,11 +2274,7 @@ impl App {
         crate::search::set_match_case(on);
         self.case_toggled = true;
         self.search.refresh(&self.document);
-        self.inform(if on {
-            "Find matches case · Alt+C ignores it"
-        } else {
-            "Find ignores case · Alt+C matches it"
-        });
+        self.inform(if on { "Matching case" } else { "Ignoring case" });
     }
 
     fn replace_all(&mut self) {
@@ -2369,11 +2288,13 @@ impl App {
         self.search.refresh(&self.document);
         self.follow_cursor = true;
         self.inform(if count == 0 {
-            "No matches to replace".into()
+            "No matches".into()
         } else if identical {
-            format!("{count} matches unchanged: replacement is identical")
+            "Nothing to change".into()
+        } else if count == 1 {
+            "Replaced 1 match".into()
         } else {
-            format!("Replaced {count} matches · One undo step")
+            format!("Replaced {count} matches")
         });
     }
 
@@ -2572,9 +2493,10 @@ impl App {
                 Err(error) => {
                     // Whatever stopped the save, the text is still here and
                     // Save as can put it somewhere.
-                    self.set_message(format!(
-                        "{}. Your edits are intact · Ctrl+E: Save as",
-                        crate::file_io::explain(&error)
+                    self.problem(format!(
+                        "Not saved · {}{}",
+                        crate::file_io::explain(&error),
+                        self.next_step("save as")
                     ));
                     self.overlay = Overlay::None;
                 }
@@ -3882,6 +3804,9 @@ fn is_markdown(path: &std::path::Path) -> bool {
     })
 }
 
+#[path = "app_messages.rs"]
+mod messages;
+use messages::MessageOrigin;
 #[path = "app_save_as.rs"]
 mod save_as;
 
@@ -3892,6 +3817,9 @@ mod status;
 #[path = "app_disk_tests.rs"]
 mod disk_tests;
 
+#[cfg(test)]
+#[path = "app_messages_tests.rs"]
+mod messages_tests;
 #[cfg(test)]
 #[path = "app_status_tests.rs"]
 mod status_tests;
@@ -4102,8 +4030,7 @@ mod tests {
         app.request_reload();
         assert!(!app.document.can_undo());
         assert!(!app.document.is_dirty());
-        assert!(app.message.contains("already matches"));
-        assert!(!app.message.contains("Ctrl+Z"));
+        assert!(app.message.contains("Already up to date"));
     }
 
     #[test]
@@ -4113,7 +4040,7 @@ mod tests {
         app.document.insert("mine ");
         std::fs::write(&old, "external old").unwrap();
         assert!(app.check_external_change());
-        assert!(app.message.contains("Disk file changed"));
+        assert!(app.message.contains("Changed on disk"));
         let new = dir.path().join("new.md");
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         app.handle_event(Event::Paste(new.display().to_string()));
@@ -4125,7 +4052,7 @@ mod tests {
         std::fs::write(&new, "external new").unwrap();
         assert!(app.check_external_change());
         assert_eq!(app.message_origin, MessageOrigin::Disk);
-        assert!(app.message.contains("Disk file changed"));
+        assert!(app.message.contains("Changed on disk"));
         assert_eq!(app.document.text(), "mine more base");
     }
 
@@ -4151,8 +4078,7 @@ mod tests {
         std::fs::write(&path, "external edit").unwrap();
         assert!(app.check_external_change());
         assert_eq!(app.message_origin, MessageOrigin::Disk);
-        assert!(app.message.contains("Reload"));
-        assert!(!app.message.contains("F5"));
+        assert!(app.message_is_error && app.message.contains("reload"));
         assert!(!app.check_external_change());
         let unchanged = |app: &App| {
             (
@@ -4164,17 +4090,17 @@ mod tests {
         assert_eq!(unchanged(&app), before);
         std::fs::remove_file(&path).unwrap();
         assert!(app.check_external_change());
-        assert!(app.message.contains("missing"));
+        assert!(app.message.contains("Deleted on disk"));
         std::fs::create_dir(&path).unwrap();
         assert!(app.check_external_change());
-        assert!(app.message.contains("Cannot read"));
+        assert!(app.message.contains("Cannot read it on disk"));
         std::fs::remove_dir(&path).unwrap();
         std::fs::write(&path, baseline).unwrap();
         assert!(app.check_external_change());
         assert_eq!(unchanged(&app), before);
         assert!(app.message.is_empty());
         assert!(!app.message_is_error);
-        app.set_message("Different actionable error");
+        app.problem("Different actionable error");
         assert!(!app.check_external_change());
         assert_eq!(app.message, "Different actionable error");
     }
@@ -4347,7 +4273,8 @@ mod tests {
                 ),
                 (before.0.as_str(), before.1, before.2)
             );
-            assert!(app.message.contains("Reload failed"));
+            assert!(app.message.contains("Not reloaded"));
+            assert!(!app.message_is_error);
             assert!(!app.has_modal());
             assert!(app.document.is_dirty());
             std::fs::write(&path, "base").unwrap();
@@ -4371,7 +4298,7 @@ mod tests {
                 key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
             }
             assert_eq!(app.document.text(), before);
-            assert!(app.message.contains("history limits"));
+            assert!(app.message.contains("Too large to undo"));
             assert_eq!(app.document.is_dirty(), dirty);
             key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
             assert!(app.message_is_error);
@@ -5721,7 +5648,7 @@ mod tests {
         let terminal = draw(&mut app, 100, 12);
         assert_eq!(app.search.matches.len(), 1);
         assert_eq!(app.search.matches[0], 10..14);
-        assert!(status_text(&terminal, 11).contains("Find matches case"));
+        assert!(status_text(&terminal, 11).contains("Matching case"));
         let lit = terminal.backend().buffer()[(toggle.area.x + 1, toggle.area.y)].style();
         assert_ne!(quiet, lit);
         assert_eq!(app.search.query.text(), "pica");
@@ -5730,7 +5657,7 @@ mod tests {
         assert!(!crate::search::match_case());
         let terminal = draw(&mut app, 100, 12);
         assert_eq!(app.search.matches.len(), 3);
-        assert!(status_text(&terminal, 11).contains("Find ignores case"));
+        assert!(status_text(&terminal, 11).contains("Ignoring case"));
         // Replace all follows the same choice, as one undo step.
         app.search.replacement.insert("em");
         key(&mut app, KeyCode::Char('a'), KeyModifiers::ALT);
@@ -5777,7 +5704,7 @@ mod tests {
     }
 
     #[test]
-    fn file_errors_survive_editing_search_and_redraw_until_dismissed() {
+    fn a_failed_save_stays_through_typing_and_find_until_there_was_time_to_read_it() {
         crate::theme::set_theme(crate::theme::Theme::Dark);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("draft.md");
@@ -5798,7 +5725,11 @@ mod tests {
         assert!(said.count() >= 40);
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.message, error);
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        // It does not leave by itself; any key will do once it was seen.
+        app.age_message(std::time::Duration::from_secs(60));
+        assert!(!app.expire_message());
+        assert_eq!(app.message, error);
+        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
         assert!(app.message.is_empty() && !app.message_is_error);
         assert_eq!(std::fs::read_to_string(path).unwrap(), "external edit");
     }
@@ -5940,7 +5871,7 @@ mod tests {
                 assert_eq!(app.document.text(), "cat dog");
             }
             // It never takes the place of a real problem.
-            app.set_message("File changed; use Save As");
+            app.problem("File changed; use Save As");
             key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
             key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
             assert!(app.message_is_error);
@@ -6102,7 +6033,7 @@ mod tests {
         key(&mut app, KeyCode::Char('a'), KeyModifiers::ALT);
         assert_eq!(app.document.text(), "$1\\n $1\\n **$1\\n**");
         assert!(app.search.matches.is_empty());
-        assert!(app.message.contains("Replaced 3 matches"));
+        assert_eq!(app.message, "Replaced 3 matches");
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), source);
@@ -6128,7 +6059,7 @@ mod tests {
         assert!(!app.document.is_dirty());
         assert!(!app.document.can_undo());
         assert_eq!(app.search.matches.len(), 2);
-        assert!(app.message.contains("unchanged"));
+        assert_eq!(app.message, "Nothing to change");
     }
 
     #[test]

@@ -51,23 +51,18 @@ fn caret_row(app: &App) -> usize {
 }
 
 #[test]
-fn a_clean_buffer_follows_its_file_and_says_so_briefly() {
+fn a_clean_buffer_follows_its_file_without_a_word() {
     let (_dir, path, mut app) = open("notes.md", "one\ntwo\n");
     assert!(!app.check_external_change());
     write_settled(&path, "one\ntwo\nthree\n");
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "one\ntwo\nthree\n");
     assert!(!app.document.is_dirty());
-    // A notice, not a problem: it names what happened and how to go back.
-    let line = status(&mut app);
-    assert!(
-        line.contains("  Changed on disk: reloaded · Ctrl+Z restores the previous text"),
-        "{line}"
-    );
-    assert!(!app.message_is_error && !line.contains("Esc"), "{line}");
+    // The new text is on screen; there is nothing to add.
+    assert!(app.message.is_empty());
+    assert!(!status(&mut app).contains("disk"));
     assert!(!app.check_external_change());
     press(&mut app, KeyCode::Right);
-    assert!(status(&mut app).starts_with("notes.md "));
     // It is the file's own baseline now: a save is a no-op, not a conflict.
     key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(!app.message_is_error);
@@ -79,18 +74,19 @@ fn a_clean_buffer_follows_its_file_and_says_so_briefly() {
     write_settled(&path, "elsewhere\n");
     assert!(app.check_external_change());
     assert!(app.message_is_error);
-    assert!(
-        app.message
-            .contains("Disk file changed; your text is intact")
-    );
+    assert_eq!(app.message, "Changed on disk · Ctrl+E to reload or save as");
     assert_eq!(app.document.text(), "one\ntwo\n");
     assert!(!app.check_external_change());
-    // Redone, the buffer is clean again and catches up; the report gives
-    // way to the notice.
+    // The fact stays, quietly, when the message has gone.
+    press(&mut app, KeyCode::Esc);
+    assert!(app.message.is_empty());
+    let line = status(&mut app);
+    assert!(line.contains("changed on disk"), "{line}");
+    // Redone, the buffer is clean again and catches up.
     key(&mut app, KeyCode::Char('y'), KeyModifiers::CONTROL);
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "elsewhere\n");
-    assert!(!app.message_is_error && app.message.contains("reloaded"));
+    assert!(app.message.is_empty() && !status(&mut app).contains("on disk"));
     key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
     assert_eq!(app.document.text(), "one\ntwo\nthree\n");
 }
@@ -273,10 +269,11 @@ fn a_version_that_cannot_be_loaded_is_reported_once_and_tried_again_when_it_chan
     for bytes in [vec![0xff, 0xfe, b'x'], b"binary\0data".to_vec()] {
         write_settled(&path, bytes);
         assert!(app.check_external_change());
-        assert!(app.message_is_error);
+        // Nothing of the user's is at stake, so it is not in red.
+        assert!(!app.message_is_error);
         assert_eq!(
             app.message,
-            "On disk the file is no longer text pica can open. Your text is intact"
+            "Changed on disk, but not reloaded · It is no longer text"
         );
         assert_eq!(app.document.text(), "my text\n");
         assert!(!app.document.is_dirty() && !app.document.can_undo());
@@ -291,30 +288,32 @@ fn a_version_that_cannot_be_loaded_is_reported_once_and_tried_again_when_it_chan
     write_settled(&path, "text once again\n");
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "text once again\n");
-    assert!(!app.message_is_error && app.message.contains("reloaded"));
-    // A problem while the report is showing is replaced by the good news;
-    // a problem of another kind is not.
+    assert!(app.message.is_empty());
+    // The report leaves by itself once there is nothing to report; a
+    // problem of another kind does not.
     write_settled(&path, [0xff]);
     assert!(app.check_external_change());
+    assert!(!app.message.is_empty());
     write_settled(&path, "fine\n");
     assert!(app.check_external_change());
-    assert!(!app.message_is_error && app.message.contains("reloaded"));
-    app.set_message("Could not save preferences");
+    assert!(app.message.is_empty());
+    app.problem("Not saved");
     write_settled(&path, "finer\n");
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "finer\n");
-    assert_eq!(app.message, "Could not save preferences");
+    assert_eq!(app.message, "Not saved");
     press(&mut app, KeyCode::Esc);
     // A file that goes away is reported, as before; when it comes back
     // changed, the clean buffer takes it.
     fs::remove_file(&path).unwrap();
     assert!(app.check_external_change());
-    assert!(app.message.contains("missing") && app.message_is_error);
+    assert_eq!(app.message, "Deleted on disk · Ctrl+E to save as");
+    assert!(!app.message_is_error && status(&mut app).contains("Deleted on disk"));
     assert_eq!(app.document.text(), "finer\n");
     write_settled(&path, "back\n");
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "back\n");
-    assert!(!app.message_is_error);
+    assert!(app.message.is_empty());
     // Undo history that cannot hold the old text keeps the old text.
     app.document.set_history_limits(pica::HistoryLimits {
         max_entries: 0,
@@ -322,7 +321,10 @@ fn a_version_that_cannot_be_loaded_is_reported_once_and_tried_again_when_it_chan
     });
     write_settled(&path, "unretainable\n");
     assert!(app.check_external_change());
-    assert!(app.message.contains("history limits") && app.message_is_error);
+    assert_eq!(
+        app.message,
+        "Changed on disk, but not reloaded · Too large to undo"
+    );
     assert_eq!(app.document.text(), "back\n");
     assert!(!app.check_external_change());
 }
@@ -347,10 +349,10 @@ fn undone_edits_are_not_dropped_by_a_change_on_disk() {
     assert!(app.document.can_redo());
     let line = status(&mut app);
     assert!(
-        line.contains("  Disk file changed; not reloaded, so Ctrl+Y can still redo"),
+        line.contains("  Changed on disk · Ctrl+E to reload"),
         "{line}"
     );
-    assert!(app.message_is_error);
+    assert!(!app.message_is_error);
     // Said once, however long the file stays changed.
     assert!(!app.check_external_change());
     write_settled(&path, "one\ntwo\nfrom elsewhere again\n");
@@ -375,11 +377,7 @@ fn undone_edits_are_not_dropped_by_a_change_on_disk() {
     write_settled(&path, "one\ntwo\nthird version\n");
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "one\ntwo\nthird version\n");
-    assert!(app.message.contains("reloaded"));
 }
-
-const FIRST: &str = "Changed on disk: reloaded · Ctrl+Z restores the previous text";
-const AGAIN: &str = "Changed on disk again: reloaded · Ctrl+Z undoes these reloads";
 
 #[test]
 fn a_file_rewritten_over_and_over_costs_one_undo_step_and_keeps_the_users_own() {
@@ -388,15 +386,13 @@ fn a_file_rewritten_over_and_over_costs_one_undo_step_and_keeps_the_users_own() 
     app.handle_event(Event::Paste("mine ".into()));
     key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(!app.document.is_dirty() && !app.message_is_error);
+    press(&mut app, KeyCode::Right);
     // Another program rewrites the file more often than the history has
     // room for, while the reader moves about in it.
     for n in 0..300 {
         write_settled(&path, format!("mine start\nline {n}\n"));
         assert!(app.check_external_change(), "reload {n}");
-        // The first says how to get the one text back; the rest, that
-        // Ctrl+Z undoes them together.
-        assert_eq!(app.message, if n == 0 { FIRST } else { AGAIN }, "{n}");
-        assert!(!app.message_is_error);
+        assert!(app.message.is_empty(), "{n}: {}", app.message);
         press(
             &mut app,
             if n % 2 == 0 {
@@ -425,31 +421,25 @@ fn a_file_rewritten_over_and_over_costs_one_undo_step_and_keeps_the_users_own() 
 #[test]
 fn a_reload_that_was_asked_for_stays_an_undo_step_of_its_own() {
     let (_dir, path, mut app) = open("notes.md", "one\n");
-    for (text, notice) in [("two\n", FIRST), ("three\n", AGAIN)] {
+    for text in ["two\n", "three\n"] {
         write_settled(&path, text);
         assert!(app.check_external_change());
-        assert_eq!(app.message, notice);
     }
     // Asked for with F5, before the next look at the disk.
     write_settled(&path, "four\n");
     key(&mut app, KeyCode::F(5), KeyModifiers::NONE);
     assert_eq!(app.document.text(), "four\n");
-    assert_eq!(
-        app.message,
-        "Reloaded disk version · Ctrl+Z restores previous text"
-    );
-    // What follows by itself after that is a new run, and says so.
-    for (text, notice) in [("five\n", FIRST), ("six\n", AGAIN)] {
+    assert_eq!(app.message, "Reloaded");
+    // What follows by itself after that is a new run.
+    for text in ["five\n", "six\n"] {
         write_settled(&path, text);
         assert!(app.check_external_change());
-        assert_eq!(app.message, notice);
     }
     // An edit of the user's ends a run as well.
     app.handle_event(Event::Paste("my ".into()));
     key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     write_settled(&path, "seven\n");
     assert!(app.check_external_change());
-    assert_eq!(app.message, FIRST);
     let mut back = Vec::new();
     while app.document.can_undo() {
         key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
@@ -509,7 +499,6 @@ fn a_file_just_emptied_is_given_a_second_to_be_filled_again() {
     write_aged(&path, "", Duration::from_millis(1500));
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), "");
-    assert!(app.message.contains("reloaded"));
     key(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
     assert_eq!(app.document.text(), source);
 

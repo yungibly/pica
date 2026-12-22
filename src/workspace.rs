@@ -395,7 +395,7 @@ impl Workspace {
             Err(error) => {
                 let problem = crate::file_io::explain(&error);
                 self.editor_mut()
-                    .set_message(format!("Cannot open the folder: {problem}"));
+                    .inform(format!("Could not open the folder · {problem}"));
             }
         }
         self.tab_hits.clear();
@@ -617,7 +617,6 @@ impl Workspace {
         } else {
             let on = !self.sidebar.preference.unwrap_or(false);
             self.sidebar.preference = Some(on);
-            self.persist_sidebar();
             self.layout_valid = false;
             let shown = self.update_outline();
             self.sidebar.focused = focus && shown;
@@ -626,15 +625,16 @@ impl Workspace {
             } else if shown {
                 None
             } else if !self.sidebar.wanted(self.area) {
-                Some("Outline on · this window is too small to show it")
+                Some("Outline on · the window is too narrow")
             } else if !self.editor().markdown_analysis() {
-                Some("Outline on · it shows beside Markdown that has headings")
+                Some("Outline on · for Markdown with headings")
             } else {
-                Some("Outline on · this document has no headings yet")
+                Some("Outline on · no headings yet")
             };
             if let Some(notice) = notice {
                 self.editor_mut().inform(notice);
             }
+            self.persist_sidebar();
         }
         if self.sidebar.focused {
             self.editor_mut().deactivate();
@@ -656,8 +656,8 @@ impl Workspace {
         self.wrap = !self.wrap;
         let notice = match (self.wrap, self.editor().live_view()) {
             (true, _) => "Word wrap on",
-            (false, false) => "Word wrap off · long lines scroll sideways",
-            (false, true) => "Word wrap off for code and source views · the live view always wraps",
+            (false, false) => "Word wrap off",
+            (false, true) => "Word wrap off · the live view always wraps",
         };
         let wrap = self.wrap;
         let editor = self.editor_mut();
@@ -908,21 +908,20 @@ impl Workspace {
                 ChoiceMode::Indent { choices } => {
                     if let Some(choice) = choices.get(index) {
                         crate::app::set_indent_preference(*choice);
-                        self.persist_indent();
                         let editor = self.editor_mut();
                         let name = crate::app::indent_name(editor.indent());
                         editor.inform(match choice {
-                            None => format!("Tab follows each file: {name} here"),
-                            Some(_) => format!("Tab indents with {name} in every file"),
+                            None => format!("Tab follows each file · {name} here"),
+                            Some(_) => format!("Tab inserts {name}"),
                         });
+                        self.persist_indent();
                     }
                 }
                 ChoiceMode::TabWidth { widths } => {
                     if let Some(width) = widths.get(index) {
                         pica::editing::set_tab_width(*width);
+                        self.editor_mut().inform(format!("Tab width {width}"));
                         self.persist_tab_width();
-                        self.editor_mut()
-                            .inform(format!("Tabs are {width} columns wide"));
                     }
                 }
                 ChoiceMode::Documents { numbers } => {
@@ -944,8 +943,7 @@ impl Workspace {
                             self.editor_mut().jump_to_source(offset);
                         }
                     } else {
-                        self.editor_mut()
-                            .inform("Document changed; reopen headings to choose a section.");
+                        self.editor_mut().inform("The headings changed; try again");
                     }
                 }
             },
@@ -1109,7 +1107,7 @@ impl Workspace {
             || matches!(&event, Event::Paste(text) if !text.is_empty())
             || matches!(&event, Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left))
         {
-            self.editor_mut().clear_notice();
+            self.editor_mut().clear_message_on_input();
         }
         // Keys that edit the document's text hold the outline as it is.
         if let Event::Key(key) = &event {
@@ -1665,6 +1663,8 @@ impl Workspace {
         }
         if let Some(browser) = &mut self.browser {
             browser.draw(frame);
+        } else {
+            self.editor().message_drawn();
         }
         if let Some(palette) = &mut self.palette {
             palette.draw(frame);
@@ -3256,7 +3256,7 @@ mod tests {
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 120, 36);
         assert!(
-            row.contains("  Outline on · it shows beside Markdown that has headings"),
+            row.contains("  Outline on · for Markdown with headings"),
             "{row}"
         );
         // The preference flips each time, whatever is on screen.
@@ -3269,7 +3269,7 @@ mod tests {
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(
-            row.starts_with("untitled   Outline on · this document has no headings yet"),
+            row.starts_with("untitled   Outline on · no headings yet"),
             "{row}"
         );
         // Chosen from the palette right after typing, it still shows at once.
@@ -3291,7 +3291,7 @@ mod tests {
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 50, 20);
         assert!(
-            row.contains("Outline on · this window is too small"),
+            row.contains("Outline on · the window is too narrow"),
             "{row}"
         );
         key(&mut app, KeyCode::F(9), KeyModifiers::NONE);

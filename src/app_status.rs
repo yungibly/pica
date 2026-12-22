@@ -70,7 +70,8 @@ impl App {
     }
 
     /// Facts about the file that are worth knowing because they are
-    /// unusual. An ordinary file has none.
+    /// unusual. An ordinary file has none. That the one on disk differs
+    /// outlasts the message about it.
     fn oddities(&self) -> String {
         let text = self.document.text();
         let newline = match pica::editing::preferred_newline(text, 0) {
@@ -83,7 +84,13 @@ impl App {
         } else {
             ""
         };
-        [newline, bom]
+        let disk = match self.last_disk_change {
+            Some(ExternalChange::Changed) => "changed on disk",
+            Some(ExternalChange::Missing) => "deleted on disk",
+            Some(ExternalChange::Unreadable(_)) => "unreadable on disk",
+            Some(ExternalChange::Unchanged) | None => "",
+        };
+        [disk, newline, bom]
             .into_iter()
             .filter(|fact| !fact.is_empty())
             .collect::<Vec<_>>()
