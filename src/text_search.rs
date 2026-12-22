@@ -40,7 +40,8 @@ const MAX_FILE_LINES: usize = 100;
 /// The most text of one line that is kept before and after its first match.
 const BEFORE: usize = 120;
 const AFTER: usize = 360;
-/// Files a thread takes at a time.
+/// Files a thread takes at a time. The first batches are smaller, so that the
+/// files listed first, which matter most, are soon done.
 const BATCH: usize = 16;
 const THREADS: usize = 4;
 /// Threads left behind on a disk that does not answer, before no more start.
@@ -48,7 +49,7 @@ const MAX_THREADS: usize = 16;
 /// How long the results of the query before may stay on screen.
 const HOLD: Duration = Duration::from_millis(150);
 /// How long results wait for those of a file listed before them.
-const PATIENCE: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// Files to search, in the order their results appear. Clones share one list.
 #[derive(Clone, Default)]
@@ -389,7 +390,7 @@ impl Job {
                 return None;
             }
             if !left.is_empty() {
-                let files = left[..left.len().min(BATCH)].to_vec();
+                let files = left[..left.len().min(BATCH).min(batch + 1)].to_vec();
                 *claimed = (batch + 1, first + files.len());
                 return Some((batch, files));
             }

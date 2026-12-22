@@ -23,7 +23,7 @@ use crate::{
     peek::{self, Refusal},
     projection::{code_styles, safe_text},
     syntax::{Highlighter, Language, Token},
-    theme::{document_style, palette},
+    theme::{dim, document_style, found, palette},
 };
 use ratatui::{
     Frame,
@@ -250,7 +250,7 @@ impl Kept {
 fn note(buffer: &mut Buffer, area: Rect, text: &str) {
     let text = crate::ui::clipped(&safe_text(text), usize::from(area.width));
     let x = area.x + (area.width - text.width() as u16) / 2;
-    let style = document_style().fg(palette().muted);
+    let style = dim();
     buffer.set_string(x, area.y + (area.height - 1) / 3, text, style);
 }
 
@@ -515,7 +515,9 @@ impl Text {
             }
             let matches = self.matches(view.needle.as_ref(), line, &row.range);
             let area = Rect::new(area.x + gutter as u16, y, width as u16, 1);
-            self.draw_row(buffer, area, &row, base, &styles, &matches);
+            // The line the list points at is the one that stands out.
+            let mark = found(base, marked);
+            self.draw_row(buffer, area, &row, base, &styles, (&matches, mark));
         }
     }
 
@@ -542,12 +544,11 @@ impl Text {
         row: &Row,
         base: Style,
         styles: &[(Range<usize>, Style)],
-        matches: &[Range<usize>],
+        (matches, mark): (&[Range<usize>], Style),
     ) {
-        let colors = palette();
         let width = usize::from(area.width);
         let mut column = 0;
-        let cut = base.fg(colors.muted);
+        let cut = base.fg(palette().muted);
         if row.before {
             buffer.set_string(area.x, area.y, "…", cut);
             column = 1;
@@ -565,10 +566,7 @@ impl Text {
             };
             let near = matches.partition_point(|range| range.end <= start);
             if matches.get(near).is_some_and(|range| range.start <= start) {
-                style = Style::default()
-                    .fg(colors.search_text)
-                    .bg(colors.search)
-                    .add_modifier(Modifier::BOLD);
+                style = mark;
             }
             let x = area.x + column as u16;
             buffer.set_stringn(x, area.y, shown, cells, style);
