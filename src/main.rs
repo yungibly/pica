@@ -44,18 +44,16 @@ fn main() {
 fn run() -> io::Result<()> {
     let options = match cli::parse(std::env::args_os().skip(1))? {
         cli::Action::Help => {
-            print!("{}", cli::HELP);
-            return Ok(());
+            return tell(cli::HELP);
         }
         cli::Action::Version => {
-            println!("pica {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            return tell(concat!("pica ", env!("CARGO_PKG_VERSION"), "\n"));
         }
         cli::Action::ListThemes => {
-            for theme in theme::Theme::choices() {
-                println!("{}\t{}", theme.id(), theme.name());
-            }
-            return Ok(());
+            let themes: String = theme::Theme::choices()
+                .map(|theme| format!("{}\t{}\n", theme.id(), theme.name()))
+                .collect();
+            return tell(&themes);
         }
         cli::Action::Edit(options) => options,
     };
@@ -97,11 +95,11 @@ fn run() -> io::Result<()> {
     }
     if options.snapshot {
         app.begin(false);
-        print!(
-            "{}",
-            simulation::snapshot(&mut app, options.size.0, options.size.1)?
-        );
-        return Ok(());
+        return tell(&simulation::snapshot(
+            &mut app,
+            options.size.0,
+            options.size.1,
+        )?);
     }
     // Keys come from the terminal. After reading piped input, Crossterm
     // falls back to /dev/tty for them; otherwise stdin must be a terminal.
@@ -135,6 +133,16 @@ fn run() -> io::Result<()> {
         std::process::exit(closing::status());
     }
     Ok(())
+}
+
+/// Write to standard output. Whoever reads it may stop early, as `head` does;
+/// `print` would panic there.
+fn tell(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
 }
 
 fn stdin_text() -> io::Result<String> {
