@@ -1,7 +1,13 @@
 //! How the picker looks: the query on top, the list and the preview side by
 //! side, and one quiet line at the bottom that says where this is.
-use super::{Mode, Picker, Places, changes, ink, listing, rank, text::Row};
-use crate::{app::draw_field, projection::safe_text, search::Focus, ui};
+use super::{Mode, Picker, Places, changes, listing, rank, text::Row};
+use crate::{
+    app::draw_field,
+    projection::safe_text,
+    search::Focus,
+    theme::{self, document_style},
+    ui,
+};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -62,7 +68,7 @@ impl Picker {
         let area = frame.area();
         self.places = Places::default();
         frame.render_widget(Clear, area);
-        frame.buffer_mut().set_style(area, ink::page());
+        frame.buffer_mut().set_style(area, document_style());
         if area.height == 0 || area.width < 4 {
             return;
         }
@@ -85,13 +91,13 @@ impl Picker {
             list.width = (area.width * 42 / 100).min(90);
             let x = list.right() + 1;
             for y in body.top()..body.bottom() {
-                frame.buffer_mut().set_string(x, y, "│", ink::rule());
+                frame.buffer_mut().set_string(x, y, "│", theme::faint());
             }
             self.places.preview = Rect::new(x + 1, body.y, area.right() - x - 1, body.height);
             self.preview.draw(frame, self.places.preview);
         }
         self.places.list = list;
-        self.draw_list(frame.buffer_mut(), list);
+        self.draw_list(frame, list);
         let note = self
             .note
             .as_deref()
@@ -101,10 +107,10 @@ impl Picker {
             let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
             let room = usize::from(area.width);
             let (text, style) = match note {
-                Some(note) => (ui::clipped(&safe_text(note), room), ink::page()),
-                None => (ui::clipped_suffix(&self.place(), room), ink::dim()),
+                Some(note) => (ui::clipped(&safe_text(note), room), document_style()),
+                None => (ui::clipped_suffix(&self.place(), room), theme::dim()),
             };
-            frame.buffer_mut().set_style(row, ink::page());
+            frame.buffer_mut().set_style(row, document_style());
             frame
                 .buffer_mut()
                 .set_string(row.x, row.y, " ".repeat(room), style);
@@ -133,9 +139,9 @@ impl Picker {
             for (label, mode) in labels {
                 right -= label.len() as u16;
                 let style = if self.mode == mode {
-                    ink::page().add_modifier(Modifier::BOLD)
+                    document_style().add_modifier(Modifier::BOLD)
                 } else {
-                    ink::dim()
+                    theme::dim()
                 };
                 frame.buffer_mut().set_string(right, row.y, label, style);
                 self.places.modes[usize::from(mode == Mode::Text)] =
@@ -148,13 +154,16 @@ impl Picker {
                 right -= 1 + width;
                 frame
                     .buffer_mut()
-                    .set_string(right, row.y, count, ink::dim());
+                    .set_string(right, row.y, count, theme::dim());
                 right -= 2;
             }
         }
-        frame
-            .buffer_mut()
-            .set_string(row.x, row.y, "›", ink::accent());
+        frame.buffer_mut().set_string(
+            row.x,
+            row.y,
+            "›",
+            theme::accent().add_modifier(Modifier::BOLD),
+        );
         let area = Rect::new(row.x + 2, row.y, right.saturating_sub(row.x + 2), 1);
         if self.query.text().is_empty() {
             let hint = match self.mode {
@@ -166,7 +175,7 @@ impl Picker {
                 area.y,
                 hint,
                 usize::from(area.width),
-                ink::dim(),
+                theme::dim(),
             );
         }
         self.places.query = Some(draw_field(
@@ -180,7 +189,7 @@ impl Picker {
         ));
     }
 
-    fn draw_list(&mut self, buffer: &mut Buffer, area: Rect) {
+    fn draw_list(&mut self, frame: &mut Frame, area: Rect) {
         let height = usize::from(area.height);
         if height == 0 {
             return;
@@ -200,9 +209,9 @@ impl Picker {
         for (y, row) in (area.y..area.bottom()).zip(self.top..rows) {
             let line = Rect::new(area.x, y, area.width, 1);
             if self.mode == Mode::Text {
-                self.draw_text_row(buffer, line, row);
+                self.draw_text_row(frame, line, row);
             } else {
-                self.draw_file_row(buffer, line, row, now);
+                self.draw_file_row(frame, line, row, now);
             }
         }
         if rows == 0 && self.complete() {
@@ -213,11 +222,12 @@ impl Picker {
                 Mode::Files => "No file matches",
             };
             let room = usize::from(area.width.saturating_sub(2));
-            buffer.set_stringn(area.x + 2, area.y, text, room, ink::dim());
+            let buffer = frame.buffer_mut();
+            buffer.set_stringn(area.x + 2, area.y, text, room, theme::dim());
         }
     }
 
-    fn draw_file_row(&self, buffer: &mut Buffer, line: Rect, row: usize, now: i64) {
+    fn draw_file_row(&self, frame: &mut Frame, line: Rect, row: usize, now: i64) {
         let at = self.found[row];
         let matching = !self.wanted.is_empty();
         let entry = match &self.folder {
@@ -245,10 +255,10 @@ impl Picker {
                 }
             }
         };
-        entry.draw(buffer, line, row == self.selected);
+        entry.draw(frame, line, row == self.selected);
     }
 
-    fn draw_text_row(&self, buffer: &mut Buffer, line: Rect, row: usize) {
+    fn draw_text_row(&self, frame: &mut Frame, line: Rect, row: usize) {
         let right = line.right().saturating_sub(1);
         let room = |x: u16| usize::from(right.saturating_sub(x));
         match self.text.rows[row] {
@@ -257,11 +267,12 @@ impl Picker {
                 let file = &self.text.results().files[file];
                 let count = number(file.matches);
                 let end = right.saturating_sub(count.len() as u16);
-                buffer.set_string(end, line.y, count, ink::dim());
+                let buffer = frame.buffer_mut();
+                buffer.set_string(end, line.y, count, theme::dim());
                 let path = file.path.strip_prefix(&self.listing.root);
                 let path = path.unwrap_or(&file.path).to_string_lossy();
                 let name = path.rfind('/').map_or(0, |slash| slash + 1);
-                let strong = ink::page().add_modifier(Modifier::BOLD);
+                let strong = document_style().add_modifier(Modifier::BOLD);
                 draw_path(
                     buffer,
                     line.x + 2,
@@ -277,29 +288,19 @@ impl Picker {
                 let Some((_, hit)) = self.text.hit(row) else {
                     return;
                 };
-                let base = mark_row(buffer, line, row == self.selected);
+                let base = ui::row(frame, line, row == self.selected);
+                let buffer = frame.buffer_mut();
                 let number = format!("{:>5}", hit.line);
-                buffer.set_string(line.x + 2, line.y, &number, ink::folder(base));
+                buffer.set_string(line.x + 2, line.y, &number, ui::quiet(base));
                 let mut x = line.x + 4 + number.len() as u16;
                 for (text, matched) in hit.fitted(room(x)) {
-                    let style = if matched { ink::found(base) } else { base };
+                    let style = if matched { theme::matched(base) } else { base };
                     buffer.set_string(x, line.y, &text, style);
                     x += text.width() as u16;
                 }
             }
         }
     }
-}
-
-/// The surface of one row, with a bar at the left of the selected one.
-fn mark_row(buffer: &mut Buffer, row: Rect, selected: bool) -> Style {
-    if !selected {
-        return ink::page();
-    }
-    let base = ink::selected();
-    buffer.set_style(row, base);
-    buffer.set_string(row.x, row.y, "▌", ink::bar());
-    base
 }
 
 struct FileRow<'a> {
@@ -315,14 +316,15 @@ struct FileRow<'a> {
 }
 
 impl FileRow<'_> {
-    fn draw(&self, buffer: &mut Buffer, row: Rect, selected: bool) {
-        let base = mark_row(buffer, row, selected);
+    fn draw(&self, frame: &mut Frame, row: Rect, selected: bool) {
+        let base = ui::row(frame, row, selected);
+        let buffer = frame.buffer_mut();
         let mut right = row.right().saturating_sub(1);
         if let Some(age) = &self.age
             && row.width >= 24
         {
             right -= age.len() as u16;
-            buffer.set_string(right, row.y, age, ink::recent(base));
+            buffer.set_string(right, row.y, age, theme::recent(base));
             right -= 2;
         }
         let mut x = row.x + 2;
@@ -333,7 +335,7 @@ impl FileRow<'_> {
             } else {
                 icons.path(Path::new(self.path))
             };
-            buffer.set_string(x, row.y, icon, ink::folder(base));
+            buffer.set_string(x, row.y, icon, ui::quiet(base));
             x += 2;
         }
         let strong = if selected {
@@ -352,7 +354,7 @@ impl FileRow<'_> {
             &self.marks,
         );
         if self.folder && x < right {
-            buffer.set_string(x, row.y, "/", ink::folder(base));
+            buffer.set_string(x, row.y, "/", ui::quiet(base));
         }
     }
 }
@@ -374,7 +376,7 @@ fn draw_path(
     let room = |x: u16| usize::from(right.saturating_sub(x));
     let pen = Pen {
         style: strong,
-        marked: ink::matched(base),
+        marked: theme::picked(base),
         marks,
     };
     x += pen.write(buffer, (x, y), room(x), &path[name..], name);
@@ -385,11 +387,11 @@ fn draw_path(
     x += 2;
     let start = tail(folder, room(x));
     if start > 0 {
-        buffer.set_string(x, y, "…", ink::folder(base));
+        buffer.set_string(x, y, "…", ui::quiet(base));
         x += 1;
     }
     let pen = Pen {
-        style: ink::folder(base),
+        style: ui::quiet(base),
         ..pen
     };
     x + pen.write(buffer, (x, y), room(x), &folder[start..], start)

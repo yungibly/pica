@@ -1,13 +1,17 @@
 //! Source-backed outline and keyboard/mouse navigation for the workspace rail.
 use super::clipped;
 use crate::projection::safe_text;
-use crate::{icons, theme::chrome_palette};
+use crate::{
+    icons,
+    theme::{self, document_style},
+    ui,
+};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use ratatui::{
     Frame,
     layout::Rect,
     style::Modifier,
-    widgets::{Block, Paragraph},
+    widgets::{Block, Clear, Paragraph},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -149,51 +153,42 @@ impl Sidebar {
             .min(self.headings.len().saturating_sub(1));
     }
 
-    /// `area` starts on the tab row, which carries the sidebar's header.
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, caret: usize) {
+    /// `area` starts on the tab row, which carries the sidebar's header; the
+    /// headings start `top` rows below, level with the text.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, top: u16, caret: usize) {
         self.area = area;
         self.hits.clear();
-        if area.width < 2 || area.height == 0 {
+        if area.width < 3 || area.height == 0 {
             return;
         }
-        let colors = chrome_palette();
-        frame.render_widget(Block::default().style(colors.sidebar.style()), area);
-        let border = if self.focused {
-            colors.tab_indicator
-        } else {
-            colors.separator
-        };
+        frame.render_widget(Clear, area);
+        frame.render_widget(Block::default().style(document_style()), area);
         for y in area.y..area.bottom() {
-            frame.buffer_mut().set_string(
-                area.right() - 1,
-                y,
-                "│",
-                colors.sidebar.style().fg(border),
-            );
+            frame
+                .buffer_mut()
+                .set_string(area.right() - 2, y, "│", theme::faint());
         }
         let icon = icons::current().outline();
         let title = if icon.is_empty() {
-            " Outline".to_owned()
+            "Outline".to_owned()
         } else {
-            format!(" {icon} Outline")
+            format!("{icon} Outline")
         };
-        let inner = area.width - 1;
+        // The rule, and a blank cell between it and the text.
+        let inner = area.width - 2;
         frame.render_widget(
             Paragraph::new(clipped(&title, usize::from(inner))).style(
-                colors
-                    .sidebar
-                    .style()
-                    .fg(if self.focused {
-                        colors.tab_indicator
-                    } else {
-                        colors.sidebar.foreground
-                    })
-                    .add_modifier(Modifier::BOLD),
+                if self.focused {
+                    theme::accent()
+                } else {
+                    theme::dim()
+                }
+                .add_modifier(Modifier::BOLD),
             ),
             Rect::new(area.x, area.y, inner, 1),
         );
-        let top = area.y + 1;
-        let height = usize::from(area.height.saturating_sub(1));
+        let height = usize::from(area.height.saturating_sub(top));
+        let top = area.y + top;
         self.selected = self.selected.min(self.headings.len().saturating_sub(1));
         let current = self
             .headings
@@ -210,8 +205,7 @@ impl Sidebar {
         self.scroll = self.scroll.min(self.headings.len().saturating_sub(height));
         if self.headings.is_empty() && height > 0 {
             frame.render_widget(
-                Paragraph::new(" No headings")
-                    .style(colors.sidebar.style().fg(colors.sidebar_muted)),
+                Paragraph::new("No headings").style(theme::dim()),
                 Rect::new(area.x, top, inner, 1),
             );
         }
@@ -229,26 +223,21 @@ impl Sidebar {
                 current == Some(index)
             };
             let (guide, depth) = &guides[index];
-            let base = if selected {
-                colors.tab_active.style()
-            } else {
-                colors.sidebar.style()
-            };
+            let row = Rect::new(area.x, top + (index - self.scroll) as u16, inner, 1);
+            let base = ui::row(frame, row, selected);
             let text = if selected {
                 base.add_modifier(Modifier::BOLD)
             } else if *depth == 0 {
                 base
             } else {
-                base.fg(colors.sidebar_muted)
+                ui::quiet(base)
             };
-            let row = Rect::new(area.x, top + (index - self.scroll) as u16, inner, 1);
-            frame.render_widget(Block::default().style(base), row);
             let buffer = frame.buffer_mut();
-            let marker = if selected { "▎" } else { " " };
-            buffer.set_string(row.x, row.y, marker, base.fg(colors.tab_indicator));
-            let guide = clipped(guide, usize::from(row.width.saturating_sub(1)));
-            buffer.set_string(row.x + 1, row.y, &guide, base.fg(colors.separator));
-            let x = row.x + 1 + UnicodeWidthStr::width(guide.as_str()) as u16;
+            // The bar takes the first cell, so names line up beside it.
+            let guide = clipped(guide, usize::from(row.width.saturating_sub(2)));
+            let faint = base.fg(theme::palette().faint);
+            buffer.set_string(row.x + 2, row.y, &guide, faint);
+            let x = row.x + 2 + UnicodeWidthStr::width(guide.as_str()) as u16;
             let room = usize::from(row.right().saturating_sub(x));
             buffer.set_stringn(x, row.y, clipped(&heading.title, room), room, text);
             self.hits.push((row, Target::Heading(index)));

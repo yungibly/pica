@@ -6,7 +6,6 @@ mod changes;
 mod folder;
 mod history;
 mod index;
-mod ink;
 mod listing;
 mod order;
 mod rank;

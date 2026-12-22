@@ -28,28 +28,6 @@ pub(crate) use crate::theme::document_style;
 use crate::theme::{self, Theme, palette};
 use crate::ui;
 
-pub(crate) fn chrome_style() -> Style {
-    let colors = palette();
-    Style::default().fg(colors.chrome_text).bg(colors.chrome)
-}
-
-pub(crate) fn chrome_muted() -> Style {
-    chrome_style().fg(palette().chrome_muted)
-}
-
-pub(crate) fn chrome_active() -> Style {
-    theme::highlight(chrome_style().fg(palette().accent), palette().active)
-        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-}
-
-fn chrome_field() -> Style {
-    chrome_style().bg(palette().field)
-}
-
-fn chrome_focus() -> Style {
-    chrome_style().fg(palette().accent)
-}
-
 /// The keyboard reference, grouped the way people look for it. Function
 /// keys still work as silent aliases but are never listed here.
 const HELP: &[(&str, &[(&str, &str)])] = &[
@@ -2753,21 +2731,6 @@ impl App {
         let unwrapped = self.unwrapped();
         let width = usize::from(self.viewport.width);
         let (cursor_row, cursor_col) = self.caret_cell().unwrap_or((usize::MAX, 0));
-        let filename = self.file.as_ref().map_or_else(
-            || "Untitled.md".into(),
-            |f| safe_text(&f.path.display().to_string()),
-        );
-        let title = format!(
-            " {}{} ",
-            filename,
-            if self.document.is_dirty() { " *" } else { "" }
-        );
-        if self.header {
-            frame.render_widget(
-                Paragraph::new(title).style(chrome_active()),
-                Rect::new(area.x, area.y, area.width, area.height.min(1)),
-            );
-        }
         let selection = self.document.selection().range();
         let search_open = matches!(self.overlay, Overlay::Search { .. });
         let matches = if search_open {
@@ -3169,11 +3132,12 @@ impl App {
     }
 
     fn search_inline(&self) -> bool {
-        // Two margins, a bounded field with at least 24 input cells, a count,
-        // the case toggle, three gaps, and the full Previous/Next/Close
-        // labels must all fit.
+        // A bounded field with at least 24 input cells, a count, the case
+        // toggle, three gaps, and the full Previous/Next/Close labels must
+        // all fit.
         let count = UnicodeWidthStr::width(self.search_count().as_str()).max(10);
-        usize::from(self.terminal_width) >= 2 + 8 + 24 + count + 3 + usize::from(CASE_WIDTH) + 21
+        usize::from(self.terminal_width)
+            >= 8 + 24 + count + 3 + usize::from(CASE_WIDTH + NAVIGATION_WIDTH)
     }
 
     fn search_rows(&self) -> u16 {
@@ -3214,15 +3178,10 @@ impl App {
             .as_ref()
             .filter(|drag| drag.map.focus == focus)
             .map(|drag| drag.map.start);
-        // A six-cell label chip and a gap precede the input surface.
         let label = match focus {
-            Focus::Query => " Find  ",
-            Focus::Replacement => " With  ",
+            Focus::Query => "Find   ",
+            Focus::Replacement => "With   ",
         };
-        frame.render_widget(
-            Block::default().style(chrome_field()),
-            Rect::new(area.x + 7, area.y, area.width.saturating_sub(7), 1),
-        );
         let mut map = draw_field(
             frame,
             Rect::new(area.x, area.y, area.width.saturating_sub(1), 1),
@@ -3232,20 +3191,6 @@ impl App {
             focused && show_cursor,
             frozen_start,
         );
-        let colors = theme::chrome_palette();
-        let chip = if focused {
-            colors.status_accent.style().add_modifier(Modifier::BOLD)
-        } else {
-            colors.status_secondary.style()
-        };
-        frame
-            .buffer_mut()
-            .set_style(Rect::new(area.x, area.y, area.width.min(6), 1), chip);
-        if area.width > 6 {
-            frame
-                .buffer_mut()
-                .set_style(Rect::new(area.x + 6, area.y, 1, 1), chrome_style());
-        }
         map.area = area;
         self.search_geometry.fields.push(map);
     }
@@ -3261,15 +3206,8 @@ impl App {
         let panel = Rect::new(area.x, area.bottom() - 1 - height, area.width, height);
         self.search_geometry.panel = panel;
         frame.render_widget(Clear, panel);
-        frame.render_widget(Block::default().style(chrome_style()), panel);
-        let row = |offset: u16| {
-            Rect::new(
-                panel.x + 1,
-                panel.y + offset,
-                panel.width.saturating_sub(2),
-                1,
-            )
-        };
+        frame.render_widget(Block::default().style(document_style()), panel);
+        let row = |offset: u16| Rect::new(panel.x, panel.y + offset, panel.width, 1);
         if !self.search_ready() {
             self.search_geometry.buttons = draw_search_buttons(
                 frame,
@@ -3295,7 +3233,7 @@ impl App {
         let count_width = UnicodeWidthStr::width(counts.as_str()).max(10) as u16;
         let query_row = row(0);
         if self.search_inline() {
-            let field_width = query_row.width - count_width - 23 - CASE_WIDTH - 1;
+            let field_width = query_row.width - count_width - CASE_WIDTH - NAVIGATION_WIDTH - 3;
             self.draw_search_field(
                 frame,
                 Rect::new(query_row.x, query_row.y, field_width, 1),
@@ -3303,17 +3241,22 @@ impl App {
                 show_cursor,
             );
             frame.render_widget(
-                Paragraph::new(counts).style(chrome_muted()),
+                Paragraph::new(counts).style(theme::dim()),
                 Rect::new(query_row.x + field_width + 1, query_row.y, count_width, 1),
             );
             self.search_geometry.buttons = vec![draw_case_button(
                 frame,
-                query_row.right() - 22 - CASE_WIDTH,
+                query_row.right() - NAVIGATION_WIDTH - 1 - CASE_WIDTH,
                 query_row.y,
             )];
             self.search_geometry.buttons.extend(draw_search_buttons(
                 frame,
-                Rect::new(query_row.right() - 21, query_row.y, 21, 1),
+                Rect::new(
+                    query_row.right() - NAVIGATION_WIDTH,
+                    query_row.y,
+                    NAVIGATION_WIDTH,
+                    1,
+                ),
                 &navigation,
             ));
             if replace {
@@ -3326,7 +3269,12 @@ impl App {
                 );
                 self.search_geometry.buttons.extend(draw_search_buttons(
                     frame,
-                    Rect::new(with_row.right() - 25, with_row.y, 25, 1),
+                    Rect::new(
+                        with_row.right() - REPLACE_WIDTH,
+                        with_row.y,
+                        REPLACE_WIDTH,
+                        1,
+                    ),
                     &replacements,
                 ));
             }
@@ -3354,7 +3302,7 @@ impl App {
             if count_fits {
                 let count_x = query_row.x + field_width + 1;
                 frame.render_widget(
-                    Paragraph::new(counts.as_str()).style(chrome_muted()),
+                    Paragraph::new(counts.as_str()).style(theme::dim()),
                     Rect::new(count_x, query_row.y, count_width, 1),
                 );
             }
@@ -3450,7 +3398,7 @@ impl App {
         // The sheet lists the keys pica ships with; say so when the user
         // has changed some.
         let note = self.custom_keys.is_some().then_some("default keys");
-        let inner = ui::panel(frame, rect, "pica · Help", note);
+        let inner = ui::panel(frame, rect, "Help", note);
         let visible = usize::from(inner.height);
         let scroll = self.help_scroll.min(sheet.len().saturating_sub(visible));
         for (row, line) in sheet.iter().skip(scroll).take(visible).enumerate() {
@@ -3606,7 +3554,6 @@ fn help_sheet(columns: usize) -> Vec<Vec<HelpCell>> {
 
 /// Draw one cell in `area`, its keys right-aligned in `keys` cells.
 fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
-    let colors = palette();
     let buffer = frame.buffer_mut();
     let room = usize::from(area.width);
     match cell {
@@ -3617,9 +3564,7 @@ fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
                 area.y,
                 ui::clipped(title, room),
                 room,
-                ui::surface()
-                    .fg(colors.heading)
-                    .add_modifier(Modifier::BOLD),
+                theme::accent().add_modifier(Modifier::BOLD),
             );
         }
         HelpCell::Key(key, action) => {
@@ -3627,7 +3572,7 @@ fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
             let key = ui::clipped(key, keys);
             let pad = keys.saturating_sub(UnicodeWidthStr::width(key.as_str()));
             let x = area.x + pad as u16;
-            buffer.set_stringn(x, area.y, &key, keys, ui::surface().fg(colors.accent));
+            buffer.set_stringn(x, area.y, &key, keys, ui::muted());
             let start = (keys + HELP_KEY_GAP).min(room);
             let space = room - start;
             buffer.set_stringn(
@@ -3641,8 +3586,14 @@ fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
     }
 }
 
-fn body_top(header: bool, height: u16) -> u16 {
-    u16::from(header && height > 0)
+/// The rows above the text: the tabs, and a blank one below them where the
+/// window is tall enough to spare it.
+pub(crate) fn body_top(header: bool, height: u16) -> u16 {
+    if header && height > 0 {
+        1 + status::gap(height)
+    } else {
+        0
+    }
 }
 
 /// The cells a row's glyphs take, from its first column.
@@ -3734,18 +3685,20 @@ fn draw_fill(frame: &mut Frame, area: Rect, viewport: Rect, fill: &Fill, y: u16)
 
 /// The width of the Find bar's case toggle.
 const CASE_WIDTH: u16 = 4;
+/// The width of its Prev, Next, and Close, and of the two Replace buttons.
+const NAVIGATION_WIDTH: u16 = 20;
+const REPLACE_WIDTH: u16 = 24;
 
 /// Find's case toggle: quiet while case is ignored, lit while it must match.
 fn draw_case_button(frame: &mut Frame, x: u16, y: u16) -> SearchButton {
     let area = Rect::new(x, y, CASE_WIDTH, 1).intersection(frame.area());
     let style = if crate::search::match_case() {
-        chrome_style()
-            .bg(theme::chrome_palette().tab_active.background)
-            .add_modifier(Modifier::BOLD)
+        theme::accent().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     } else {
-        chrome_muted()
+        theme::dim()
     };
-    frame.render_widget(Paragraph::new(" Aa ").style(style), area);
+    let label = Line::from(vec![Span::raw(" "), Span::styled("Aa", style)]);
+    frame.render_widget(Paragraph::new(label).style(document_style()), area);
     SearchButton {
         area,
         action: SearchAction::Case,
@@ -3758,6 +3711,8 @@ fn draw_search_buttons(
     area: Rect,
     actions: &[(SearchAction, bool)],
 ) -> Vec<SearchButton> {
+    let cells = |text: &str| UnicodeWidthStr::width(text);
+    // The last label ends flush with the window's edge.
     let label = |action, compact| match action {
         SearchAction::Case => " Aa ",
         SearchAction::Previous if compact < 2 => " Prev ",
@@ -3766,16 +3721,16 @@ fn draw_search_buttons(
         SearchAction::Next => " › ",
         SearchAction::Replace if compact == 0 => " Replace 1 ",
         SearchAction::Replace => " One ",
-        SearchAction::ReplaceAll if compact == 0 => " Replace all ",
-        SearchAction::ReplaceAll => " All ",
-        SearchAction::Close if compact < 2 => " Close ",
-        SearchAction::Close => " × ",
+        SearchAction::ReplaceAll if compact == 0 => " Replace all",
+        SearchAction::ReplaceAll => " All",
+        SearchAction::Close if compact < 2 => " Close",
+        SearchAction::Close => " ×",
     };
     let compact = (0..=2)
         .find(|compact| {
             actions
                 .iter()
-                .map(|(action, _)| label(*action, *compact).len() + 1)
+                .map(|(action, _)| cells(label(*action, *compact)) + 1)
                 .sum::<usize>()
                 .saturating_sub(1)
                 <= usize::from(area.width)
@@ -3788,7 +3743,7 @@ fn draw_search_buttons(
         if *action == SearchAction::Close && area.width < 3 {
             text = "×";
         }
-        let width = text.len();
+        let width = cells(text);
         let reserve = if *action == SearchAction::Close
             || !actions
                 .iter()
@@ -3796,16 +3751,16 @@ fn draw_search_buttons(
         {
             0
         } else {
-            label(SearchAction::Close, compact).len() + 1
+            cells(label(SearchAction::Close, compact)) + 1
         };
         if column + width + reserve > usize::from(area.width) {
             continue;
         }
         let rect = Rect::new(area.x + column as u16, area.y, width as u16, 1);
         let style = if *enabled {
-            chrome_style().bg(theme::chrome_palette().tab_active.background)
+            document_style()
         } else {
-            chrome_muted()
+            theme::faint()
         };
         frame.render_widget(Paragraph::new(text).style(style), rect);
         buttons.push(SearchButton {
@@ -3838,9 +3793,9 @@ pub(crate) fn draw_field(
     let label_width = UnicodeWidthStr::width(label).min(usize::from(area.width));
     frame.render_widget(
         Paragraph::new(label).style(if focused {
-            chrome_focus().add_modifier(Modifier::BOLD)
+            theme::accent().add_modifier(Modifier::BOLD)
         } else {
-            Style::default()
+            theme::dim()
         }),
         Rect::new(area.x, area.y, label_width as u16, 1),
     );
@@ -3884,12 +3839,9 @@ pub(crate) fn draw_field(
             break;
         }
         let style = if *start < selected.end && selected.start < *end {
-            theme::highlight(
-                Style::default().fg(palette().selection_text),
-                palette().selection,
-            )
+            theme::field_selection()
         } else {
-            Style::default()
+            document_style()
         };
         let x = area.x + (label_width + column) as u16;
         frame
@@ -4034,13 +3986,13 @@ mod tests {
         for height in 0..=24 {
             let mut app = App::new("first line\nsecond line".into(), None, true);
             let terminal = draw(&mut app, 80, height);
-            assert_eq!(app.viewport.y, u16::from(height > 0));
-            assert_eq!(
-                app.viewport.height,
-                height.saturating_sub(2 + status::gap(height))
-            );
+            // A tall window parts the text from the rows above and below.
+            let gap = status::gap(height);
+            let top = u16::from(height > 0) + gap;
+            assert_eq!(app.viewport.y, top);
+            assert_eq!(app.viewport.height, height.saturating_sub(2 + 2 * gap));
             if height >= 3 {
-                assert!(status_text(&terminal, 1).contains("first line"));
+                assert!(status_text(&terminal, top).contains("first line"));
             }
         }
     }
@@ -4289,7 +4241,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("Replace local edits with disk text?"));
-        assert!(screen.contains(" Y  Reload   N  Keep editing"), "{screen}");
+        assert!(screen.contains(" Y Reload   N Keep editing"), "{screen}");
         for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
             key(&mut app, KeyCode::Char('y'), modifiers);
             assert_eq!(app.document.text(), local);
@@ -5594,7 +5546,7 @@ mod tests {
     #[test]
     fn compact_search_keeps_usable_fields_one_count_and_more_document_rows() {
         for (width, height, find_rows, replace_rows, body_rows) in
-            [(80, 24, 1, 2, 21), (40, 12, 2, 3, 10)]
+            [(80, 24, 1, 2, 20), (40, 12, 2, 3, 10)]
         {
             let mut app = App::new("cat cat cat".into(), None, true);
             let idle = crate::simulation::snapshot(&mut app, width, height).unwrap();
@@ -5616,21 +5568,21 @@ mod tests {
             assert_eq!(app.viewport.height, body_rows - replace_rows);
             assert_eq!(button(&app, SearchAction::Previous).area.width, 6);
             assert_eq!(button(&app, SearchAction::Next).area.width, 6);
-            assert_eq!(button(&app, SearchAction::Close).area.width, 7);
+            assert_eq!(button(&app, SearchAction::Close).area.width, 6);
             for field in &app.search_geometry.fields {
                 let buffer = terminal.backend().buffer();
                 let label: String = (field.area.x..field.area.x + 6)
                     .map(|x| buffer[(x, field.area.y)].symbol())
                     .collect();
-                assert!(matches!(label.as_str(), " Find " | " With "), "{label:?}");
-                let edge = &buffer[(field.area.right() - 1, field.area.y)];
-                assert_eq!(edge.bg, chrome_field().bg.unwrap());
+                assert!(matches!(label.as_str(), "Find  " | "With  "), "{label:?}");
+                assert_eq!(field.area.x, 0);
                 assert!(field.area.width >= 16);
             }
             let field = app.search_geometry.fields[0].area;
+            let label = &terminal.backend().buffer()[(field.x, field.y)];
             assert_eq!(
-                terminal.backend().buffer()[(field.x, field.y)].bg,
-                theme::chrome_palette().status_accent.background
+                (label.fg, label.bg),
+                (palette().accent, palette().background)
             );
             let cursor = terminal.get_cursor_position().unwrap();
             assert!(contains(field, cursor.x, cursor.y));
@@ -5689,10 +5641,10 @@ mod tests {
                 }
             }
         }
-        // The case toggle and its gap moved the inline breakpoint from 67.
-        draw(&mut app, 71, 24);
+        // One row holds it all from here on.
+        draw(&mut app, 68, 24);
         assert_eq!(app.search_geometry.panel.height, 3);
-        draw(&mut app, 72, 24);
+        draw(&mut app, 69, 24);
         assert_eq!(app.search_geometry.panel.height, 2);
         assert_eq!(app.search_geometry.fields[0].area.width - 8, 24);
     }
@@ -5793,10 +5745,9 @@ mod tests {
                 .iter()
                 .filter(|button| button.action == SearchAction::Case)
                 .count();
-            // Shown on the query row from 34 columns: two margins, an
-            // eight-cell input and its label, the count, the toggle and
-            // their gaps.
-            assert_eq!(toggles, usize::from(width >= 34), "{width}");
+            // Shown on the query row from 32 columns: an eight-cell input
+            // and its label, the count, the toggle and their gaps.
+            assert_eq!(toggles, usize::from(width >= 32), "{width}");
             for (index, first) in buttons.iter().enumerate() {
                 assert!(first.area.right() <= width);
                 for second in &buttons[index + 1..] {
@@ -5840,7 +5791,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_backgrounds_fill_bars_and_pair_field_colors_without_body_bleed() {
+    fn find_and_the_bottom_line_share_the_page_and_show_selected_field_text() {
         crate::theme::set_theme(crate::theme::Theme::Dark);
         for width in [42, 80] {
             let mut app = App::new("cat cat".into(), None, true);
@@ -5857,7 +5808,8 @@ mod tests {
                     palette().background
                 );
                 for y in app.search_geometry.panel.y..app.search_geometry.panel.bottom() {
-                    assert_ne!(buffer[(x, y)].bg, Color::Reset);
+                    let selected = buffer[(x, y)].bg == palette().selection;
+                    assert!(selected || buffer[(x, y)].bg == palette().background);
                 }
             }
             let field = &app.search_geometry.fields[0];
@@ -6344,7 +6296,7 @@ mod tests {
             let target = button(&app, action);
             assert!(!target.enabled);
             let cell = &terminal.backend().buffer()[(target.area.x, target.area.y)];
-            assert_eq!(cell.fg, chrome_muted().fg.unwrap());
+            assert_eq!(cell.fg, palette().faint);
             assert!(!cell.modifier.contains(Modifier::UNDERLINED));
         }
         let revision = app.document.revision();
@@ -6597,7 +6549,7 @@ mod tests {
         assert!(
             source_cell(&app, &terminal, 0)
                 .modifier
-                .contains(Modifier::BOLD | Modifier::UNDERLINED)
+                .contains(Modifier::BOLD)
         );
         click_button(&mut app, SearchAction::Next);
         let terminal = draw(&mut app, 80, 24);
@@ -6938,7 +6890,10 @@ mod tests {
             })
             .unwrap();
         // The modal straddles the sidebar boundary and must win at that cell.
-        assert_eq!(terminal.backend().buffer()[(23, 9)].bg, palette().chrome);
+        assert_eq!(
+            terminal.backend().buffer()[(23, 9)].bg,
+            palette().background
+        );
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         assert!(app.has_modal());

@@ -61,6 +61,10 @@ pub fn letters(text: &str) -> u64 {
         .fold(0, |bits, c| bits | bit(c))
 }
 
+fn bits(letters: &[char]) -> u64 {
+    letters.iter().fold(0, |bits, c| bits | bit(*c))
+}
+
 fn bit(c: char) -> u64 {
     1 << match c {
         'a'..='z' => c as u32 - 'a' as u32,
@@ -109,7 +113,13 @@ struct Word {
     /// With a slash in it, a word is about the path, never the name alone.
     slash: bool,
     /// The word with one slip undone, and what the slip costs.
-    slips: Vec<(Vec<char>, i32)>,
+    slips: Vec<Slip>,
+}
+
+struct Slip {
+    letters: Vec<char>,
+    bits: u64,
+    cost: i32,
 }
 
 /// What was typed, ready to be matched against many files.
@@ -124,7 +134,7 @@ impl Query {
             .filter_map(|word| {
                 let letters: Vec<char> = word.chars().filter_map(fold).take(MAX_WORD).collect();
                 (!letters.is_empty()).then(|| Word {
-                    bits: letters.iter().fold(0, |bits, c| bits | bit(*c)),
+                    bits: bits(&letters),
                     slash: letters.contains(&'/'),
                     slips: slips(&letters),
                     letters,
@@ -141,16 +151,24 @@ impl Query {
 
 /// Every way to undo one slip. Short words are taken as typed: with three
 /// letters, dropping one matches nearly anything.
-fn slips(word: &[char]) -> Vec<(Vec<char>, i32)> {
+fn slips(word: &[char]) -> Vec<Slip> {
     if !(4..=32).contains(&word.len()) {
         return vec![];
     }
     let mut found = Vec::with_capacity(word.len() * 2);
+    let mut add = |letters: Vec<char>, cost| {
+        let bits = bits(&letters);
+        found.push(Slip {
+            letters,
+            bits,
+            cost,
+        });
+    };
     for at in 1..word.len() {
         if word[at] != word[at - 1] {
             let mut swapped = word.to_vec();
             swapped.swap(at - 1, at);
-            found.push((swapped, SWAPPED));
+            add(swapped, SWAPPED);
         }
     }
     for at in 0..word.len() {
@@ -158,10 +176,60 @@ fn slips(word: &[char]) -> Vec<(Vec<char>, i32)> {
         if at == 0 || word[at] != word[at - 1] {
             let mut shorter = word.to_vec();
             shorter.remove(at);
-            found.push((shorter, EXTRA_LETTER));
+            add(shorter, EXTRA_LETTER);
         }
     }
     found
+}
+
+/// What a letter is to its neighbors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Slash,
+    Mark,
+    Small,
+    Capital,
+    Digit,
+}
+
+const KINDS: [Kind; 128] = {
+    let mut kinds = [Kind::Mark; 128];
+    let mut at = 0;
+    while at < 128 {
+        kinds[at] = match at as u8 {
+            b'/' => Kind::Slash,
+            b'a'..=b'z' => Kind::Small,
+            b'A'..=b'Z' => Kind::Capital,
+            b'0'..=b'9' => Kind::Digit,
+            _ => Kind::Mark,
+        };
+        at += 1;
+    }
+    kinds
+};
+
+impl Kind {
+    fn of(c: char) -> Self {
+        match KINDS.get(c as usize) {
+            Some(kind) => *kind,
+            None if c.is_uppercase() => Self::Capital,
+            None if c.is_alphanumeric() => Self::Small,
+            None => Self::Mark,
+        }
+    }
+
+    /// What matching a letter of this kind adds after one of the kind
+    /// `before`.
+    fn bonus(self, before: Self) -> i32 {
+        match (before, self) {
+            (_, Self::Slash | Self::Mark) => WORD,
+            (Self::Slash, _) => PART,
+            (Self::Mark, _) => WORD,
+            (Self::Small | Self::Digit, Self::Capital) => HUMP,
+            (Self::Small | Self::Capital, Self::Digit) => HUMP,
+            _ => 0,
+        }
+    }
 }
 
 /// A path spelled out for matching. Reused from one file to the next.
@@ -170,7 +238,7 @@ struct Text {
     letters: Vec<char>,
     /// What matching each letter adds, by where it stands.
     bonus: Vec<i32>,
-    /// Where each letter starts in the path.
+    /// Where each letter starts in the path, unless each is one byte.
     offsets: Vec<u32>,
     /// Where the name starts in `letters`.
     name: usize,
@@ -179,13 +247,35 @@ struct Text {
 }
 
 impl Text {
+    fn offset(&self, place: usize) -> usize {
+        self.offsets.get(place).map_or(place, |at| *at as usize)
+    }
+
     fn read(&mut self, file: &File) {
+        self.offsets.clear();
+        if file.path.is_ascii() {
+            // Nearly every path, and there may be a hundred thousand.
+            let bytes = file.path.as_bytes();
+            self.letters.clear();
+            let small = bytes.iter().map(|byte| byte.to_ascii_lowercase() as char);
+            self.letters.extend(small);
+            self.bonus.clear();
+            let mut before = Kind::Slash;
+            self.bonus.extend(bytes.iter().map(|byte| {
+                let kind = KINDS[usize::from(*byte)];
+                kind.bonus(std::mem::replace(&mut before, kind))
+            }));
+            self.name = file.name as usize;
+            let name = &bytes[self.name..];
+            let dot = name.iter().rposition(|byte| *byte == b'.');
+            self.stem = dot.filter(|at| *at > 0).unwrap_or(name.len());
+            return;
+        }
         self.letters.clear();
         self.bonus.clear();
-        self.offsets.clear();
         self.name = 0;
         let mut dot = None;
-        let mut before = '/';
+        let mut before = Kind::Slash;
         for (offset, c) in file.path.char_indices() {
             let Some(letter) = fold(c) else { continue };
             if offset == file.name as usize {
@@ -194,22 +284,11 @@ impl Text {
             if c == '.' && offset > file.name as usize {
                 dot = Some(self.letters.len());
             }
-            self.bonus.push(if !c.is_alphanumeric() {
-                WORD
-            } else if before == '/' {
-                PART
-            } else if !before.is_alphanumeric() {
-                WORD
-            } else if c.is_uppercase() && !before.is_uppercase()
-                || c.is_ascii_digit() && !before.is_ascii_digit()
-            {
-                HUMP
-            } else {
-                0
-            });
+            let kind = Kind::of(c);
+            self.bonus.push(kind.bonus(before));
             self.letters.push(letter);
             self.offsets.push(offset as u32);
-            before = c;
+            before = kind;
         }
         self.stem = dot.unwrap_or(self.letters.len()) - self.name;
     }
@@ -409,26 +488,24 @@ impl Desk {
 
 /// How well `file` matches, with slips forgiven or not.
 fn score(file: &File, query: &Query, forgiving: bool, desk: &mut Desk) -> Option<i32> {
-    let missing = |word: &Word| (word.bits & !file.letters).count_ones();
-    if query
-        .words
-        .iter()
-        .any(|word| missing(word) > u32::from(forgiving && !word.slips.is_empty()))
-    {
+    let has = |bits: u64| bits & !file.letters == 0;
+    let possible =
+        |word: &Word| has(word.bits) || forgiving && word.slips.iter().any(|slip| has(slip.bits));
+    if !query.words.iter().all(possible) {
         return None;
     }
     desk.text.read(file);
     let mut total = 0;
     for word in &query.words {
-        let mut best = match missing(word) {
-            0 => desk.score(&word.letters, word.slash, None),
-            _ => None,
-        };
+        let mut best = None;
+        if has(word.bits) {
+            best = desk.score(&word.letters, word.slash, None);
+        }
         if forgiving {
-            for (letters, cost) in &word.slips {
+            for slip in word.slips.iter().filter(|slip| has(slip.bits)) {
                 let slipped = desk
-                    .score(letters, word.slash, None)
-                    .map(|score| score - cost);
+                    .score(&slip.letters, word.slash, None)
+                    .map(|score| score - slip.cost);
                 best = best.max(slipped.filter(|score| *score >= DOUBTFUL));
             }
         }
@@ -560,7 +637,8 @@ pub fn matched(file: &File, query: &Query) -> Vec<usize> {
         let mut best = None;
         let mut places = Vec::new();
         let whole = std::iter::once((&word.letters, 0));
-        for (letters, cost) in whole.chain(word.slips.iter().map(|(word, cost)| (word, *cost))) {
+        let slips = word.slips.iter().map(|slip| (&slip.letters, slip.cost));
+        for (letters, cost) in whole.chain(slips) {
             let mut here = Vec::new();
             let score = desk
                 .score(letters, word.slash, Some(&mut here))
@@ -574,11 +652,7 @@ pub fn matched(file: &File, query: &Query) -> Vec<usize> {
                 break;
             }
         }
-        offsets.extend(
-            places
-                .into_iter()
-                .map(|place| desk.text.offsets[place] as usize),
-        );
+        offsets.extend(places.into_iter().map(|place| desk.text.offset(place)));
     }
     offsets.sort_unstable();
     offsets.dedup();

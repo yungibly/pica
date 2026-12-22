@@ -184,7 +184,7 @@ fn saving_over_an_existing_file_asks_first_and_replaces_only_on_y() {
     let text = screen(&mut app, 100, 24);
     assert!(text.contains("Replace file?"), "{text}");
     assert!(text.contains("other.md already exists."), "{text}");
-    assert!(text.contains(" Y  Replace   N  Choose another name   Esc  Cancel"));
+    assert!(text.contains(" Y Replace   N Choose another name   Esc Cancel"));
     // Nothing but a plain, deliberate Y replaces it.
     for (code, modifiers) in [
         (KeyCode::Enter, KeyModifiers::NONE),
@@ -401,7 +401,7 @@ fn a_missing_folder_is_offered_and_created_only_on_y() {
     assert!(text.contains("Create folder?"), "{text}");
     assert!(text.contains("notes/2026 does not exist."), "{text}");
     assert!(text.contains("Create it and save new.md there?"), "{text}");
-    assert!(text.contains(" Y  Create and save   N  Choose another name"));
+    assert!(text.contains(" Y Create and save   N Choose another name"));
     assert_plain(&text);
     press(&mut app, KeyCode::Char('n'));
     assert!(!dir.path().join("notes").exists());
@@ -439,7 +439,7 @@ fn tab_completes_the_path_and_lists_what_it_cannot_decide() {
     let text = screen(&mut app, 100, 24);
     assert!(text.contains("Tab completes names."), "{text}");
     assert!(
-        text.contains(" ⏎  Save   Tab  Complete   Esc  Cancel"),
+        text.contains(" ⏎ Save   Tab Complete   Esc Cancel"),
         "{text}"
     );
     key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
@@ -553,7 +553,7 @@ fn a_question_cut_short_by_a_small_window_cannot_be_answered() {
     // Each of these windows is big enough for a dialog, but not for all of
     // this question: the warning, or one of the three keys, would be cut
     // off. Nothing of it is offered, and Y replaces nothing.
-    for (width, height) in [(44, 9), (44, 11), (50, 10), (58, 9)] {
+    for (width, height) in [(44, 9), (44, 10), (50, 10), (58, 9)] {
         let text = screen(&mut app, width, height);
         assert!(
             text.contains("Resize to confirm"),
@@ -572,9 +572,9 @@ fn a_question_cut_short_by_a_small_window_cannot_be_answered() {
         "other.md already exists.",
         "Replace it with this document?",
         "will be lost.",
-        " Y  Replace",
-        " N  Choose another name",
-        " Esc  Cancel",
+        " Y Replace",
+        " N Choose another name",
+        " Esc Cancel",
     ] {
         assert!(text.contains(part), "{part:?} in {text}");
     }

@@ -221,6 +221,7 @@ impl Workspace {
         };
         let news = safe_text(self.tabs[self.active].editor.message());
         picker.draw(frame, Some(&news));
+        crate::theme::settle(frame.buffer_mut());
         true
     }
 

@@ -872,8 +872,11 @@ impl<'a> Layout<'a> {
             .max()
             .unwrap_or(0)
             .max(table.alignments.len());
-        let chrome = 3 * columns + 1;
-        if columns == 0 || self.limit < chrome + 3 * columns {
+        if columns == 0 {
+            return None;
+        }
+        let gaps = TABLE_GAP * (columns - 1);
+        if self.limit < gaps + 3 * columns {
             return None;
         }
         // Measure each cell's atoms without disturbing layout cursors.
@@ -929,7 +932,7 @@ impl<'a> Layout<'a> {
                     .max(1)
             })
             .collect();
-        let widths = fit(&natural, self.limit - chrome)?;
+        let widths = fit(&natural, self.limit - gaps)?;
         Some(Grid { cells, widths })
     }
 
@@ -942,28 +945,16 @@ impl<'a> Layout<'a> {
         (displayed, width)
     }
 
+    /// A table as aligned columns: the header over a thin rule, no box.
     fn emit_table(&mut self, table: &Table, grid: Grid) -> usize {
-        let border = Style::default()
+        let faint = Style::default()
             .fg(self.colors.faint)
             .bg(self.colors.background);
-        let widths = grid.widths.clone();
-        let rule = |left: &str, join: &str, right: &str| {
-            let mut text = String::from(left);
-            for (index, width) in widths.iter().enumerate() {
-                if index > 0 {
-                    text.push_str(join);
-                }
-                text.push_str(&"─".repeat(width + 2));
-            }
-            text.push_str(right);
-            text
-        };
-        // The current row is empty and begins at the table's line.
-        let first = self.rows.len() - 1;
-        self.rows[first].navigable = false;
-        self.rows[first].line = None;
-        self.rows[first].end = self.rows[first].start;
-        self.push_virtual(&rule("╭", "┬", "╮"), border);
+        let rule: Vec<String> = grid.widths.iter().map(|width| "─".repeat(*width)).collect();
+        let rule = rule.join(&" ".repeat(TABLE_GAP));
+        // The current row is empty and begins at the table's line, so it
+        // becomes the table's first row.
+        let mut unused = true;
         // An empty header is how Markdown writes a table without one; it is
         // omitted when rows follow it.
         let headless =
@@ -983,31 +974,35 @@ impl<'a> Layout<'a> {
             .iter()
             .map(|lines| lines.iter().map(Vec::len).max().unwrap_or(1).max(1))
             .collect();
-        // Once a row wraps, rules between rows show where each one ends.
-        let ruled = heights.iter().skip(1).any(|height| *height > 1);
+        // Once a row wraps, blank rows show where each one ends.
+        let spaced = heights.iter().skip(1).any(|height| *height > 1);
         let mut start_line = self.line;
         for (index, (row, lines)) in table.rows.iter().zip(wrapped).enumerate() {
             if index == 0 && headless {
                 start_line += 2;
                 continue;
             }
-            if index > 1 && ruled {
+            if index > 1 && spaced {
                 let mut between = VisualRow::new(row.line.start, None);
                 between.navigable = false;
                 self.rows.push(between);
-                self.column = 0;
-                self.push_virtual(&rule("├", "┼", "┤"), border);
             }
             for visual in 0..heights[index] {
                 let mut next = VisualRow::new(row.line.start, (visual == 0).then_some(start_line));
                 next.end = row.line.end;
-                self.rows.push(next);
+                if std::mem::take(&mut unused) {
+                    // It answers for the lines before it that are not shown.
+                    next.start = self.row().start;
+                    next.restart = self.row().restart;
+                    *self.row() = next;
+                } else {
+                    self.rows.push(next);
+                }
                 self.column = 0;
                 self.row_text = false;
                 if visual == 0 {
                     self.positions.insert(row.line.start, self.here());
                 }
-                self.push_virtual("│", border);
                 for (column, width) in grid.widths.iter().enumerate() {
                     let atoms = lines[column].get(visual).map(Vec::as_slice).unwrap_or(&[]);
                     let used: usize = atoms.iter().map(|a| a.width).sum();
@@ -1022,7 +1017,7 @@ impl<'a> Layout<'a> {
                         _ => 0,
                     };
                     let anchor = atoms.first().map_or(row.line.start, |a| a.source.start);
-                    self.push_padding(1 + before, anchor);
+                    self.push_padding(before, anchor);
                     for atom in atoms {
                         self.positions.insert(atom.source.start, self.here());
                         if atom.width > 0 {
@@ -1040,8 +1035,12 @@ impl<'a> Layout<'a> {
                         self.positions.insert(atom.source.end, self.here());
                     }
                     let anchor = atoms.last().map_or(anchor, |a| a.source.end);
-                    self.push_padding(width - used - before + 1, anchor);
-                    self.push_virtual("│", border);
+                    let gap = if column + 1 < grid.widths.len() {
+                        TABLE_GAP
+                    } else {
+                        0
+                    };
+                    self.push_padding(width - used - before + gap, anchor);
                 }
             }
             start_line += 1;
@@ -1054,17 +1053,12 @@ impl<'a> Layout<'a> {
                     self.rows.push(separator);
                     self.column = 0;
                     self.positions.insert(table.delimiter.start, self.here());
-                    self.push_virtual(&rule("├", "┼", "┤"), border);
+                    self.push_virtual(&rule, faint);
                 }
                 start_line += 1;
             }
         }
         let end = table.range.end;
-        let mut bottom = VisualRow::new(end, None);
-        bottom.navigable = false;
-        self.rows.push(bottom);
-        self.column = 0;
-        self.push_virtual(&rule("╰", "┴", "╯"), border);
         // Resume ordinary layout on the line after the table.
         self.line = start_line;
         while self
@@ -1118,6 +1112,9 @@ impl<'a> Layout<'a> {
         }
     }
 }
+
+/// Blank cells between a rendered table's columns.
+const TABLE_GAP: usize = 2;
 
 struct Grid {
     cells: Vec<Vec<Vec<CellAtom>>>,
