@@ -86,13 +86,6 @@ fn save_as_starts_from_the_documents_path_with_its_name_selected() {
     assert_eq!(field(&app), folder);
     assert!(folder.ends_with('/'));
     assert_eq!(app.save_as.path.selection(), Selection::caret(folder.len()));
-
-    // A recovered copy starts from the file it came from.
-    let mut app = App::recovered("draft".into(), Selection::caret(0), true, true);
-    app.suggest_save_path(Some(notes.clone()));
-    key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
-    assert_eq!(field(&app), notes.display().to_string());
-    assert_eq!(app.save_as.path.selected_text(), "notes.md");
 }
 
 #[test]

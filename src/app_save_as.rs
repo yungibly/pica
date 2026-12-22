@@ -93,21 +93,11 @@ fn short_path(path: &Path) -> String {
 }
 
 impl App {
-    /// Offer a path to start Save As from when the document has no file,
-    /// as a recovered copy offers the file it came from.
-    pub(crate) fn suggest_save_path(&mut self, path: Option<PathBuf>) {
-        self.save_hint = path;
-    }
-
     /// Open Save As on the document's own path with its name selected, so
     /// typing renames it and the folder stays. An untitled document starts
     /// in the working folder.
     pub(super) fn start_save_as(&mut self, quit_after: bool) {
-        let known = self
-            .file
-            .as_ref()
-            .map(|file| file.path.as_path())
-            .or(self.save_hint.as_deref());
+        let known = self.file.as_ref().map(|file| file.path.as_path());
         let (text, name) = match known {
             Some(path) => {
                 let text = path.display().to_string();
@@ -364,7 +354,6 @@ impl App {
                 .flatten();
             self.live &= self.markdown;
             self.file = Some(file);
-            self.save_hint = None;
             self.refresh_mode();
             self.layout_key = None;
         }

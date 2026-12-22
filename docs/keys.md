@@ -255,7 +255,7 @@ generated files quick to edit.
 
 The list also holds the commands without a key of their own: Reload, the
 outline sidebar, Switch document, Go to heading, themes, icons, indentation,
-tab width and document recovery. Esc or Ctrl+W closes a list or the
+tab width and Recover lost text. Esc or Ctrl+W closes a list or the
 go-to-line prompt without doing anything, and Ctrl+Q quits from there too.
 
 Questions such as "Save changes before closing?", "Replace file?" and
@@ -264,6 +264,11 @@ only while the whole question is on screen. A key held down answers one
 question and no more: until it is let go, or another key is pressed, it
 neither answers the next question nor types. When several unsaved tabs are
 asked about in turn, press the key again for each, a moment apart.
+
+A file with edits that an earlier window or a crash left unsaved asks about
+them when it opens: R restores them as one change you can undo, D discards
+them, and Esc decides later. R and D wait until you have not typed for a
+moment, so typing ahead never answers.
 
 The outline sidebar is a preference: once turned on, it shows beside every
 Markdown document that has at least one heading, in a window at least 60
@@ -355,7 +360,7 @@ program.
 | `indentation` | Indentation: tabs or spaces |
 | `tab-width` | Tab width |
 | `reload` | Reload file from disk |
-| `recover-documents` | Recover documents |
+| `recover-documents` | Recover lost text |
 
 To bind something that has no command name, such as select all or paste,
 point your key at its default key: `alt+a = ctrl+a`.

@@ -1,12 +1,12 @@
 //! Workspace policy for preferences and crash checkpoints. No original file is written here.
-use super::{App, Choice, ChoiceMode, Tab, Workspace, picker::Picker};
+use super::{Tab, Workspace};
 use crate::{
-    recovery::{Candidate, Snapshot, Store},
+    recovery::{Baseline, Snapshot, Store},
     settings::Settings,
     theme::Theme,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -19,13 +19,45 @@ struct Stamp {
     live: bool,
 }
 
+impl Stamp {
+    fn of(tab: &Tab) -> Self {
+        Self {
+            revision: tab.editor.document.revision(),
+            path: tab.editor.path().map(Path::to_owned),
+            live: tab.editor.live,
+        }
+    }
+}
+
 pub(super) struct Persistence {
     pub settings: Option<Settings>,
-    store: Option<Store>,
-    candidates: Vec<Candidate>,
-    diagnostics: Vec<String>,
+    pub store: Option<Store>,
+    /// There is untitled text from a crash that nobody has been told about.
+    pub news: bool,
     checkpoints: HashMap<usize, Stamp>,
     last_error: Option<String>,
+}
+
+impl Persistence {
+    /// Checkpoint `tab` as it is now.
+    pub fn keep(&mut self, tab: &Tab) -> io::Result<()> {
+        let store = self
+            .store
+            .as_mut()
+            .ok_or_else(|| io::Error::other("nothing is kept in this session"))?;
+        store.checkpoint(tab.number as u64, &snapshot(tab))?;
+        self.checkpoints.insert(tab.number, Stamp::of(tab));
+        Ok(())
+    }
+
+    /// Drop the checkpoint of tab `number`: saved, undone or discarded.
+    fn forget(&mut self, number: usize) -> io::Result<()> {
+        if let Some(store) = &mut self.store {
+            store.remove(number as u64)?;
+        }
+        self.checkpoints.remove(&number);
+        Ok(())
+    }
 }
 
 /// The user's `keys.conf`, if there is one. Only a small regular file is
@@ -102,50 +134,35 @@ impl Workspace {
                 crate::file_io::explain(&error)
             )),
         }
-        let mut candidates = vec![];
-        let mut diagnostics = vec![];
+        let mut news = false;
+        let mut notice = None;
         let store = match Store::open(state.join("recovery")) {
-            Ok(store) => {
-                match store.list_abandoned() {
-                    Ok(listing) => {
-                        candidates = listing.candidates;
-                        diagnostics = listing.diagnostics;
-                    }
-                    Err(error) => warnings.push(format!("Recovery discovery failed: {error}")),
-                }
+            Ok(mut store) => {
+                news = store.tidy().unwrap_or(false);
                 Some(store)
             }
             Err(error) => {
-                warnings.push(format!("Crash recovery unavailable: {error}"));
+                notice = Some(format!("Unsaved text will not survive a crash: {error}"));
                 None
             }
         };
-        candidates.sort_by(|a, b| {
-            a.snapshot
-                .label
-                .cmp(&b.snapshot.label)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        if !diagnostics.is_empty() {
-            warnings.push(format!("Recovery: {}", diagnostics.join("; ")));
-        }
-        let notice = recovery_notice(candidates.len());
         self.persistence = Some(Persistence {
             settings,
             store,
-            candidates,
-            diagnostics,
+            news,
             checkpoints: HashMap::new(),
             last_error: None,
         });
-        if warnings.is_empty() {
-            if let Some(notice) = notice {
-                self.editor_mut().inform(notice);
-            }
-        } else {
-            warnings.extend(notice);
+        if !warnings.is_empty() {
             self.editor_mut().news(warnings.join(" · "));
+        } else if let Some(notice) = notice {
+            self.editor_mut().inform(notice);
         }
+        self.offer_kept();
+    }
+
+    pub(super) fn store(&mut self) -> Option<&mut Store> {
+        self.persistence.as_mut()?.store.as_mut()
     }
 
     /// Save one setting for the next launch. The choice holds for this one
@@ -196,24 +213,12 @@ impl Workspace {
     }
 
     pub(super) fn clear_recovery(&mut self, number: usize) {
-        let Some(state) = &mut self.persistence else {
-            return;
-        };
-        if !state.checkpoints.contains_key(&number) {
-            return;
-        }
-        let result = state
-            .store
-            .as_mut()
-            .map(|store| store.remove(number as u64));
-        match result {
-            Some(Ok(())) => {
-                state.checkpoints.remove(&number);
-            }
-            Some(Err(error)) => self
-                .editor_mut()
-                .news(format!("Could not remove old recovery copy: {error}")),
-            None => {}
+        if let Some(state) = &mut self.persistence
+            && state.checkpoints.contains_key(&number)
+            && let Err(error) = state.forget(number)
+        {
+            self.editor_mut()
+                .inform(format!("Could not remove a kept copy: {error}"));
         }
     }
 
@@ -230,28 +235,13 @@ impl Workspace {
             return changed;
         };
         let mut errors = Vec::new();
-        if let Some(store) = &mut state.store {
+        if state.store.is_some() {
             for tab in &self.tabs {
-                if !tab.editor.document.is_dirty() {
-                    continue;
-                }
-                let stamp = Stamp {
-                    revision: tab.editor.document.revision(),
-                    path: tab.editor.path().map(Path::to_owned),
-                    live: tab.editor.live,
-                };
-                if state.checkpoints.get(&tab.number) == Some(&stamp) {
-                    continue;
-                }
-                let snapshot = snapshot(tab);
-                match store.checkpoint(tab.number as u64, &snapshot) {
-                    Ok(()) => {
-                        state.checkpoints.insert(tab.number, stamp);
-                    }
-                    Err(error) => errors.push(format!(
-                        "Crash recovery could not checkpoint {}: {error}",
-                        snapshot.label
-                    )),
+                if tab.editor.document.is_dirty()
+                    && state.checkpoints.get(&tab.number) != Some(&Stamp::of(tab))
+                    && let Err(error) = state.keep(tab)
+                {
+                    errors.push(format!("Could not keep a copy of your edits: {error}"));
                 }
             }
             let remove: Vec<_> = state
@@ -266,11 +256,9 @@ impl Workspace {
                 })
                 .collect();
             for number in remove {
-                match store.remove(number as u64) {
-                    Ok(()) => {
-                        state.checkpoints.remove(&number);
-                    }
-                    Err(error) => errors.push(format!("Recovery cleanup failed: {error}")),
+                match state.forget(number) {
+                    Ok(()) => {}
+                    Err(error) => errors.push(format!("Could not remove a kept copy: {error}")),
                 }
             }
         }
@@ -283,7 +271,8 @@ impl Workspace {
         }
         state.last_error = error;
         self.persistence = Some(state);
-        changed
+        // Also for a file opened by work in the background, with no event.
+        changed | self.offer_kept()
     }
 
     pub fn finish_state(&mut self) -> io::Result<()> {
@@ -297,164 +286,86 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn open_recovery(&mut self) {
-        let Some(state) = &mut self.persistence else {
-            self.editor_mut()
-                .inform("Crash recovery is off for this session");
-            return;
-        };
-        if state.candidates.is_empty()
-            && let Some(store) = &state.store
-        {
-            match store.list_abandoned() {
-                Ok(listing) => {
-                    state.candidates = listing.candidates;
-                    state.diagnostics = listing.diagnostics;
-                }
-                Err(error) => state.diagnostics = vec![error.to_string()],
-            }
-        }
-        if state.candidates.is_empty() {
-            if state.diagnostics.is_empty() {
-                self.editor_mut().inform("No documents to recover");
-            } else {
-                let message = format!(
-                    "Recovery copies retained for inspection: {}",
-                    state.diagnostics.join("; ")
-                );
-                self.editor_mut().news(message);
-            }
-            return;
-        }
-        state.candidates.sort_by(|a, b| {
-            a.snapshot
-                .label
-                .cmp(&b.snapshot.label)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        let entries = state
-            .candidates
-            .iter()
-            .map(|candidate| {
-                let snap = &candidate.snapshot;
-                let name = snap
-                    .original_path
-                    .as_deref()
-                    .map(|path| super::compact_path(path, 48))
-                    .unwrap_or_else(|| crate::projection::safe_text(&snap.label));
-                (name, format!("{} B · new tab", snap.source.len()))
-            })
-            .collect();
-        self.editor_mut().deactivate();
-        self.choice = Some(Choice {
-            picker: Picker::new(
-                "Recover documents",
-                "⏎ recover copy · esc later",
-                entries,
-                0,
-            ),
-            mode: ChoiceMode::Recovery,
-        });
-    }
-
-    pub(super) fn recover_document(&mut self, index: usize) {
+    /// The window closed with nobody left to ask. Unsaved edits to files are
+    /// kept, because a dropped connection looks the same from here. Text that
+    /// was never given a file goes, as it does on quitting.
+    pub fn close_window(&mut self) -> io::Result<()> {
         let Some(mut state) = self.persistence.take() else {
-            return;
+            return Ok(());
         };
-        let Some(candidate) = state.candidates.get(index) else {
-            self.persistence = Some(state);
-            return;
+        let Some(store) = &mut state.store else {
+            return Ok(());
         };
-        let snap = &candidate.snapshot;
-        let mut editor = App::recovered(
-            snap.source.clone(),
-            snap.selection,
-            snap.live,
-            snap.markdown,
-        );
-        // Save As starts from the file the copy came from; saving there
-        // asks first, like replacing any other file.
-        editor.suggest_save_path(snap.original_path.clone());
-        let number = self.next_number;
-        let recovered = Some((snap.label.clone(), snap.original_path.clone()));
-        let tab = Tab {
-            editor,
-            number,
-            identity: None,
-            recovered,
-        };
-        let checkpoint = snapshot(&tab);
-        let result = state
-            .store
-            .as_mut()
-            .ok_or_else(|| io::Error::other("Recovery storage unavailable"))
-            .and_then(|store| {
-                store.checkpoint(number as u64, &checkpoint)?;
-                state.checkpoints.insert(
-                    number,
-                    Stamp {
-                        revision: tab.editor.document.revision(),
-                        path: None,
-                        live: tab.editor.live,
-                    },
-                );
-                store.consume(candidate)
-            });
-        if result.is_ok() {
-            state.candidates.remove(index);
+        // The terminal may end pica before a slow disk has answered.
+        store.hurry();
+        let mut result = Ok(());
+        let mut kept = HashSet::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if !tab.editor.document.is_dirty() || tab.editor.path().is_none() {
+                continue;
+            }
+            kept.insert(tab.number);
+            if state.checkpoints.get(&tab.number) != Some(&Stamp::of(tab))
+                && let Err(error) = state.keep(tab)
+            {
+                result = Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "the last edits to {} were not kept: {error}",
+                        self.name(index)
+                    ),
+                ));
+            }
         }
-        // Even if a checkpoint fails, the recovered text remains open and the
-        // original recovery record is retained. Never lose either side of a handoff.
-        self.editor_mut().deactivate();
-        self.tabs.push(tab);
-        self.next_number += 1;
-        self.active = self.tabs.len() - 1;
-        self.sidebar.selected = 0;
-        self.sidebar.invalidate();
-        self.tab_hits.clear();
-        self.layout_valid = false;
-        match result {
-            Ok(()) => self
-                .editor_mut()
-                .inform("Recovered as an unsaved copy · Ctrl+S saves it"),
-            Err(error) => self.editor_mut().news(format!(
-                "Recovered in memory; old recovery copy retained: {error}"
-            )),
+        // What is left belongs to closed tabs and to text without a file.
+        let gone: Vec<_> = state
+            .checkpoints
+            .keys()
+            .copied()
+            .filter(|number| !kept.contains(number))
+            .collect();
+        for number in gone {
+            if let Err(error) = state.forget(number) {
+                result = Err(error);
+            }
         }
-        self.persistence = Some(state);
-    }
-}
-
-/// The launch notice for documents left by an interrupted session.
-fn recovery_notice(count: usize) -> Option<String> {
-    const HOW: &str = "Ctrl+E → Recover documents";
-    match count {
-        0 => None,
-        1 => Some(format!("1 document can be recovered · {HOW}")),
-        count => Some(format!("{count} documents can be recovered · {HOW}")),
+        if let Some(store) = &mut state.store {
+            if kept.is_empty() {
+                store.finish_clean()?;
+            } else {
+                store.settle()?;
+            }
+        }
+        result
     }
 }
 
 fn snapshot(tab: &Tab) -> Snapshot {
+    let editor = &tab.editor;
+    // The file's real path, which stays true wherever pica starts next.
+    let path = editor.path().map(|path| {
+        tab.identity
+            .clone()
+            .or_else(|| std::path::absolute(path).ok())
+            .unwrap_or_else(|| path.to_owned())
+    });
+    let label = match &path {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => super::untitled(tab.number),
+    };
     Snapshot {
-        source: tab.editor.document.text().to_owned(),
-        original_path: tab
-            .editor
-            .path()
-            .map(Path::to_owned)
-            .or_else(|| tab.recovered.as_ref().and_then(|(_, path)| path.clone())),
-        selection: tab.editor.document.selection(),
-        live: tab.editor.live,
-        markdown: tab.editor.is_markdown(),
-        label: crate::projection::safe_text(
-            &tab.editor
-                .path()
-                .map(|path| path.to_string_lossy().into_owned())
-                .or_else(|| tab.recovered.as_ref().map(|(label, _)| label.clone()))
-                .unwrap_or_else(|| super::untitled(tab.number)),
-        )
-        .chars()
-        .take(1024)
-        .collect(),
+        source: editor.document.text().to_owned(),
+        baseline: match path {
+            Some(_) => Baseline::of(editor.disk_text()),
+            None => Baseline::Unknown,
+        },
+        original_path: path,
+        selection: editor.document.selection(),
+        live: editor.live,
+        markdown: editor.is_markdown(),
+        label: crate::projection::safe_text(&label)
+            .chars()
+            .take(1024)
+            .collect(),
     }
 }

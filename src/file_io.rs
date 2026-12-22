@@ -194,6 +194,11 @@ impl FileState {
         })
     }
 
+    /// The accepted bytes on disk, or `None` while there is no file.
+    pub fn baseline(&self) -> Option<&[u8]> {
+        self.baseline.as_deref()
+    }
+
     /// Where a symbolic link leads, when the document was opened through one.
     pub fn link_target(&self) -> Option<&Path> {
         self.link_target.as_deref()
