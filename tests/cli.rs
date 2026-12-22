@@ -51,7 +51,7 @@ fn command_line_open_rejects_binary_and_oversized_files() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("NUL"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not a text file"));
     assert_eq!(fs::read(binary_path).unwrap(), b"before\0after");
 
     let large = directory.path().join("large.md");
@@ -61,7 +61,7 @@ fn command_line_open_rejects_binary_and_oversized_files() {
         .unwrap();
     let output = binary().arg("--snapshot").arg(&large).output().unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("open limit"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("over the 8 MiB limit"));
     assert_eq!(fs::metadata(large).unwrap().len(), 8 * 1024 * 1024 + 1);
 }
 
@@ -289,7 +289,7 @@ fn piped_input_opens_as_unsaved_plain_text() {
 fn piped_input_rejects_binary_invalid_and_oversized_text() {
     for (input, message) in [
         (b"bad \xff byte".to_vec(), "UTF-8"),
-        (b"nul\0byte".to_vec(), "NUL"),
+        (b"nul\0byte".to_vec(), "is not text"),
         (vec![b'x'; 8 * 1024 * 1024 + 1], "8 MiB"),
     ] {
         let output = piped(&[], &input);

@@ -2377,7 +2377,7 @@ mod tests {
             app.open_path(oversized)
                 .unwrap_err()
                 .to_string()
-                .contains("open limit")
+                .contains("over the")
         );
         assert_eq!(app.tabs.len(), 2);
     }

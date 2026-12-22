@@ -103,16 +103,12 @@ impl FileState {
         link_target: Option<PathBuf>,
         baseline: Option<Vec<u8>>,
     ) -> io::Result<(String, Self)> {
-        let text = String::from_utf8(baseline.clone().unwrap_or_default()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Only valid UTF-8 files are supported; the file was not changed",
-            )
-        })?;
+        let text = String::from_utf8(baseline.clone().unwrap_or_default())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "This is not UTF-8 text"))?;
         if text.contains('\0') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "This file contains binary NUL bytes; choose a UTF-8 text file",
+                "This is not a text file",
             ));
         }
         Ok((
@@ -310,7 +306,7 @@ impl FileState {
             // `Interrupted`: nothing is wrong, and trying again will do.
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
-                "The file changed while it was being read; try Reload again",
+                "The file changed while it was read; try again",
             ));
         }
         Self::from_baseline(self.path.clone(), link_target, Some(bytes))
@@ -454,19 +450,22 @@ fn dangling_link_error() -> io::Error {
     )
 }
 
+fn size(bytes: usize) -> String {
+    if bytes.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", bytes / (1024 * 1024))
+    } else {
+        format!("{bytes}-byte")
+    }
+}
+
 /// Read piped input, such as standard input, as UTF-8 text of at most
 /// `max_bytes` without NUL bytes. It never becomes a file's baseline.
 pub fn read_input(reader: impl Read, max_bytes: usize) -> io::Result<String> {
     let bytes = read_limited(reader, max_bytes).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidData {
-            let limit = if max_bytes.is_multiple_of(1024 * 1024) {
-                format!("{} MiB", max_bytes / (1024 * 1024))
-            } else {
-                format!("{max_bytes}-byte")
-            };
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("Standard input exceeds the {limit} limit"),
+                format!("Standard input is over the {} limit", size(max_bytes)),
             )
         } else {
             error
@@ -475,13 +474,13 @@ pub fn read_input(reader: impl Read, max_bytes: usize) -> io::Result<String> {
     let text = String::from_utf8(bytes).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
-            "Standard input is not valid UTF-8 text",
+            "Standard input is not UTF-8 text",
         )
     })?;
     if text.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Standard input contains binary NUL bytes; pipe UTF-8 text",
+            "Standard input is not text",
         ));
     }
     Ok(text)
@@ -559,17 +558,14 @@ fn read_limited(reader: impl Read, max_bytes: usize) -> io::Result<Vec<u8>> {
     if bytes.len() > max_bytes {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("File exceeds the {max_bytes}-byte open limit; the file was not changed"),
+            format!("This file is over the {} limit", size(max_bytes)),
         ));
     }
     Ok(bytes)
 }
 
 fn non_regular_error() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Only regular files are supported; the file was not changed",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, "That is not a regular file")
 }
 
 fn writable_target_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -885,7 +881,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("UTF-8"), "{error}");
         let error = read_input(Cursor::new("a\0b"), 8).unwrap_err();
-        assert!(error.to_string().contains("NUL"), "{error}");
+        assert!(error.to_string().contains("is not text"), "{error}");
     }
 
     #[test]
@@ -921,7 +917,7 @@ mod tests {
         fs::write(&path, "12345").unwrap();
         let error = FileState::open_bounded(path.clone(), 4).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("4-byte open limit"));
+        assert!(error.to_string().contains("over the 4-byte limit"));
         assert_eq!(fs::read(&path).unwrap(), b"12345");
         assert_eq!(FileState::open(path).unwrap().0, "12345");
     }
@@ -950,7 +946,7 @@ mod tests {
         let path = dir.path().join("text.md");
         fs::write(&path, "é").unwrap();
         let error = FileState::open_bounded(path.clone(), 1).err().unwrap();
-        assert!(error.to_string().contains("open limit"));
+        assert!(error.to_string().contains("limit"));
         assert_eq!(FileState::open_bounded(path.clone(), 2).unwrap().0, "é");
         fs::write(&path, [0xff]).unwrap();
         let error = FileState::open_bounded(path.clone(), 1).err().unwrap();

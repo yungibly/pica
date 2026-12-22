@@ -271,9 +271,11 @@ fn a_version_that_cannot_be_loaded_is_reported_once_and_tried_again_when_it_chan
         assert!(app.check_external_change());
         // Nothing of the user's is at stake, so it is not in red.
         assert!(!app.message_is_error);
-        assert_eq!(
-            app.message,
-            "Changed on disk, but not reloaded · It is no longer text"
+        assert!(
+            app.message
+                .starts_with("Changed on disk, but not reloaded · This is not"),
+            "{}",
+            app.message
         );
         assert_eq!(app.document.text(), "my text\n");
         assert!(!app.document.is_dirty() && !app.document.can_undo());

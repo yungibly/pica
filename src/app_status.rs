@@ -86,7 +86,7 @@ impl App {
         };
         let disk = match self.last_disk_change {
             // The message says it already.
-            _ if self.message_origin == MessageOrigin::Disk => "",
+            _ if self.message_is_error || self.message_origin == MessageOrigin::Disk => "",
             Some(ExternalChange::Changed) => "changed on disk",
             Some(ExternalChange::Missing) => "deleted on disk",
             Some(ExternalChange::Unreadable(_)) => "unreadable on disk",

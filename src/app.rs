@@ -344,7 +344,7 @@ impl App {
         if text.contains('\0') {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "This file contains binary NUL bytes; choose a UTF-8 text file",
+                "This is not a text file",
             ));
         }
         let mut app = Self::new(text, Some(file), markdown);
@@ -467,7 +467,6 @@ impl App {
             .reload_bounded(8 * 1024 * 1024)
             .map_err(|error| match error.kind() {
                 io::ErrorKind::Interrupted => None,
-                io::ErrorKind::InvalidData => Some("It is no longer text".to_owned()),
                 _ => Some(crate::file_io::explain(&error)),
             })
             .and_then(|(text, file)| {
