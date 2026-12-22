@@ -266,7 +266,7 @@ fn a_folder_opens_the_file_browser_there() {
 
 #[test]
 fn piped_input_opens_as_unsaved_plain_text() {
-    let output = piped(&[], b"# not a heading\n  two\r\n");
+    let output = piped(&[], b"# not a heading\r\n  two\r\n");
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(text.contains("untitled \u{25cf}"), "{text}");

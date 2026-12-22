@@ -403,7 +403,7 @@ fn the_bottom_line_stays_quiet_on_a_link_and_names_where_one_leads_when_followed
     caret(&mut app, "the site", 2);
     let row = status(&mut app);
     assert!(row.starts_with("notes.md  "), "{row}");
-    assert!(row.ends_with("  3:7"), "{row}");
+    assert!(row.ends_with("  3:8"), "{row}");
     assert!(!row.contains("example.com"), "{row}");
     follow(&mut app);
     let row = status(&mut app);

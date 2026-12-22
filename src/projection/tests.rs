@@ -1058,7 +1058,7 @@ fn fenced_code_front_matter_and_html_blocks_are_highlighted_by_language() {
         p.rows
             .iter()
             .flat_map(|row| &row.glyphs)
-            .find(|glyph| glyph.source.start == at)
+            .find(|glyph| glyph.source.start == at && !glyph.source.is_empty())
             .unwrap()
             .clone()
     };

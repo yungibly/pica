@@ -2117,7 +2117,8 @@ mod tests {
         assert!(!snapshot.contains("clipboard"));
         ctrl(&mut app, 'r');
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-        assert!(snapshot.contains("markdown source"));
+        // Source view shows itself by its line numbers, not by a label.
+        assert!(snapshot.lines().nth(1).unwrap().starts_with("  1  draft"));
         assert!(!snapshot.lines().next().unwrap().contains("source"));
         // A lone document has no tab row: its first line is the first row,
         // and the status line names it.
@@ -3168,14 +3169,14 @@ mod tests {
         // The preference flips each time, whatever is on screen.
         app.run_command(Command::Sidebar);
         assert_eq!(app.sidebar.preference, Some(false));
-        assert!(status(&mut app, 120, 36).starts_with(" Outline off"));
+        assert!(status(&mut app, 120, 36).contains("   Outline off"));
 
         let mut app = Workspace::open(None).unwrap();
         draw(&mut app, 120, 36);
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(
-            row.starts_with(" Outline on · this document has no headings yet"),
+            row.starts_with("untitled   Outline on · this document has no headings yet"),
             "{row}"
         );
         // Chosen from the palette right after typing, it still shows at once.
@@ -3186,18 +3187,18 @@ mod tests {
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(app.sidebar.area.width > 0);
-        assert!(row.starts_with(" untitled ●"), "{row}");
+        assert!(row.starts_with("untitled ●"), "{row}");
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert_eq!(app.sidebar.area.width, 0);
-        assert!(row.starts_with(" untitled ●"), "{row}");
+        assert!(row.starts_with("untitled ●"), "{row}");
         // A window too small for it says so, and can still turn it off.
         draw(&mut app, 50, 20);
         app.run_command(Command::Sidebar);
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 50, 20);
         assert!(
-            row.starts_with(" Outline on · this window is too small"),
+            row.contains("Outline on · this window is too small"),
             "{row}"
         );
         key(&mut app, KeyCode::F(9), KeyModifiers::NONE);

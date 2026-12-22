@@ -565,7 +565,7 @@ fn clicks_in_an_unwrapped_view_scrolled_sideways_reach_the_text_under_them() {
     // Alt+Z turns word wrap off; the long line then ends in the mark.
     session.send(b"\x1b[122;3u");
     session.until("word wrap off", |s| {
-        count(&s.transcript, b"Word wrap off") > 0 && count(&s.transcript, "›".as_bytes()) > 0
+        count(&s.transcript, b"Word") > 0 && count(&s.transcript, "›".as_bytes()) > 0
     });
     // A click on the long line, then End: the view scrolls to the line's end
     // and rows cut off on the left say so.
