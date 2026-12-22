@@ -310,6 +310,8 @@ pub(super) struct Palette {
     pub selected: usize,
     pub line_mode: bool,
     pub hits: Vec<(Rect, Entry)>,
+    /// Where the list was last drawn; a click beside it closes it.
+    area: Rect,
     ready: bool,
     error: Option<&'static str>,
     /// The key shown for each command, in `Command::ALL` order: its default
@@ -324,6 +326,7 @@ impl Palette {
             selected: 0,
             line_mode,
             hits: vec![],
+            area: Rect::default(),
             ready: false,
             error: None,
             shortcuts: Command::ALL
@@ -369,6 +372,17 @@ impl Palette {
         self.hits.clear();
         self.ready = false;
     }
+    /// Asked for again while it is open: what is typed next replaces the query.
+    pub fn start_over(&mut self) {
+        self.query.select_all();
+    }
+    fn step(&mut self, rows: isize) {
+        self.selected = self
+            .selected
+            .saturating_add_signed(rows)
+            .min(self.entries().len().saturating_sub(1));
+        self.hits.clear();
+    }
     pub fn handle(&mut self, event: Event, clipboard: &mut Clipboard) -> Action {
         let revision = self.query.revision();
         let mut notice = None;
@@ -377,14 +391,10 @@ impl Palette {
             Event::Paste(text) => self.insert_query(&text),
             Event::Key(key) => match key.code {
                 _ if keys::closes_list(&key) => return Action::Close,
-                KeyCode::Up if !self.line_mode => {
-                    self.selected = self.selected.saturating_sub(1);
-                    self.hits.clear();
-                }
-                KeyCode::Down if !self.line_mode => {
-                    self.selected = (self.selected + 1).min(self.entries().len().saturating_sub(1));
-                    self.hits.clear();
-                }
+                KeyCode::Up if !self.line_mode => self.step(-1),
+                KeyCode::Down if !self.line_mode => self.step(1),
+                KeyCode::PageUp if !self.line_mode => self.step(-10),
+                KeyCode::PageDown if !self.line_mode => self.step(10),
                 KeyCode::Enter if self.ready => {
                     if self.line_mode {
                         match parse_line(self.query.text()) {
@@ -409,7 +419,15 @@ impl Palette {
                 {
                     return entry.action();
                 }
+                if !self.area.contains((mouse.column, mouse.row).into()) {
+                    return Action::Close;
+                }
             }
+            Event::Mouse(mouse) if !self.line_mode => match mouse.kind {
+                MouseEventKind::ScrollUp => self.step(-3),
+                MouseEventKind::ScrollDown => self.step(3),
+                _ => {}
+            },
             _ => {}
         }
         if revision != self.query.revision() {
@@ -425,8 +443,10 @@ impl Palette {
             self.query.insert(&clean);
         }
     }
-    pub fn draw(&mut self, frame: &mut Frame) {
+    /// `front` is false while something else is drawn over it and has the keys.
+    pub fn draw(&mut self, frame: &mut Frame, front: bool) {
         let area = frame.area();
+        self.area = area;
         self.invalidate();
         if area.width == 0 || area.height == 0 {
             return;
@@ -454,6 +474,7 @@ impl Palette {
             width,
             height,
         );
+        self.area = rect;
         let count = format!("{}/{}", self.matches().len(), Command::ALL.len());
         let inner = ui::panel(
             frame,
@@ -476,7 +497,7 @@ impl Palette {
                 "Type to filter commands…"
             },
         );
-        if field.width > 0 {
+        if front && field.width > 0 {
             frame.set_cursor_position(caret);
         }
         ui::divider(frame, rect, rect.y + 2);

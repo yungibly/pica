@@ -102,7 +102,7 @@ impl Bench {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
-                self.picker.draw(frame, None);
+                self.picker.draw(frame, None, true);
             })
             .unwrap();
         terminal
@@ -515,13 +515,9 @@ fn the_query_is_an_ordinary_field_and_other_keys_move_in_the_list() {
     assert_eq!(bench.picker.mode, Mode::Text);
     bench.control('o');
     assert_eq!(bench.picker.mode, Mode::Files);
-    // What closes every list closes this one.
+    // What closes every list closes this one, and nothing else does.
     assert!(matches!(bench.control('w'), Action::Close));
-    assert!(matches!(bench.control('e'), Action::Close));
-    assert!(matches!(
-        bench.press(KeyCode::Char('p'), both),
-        Action::Close
-    ));
+    assert!(matches!(bench.control('e'), Action::None));
 }
 
 #[cfg(unix)]

@@ -133,20 +133,28 @@ fn the_picker_closes_like_every_list_and_ctrl_q_quits() {
             }
             app
         };
-        for (c, modifiers) in [('w', control), ('e', control), ('P', shift)] {
+        for (code, modifiers) in [
+            (KeyCode::Char('w'), control),
+            (KeyCode::Esc, KeyModifiers::NONE),
+        ] {
+            let mut app = start();
+            key(&mut app, code, modifiers);
+            assert!(app.files.picker.is_none(), "{code}");
+            assert!(app.palette.is_none() && app.pending.is_none() && !app.should_exit);
+        }
+        for (c, modifiers) in [('e', control), ('P', shift)] {
             let mut app = start();
             key(&mut app, KeyCode::Char(c), modifiers);
-            assert!(app.files.picker.is_none(), "{c}");
-            assert!(app.palette.is_none() && app.pending.is_none() && !app.should_exit);
+            assert!(app.files.picker.is_some() && app.palette.is_some(), "{c}");
         }
         let mut app = start();
         key(&mut app, KeyCode::Char('q'), control);
         assert!(app.files.picker.is_none() && app.pending.is_some());
-        // Someone whose Ctrl+Q does something else only leaves the picker.
+        // Someone whose Ctrl+Q does something else gets nothing from it here.
         let mut app = start();
         app.bindings = crate::workspace::bindings::Bindings::parse("ctrl+q = close-tab\n").0;
         key(&mut app, KeyCode::Char('q'), control);
-        assert!(app.files.picker.is_none() && app.pending.is_none());
+        assert!(app.files.picker.is_some() && app.pending.is_none());
     }
 }
 

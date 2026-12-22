@@ -3,6 +3,7 @@
 mod answer_tests;
 mod bindings;
 mod files;
+mod front;
 mod kept;
 #[cfg(test)]
 mod kept_tests;
@@ -392,7 +393,12 @@ impl Workspace {
     }
 
     fn request(&mut self, intent: Intent) {
-        self.editor_mut().deactivate();
+        // Esc at the question goes back to Find, but not to Save As.
+        if self.editor().saving_as() {
+            self.editor_mut().deactivate();
+        } else {
+            self.editor_mut().pause();
+        }
         let remaining = if intent == Intent::Close {
             vec![self.active]
         } else {
@@ -552,7 +558,7 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, line_mode: bool) {
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         self.sidebar.focused = false;
         let markdown = self.editor().is_markdown();
         self.palette = Some(Palette::new(line_mode, markdown, &self.bindings));
@@ -759,7 +765,7 @@ impl Workspace {
     }
 
     fn open_themes(&mut self) {
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         let themes: Vec<_> = Theme::choices().collect();
         let original = current_theme();
         let selected = themes
@@ -798,7 +804,7 @@ impl Workspace {
     /// Choose what Tab inserts: each file's own indentation, or one style
     /// everywhere.
     fn open_indentation(&mut self) {
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         let choices = vec![
             None,
             Some(Indent::Tabs),
@@ -839,7 +845,7 @@ impl Workspace {
 
     /// Choose how many columns a tab character spans in every view.
     fn open_tab_width(&mut self) {
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         let widths = vec![2, 4, 8];
         let current = pica::editing::tab_width();
         let entries = widths
@@ -867,9 +873,8 @@ impl Workspace {
         let mut choice = self.choice.take().expect("open picker");
         match choice.picker.handle(event, &mut self.clipboard) {
             ChoiceAction::Cancel => {
-                if let ChoiceMode::Theme { original, .. } = choice.mode {
-                    self.editor_mut().set_theme(original);
-                }
+                self.choice = Some(choice);
+                self.cancel_choice();
             }
             ChoiceAction::Accept(index) => match choice.mode {
                 ChoiceMode::Theme { themes, .. } => {
@@ -880,6 +885,7 @@ impl Workspace {
                 }
                 ChoiceMode::Recovery { mut found } => {
                     if index < found.len() {
+                        self.leave_for_the_text();
                         self.recover(found.swap_remove(index));
                     }
                 }
@@ -906,6 +912,7 @@ impl Workspace {
                     if let Some(number) = numbers.get(index)
                         && let Some(target) = self.tabs.iter().position(|tab| tab.number == *number)
                     {
+                        self.leave_for_the_text();
                         self.switch(target);
                     }
                 }
@@ -918,6 +925,7 @@ impl Workspace {
                         && self.editor().document.revision() == revision
                     {
                         if let Some(&offset) = offsets.get(index) {
+                            self.leave_for_the_text();
                             self.editor_mut().jump_to_source(offset);
                         }
                     } else {
@@ -1018,36 +1026,6 @@ impl Workspace {
         }
     }
 
-    /// In front of the text, whatever list or field is open: Ctrl+Q quits,
-    /// and a key that opens another list opens it in this one's place.
-    /// Returns whether the key was one of those.
-    fn key_leaves_the_list(&mut self, key: &KeyEvent) -> bool {
-        let picker = self.files.picker.is_some();
-        let list = self.choice.is_some() || self.palette.is_some() || picker;
-        if !list && !(self.editor().saving_as() && self.pending.is_none()) {
-            return false;
-        }
-        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let quit = key.code == KeyCode::Char('q');
-        let files = matches!(key.code, KeyCode::Char('p' | 'o')) && !shift;
-        let text = key.code == KeyCode::Char('f') && shift;
-        if !(quit || ((files || text) && !picker)) {
-            return false;
-        }
-        // Esc puts back what the list was previewing, such as a theme.
-        self.send(KeyCode::Esc, KeyModifiers::NONE);
-        self.palette = None;
-        // A Ctrl+Q the user gave another job only closes the list.
-        if quit && (self.synthetic || self.bindings.lookup(key).is_none()) {
-            self.request(Intent::Quit);
-        } else if files {
-            self.open_files();
-        } else if text {
-            self.open_text_search();
-        }
-        true
-    }
-
     /// Whether the user's own keys count now: wherever commands are
     /// available, so not in the palette, pickers or prompts.
     fn takes_bindings(&self) -> bool {
@@ -1057,6 +1035,7 @@ impl Workspace {
             && self.files.picker.is_none()
             && self.pending.is_none()
             && self.offer.is_none()
+            && !self.editor().helping()
             && self.editor().workspace_commands_allowed()
     }
 
@@ -1065,10 +1044,15 @@ impl Workspace {
             Event::Key(key) => Event::Key(keys::normalized(key)),
             event => event,
         };
+        let global = match &event {
+            Event::Key(key) if self.in_front() => self.global(key),
+            _ => None,
+        };
         // Past this point no key is held with Cmd, except one the user bound:
         // it has become the key that does its job, or it does nothing.
         if let Event::Key(key) = &event
             && keys::commanded(key)
+            && global.is_none()
             && !(self.takes_bindings() && self.bindings.lookup(key).is_some())
         {
             if key.kind != KeyEventKind::Release
@@ -1127,10 +1111,12 @@ impl Workspace {
         if matches!(event, Event::Mouse(_)) && !self.layout_valid {
             return;
         }
-        if let Event::Key(key) = &event
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-            && self.key_leaves_the_list(key)
-        {
+        if let Some(global) = global {
+            self.go(global);
+            return;
+        }
+        if self.editor().helping() && !matches!(event, Event::Resize(..)) {
+            self.forward(event);
             return;
         }
         if self.choice.is_some() {
@@ -1140,9 +1126,10 @@ impl Workspace {
         if let Some(palette) = &mut self.palette {
             match palette.handle(event, &mut self.clipboard) {
                 PaletteAction::Close => self.palette = None,
-                PaletteAction::Command(command) => self.run_command(command),
+                PaletteAction::Command(command) => self.choose(command),
                 PaletteAction::Line(line, column) => {
                     self.palette = None;
+                    self.leave_for_the_text();
                     self.editor_mut().go_to(line, column);
                 }
                 PaletteAction::Notice(notice) => self.editor_mut().inform(notice),
@@ -1305,12 +1292,7 @@ impl Workspace {
                         self.open_text_search();
                         return;
                     }
-                    // What is in front closes first: the help sheet, then
-                    // the tab. pica quits after the last one.
-                    KeyCode::Char('w') if ctrl && self.editor().has_modal() => {
-                        self.send(KeyCode::Esc, KeyModifiers::NONE);
-                        return;
-                    }
+                    // pica quits after the last tab.
                     KeyCode::Char('w') if ctrl => {
                         self.request(Intent::Close);
                         return;
@@ -1331,8 +1313,7 @@ impl Workspace {
                         self.toggle_wrap();
                         return;
                     }
-                    // Not from behind the help sheet, which covers the link.
-                    KeyCode::Char('l' | 'L') if alt && !ctrl && !self.editor().has_modal() => {
+                    KeyCode::Char('l' | 'L') if alt && !ctrl => {
                         self.open_link_at_caret();
                         return;
                     }
@@ -1546,6 +1527,8 @@ impl Workspace {
         self.area = area;
         self.layout_valid = true;
         if self.draw_picker(frame) {
+            self.draw_front(frame);
+            crate::theme::settle(frame.buffer_mut());
             return;
         }
         let sidebar_visible = self.update_outline();
@@ -1628,12 +1611,7 @@ impl Workspace {
         }
         self.draw_offer(frame);
         self.editor().message_drawn();
-        if let Some(palette) = &mut self.palette {
-            palette.draw(frame);
-        }
-        if let Some(choice) = &mut self.choice {
-            choice.picker.draw(frame);
-        }
+        self.draw_front(frame);
         crate::theme::settle(frame.buffer_mut());
     }
 }
@@ -2781,8 +2759,11 @@ mod tests {
         assert!(app.editor().saving_as());
         assert_eq!(std::fs::read_to_string(existing).unwrap(), "first");
         assert_eq!(app.editor().document.text(), "second");
+        // The command list opens over it, and Esc comes back to it.
         key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
-        assert!(app.palette.is_none());
+        assert!(app.palette.is_some());
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.palette.is_none() && app.editor().saving_as());
     }
 
     #[test]
@@ -2920,10 +2901,10 @@ mod tests {
         assert!(text.contains("╭ Help "));
         assert!(app.sidebar.hits.is_empty());
         assert!(app.tab_hits.is_empty());
+        // A click beside the sheet puts it away, and does nothing else.
         click_rect(&mut app, target);
         assert_eq!(app.editor().document.selection().head, 0);
-        assert!(app.editor().has_modal());
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.editor().has_modal());
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         let text = crate::simulation::snapshot(&mut app, 120, 36).unwrap();
         assert!(text.contains("Save as") && text.contains("Tab completes names."));

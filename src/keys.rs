@@ -89,15 +89,13 @@ pub fn word(key: &KeyEvent) -> Option<bool> {
     }
 }
 
-/// Whether a key closes the list in front, as Esc does: Ctrl+W, and the keys
-/// that open the command list, so that pressing one twice changes nothing.
+/// Whether a key closes the list in front: Esc and Ctrl+W, and no other. A
+/// key that opened a list does not close it when pressed again, or what is
+/// typed next would land in the text behind it.
 pub fn closes_list(key: &KeyEvent) -> bool {
-    let control = key.modifiers.contains(KeyModifiers::CONTROL);
-    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match key.code {
         KeyCode::Esc => true,
-        KeyCode::Char('w' | 'e') => control,
-        KeyCode::Char('p') => control && shift,
+        KeyCode::Char('w') => key.modifiers.contains(KeyModifiers::CONTROL),
         _ => false,
     }
 }
