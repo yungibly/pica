@@ -48,10 +48,13 @@ const AFTER: usize = 360;
 /// files listed first, which matter most, are soon done.
 const BATCH: usize = 16;
 const THREADS: usize = 4;
-/// Threads left behind on a disk that does not answer, before no more start.
+/// Threads there may be at once, with those of earlier searches that are still
+/// inside a slow read. A search that finds no room waits for them to end.
 const MAX_THREADS: usize = 16;
 /// How long the results of the query before may stay on screen.
 const HOLD: Duration = Duration::from_millis(150);
+/// A search with nothing to show for this long says that it is still going.
+const SLOW: Duration = Duration::from_millis(500);
 /// How long results wait for those of a file listed before them.
 const PATIENCE: Duration = Duration::from_secs(2);
 
@@ -171,11 +174,13 @@ impl Hit {
 
 pub struct TextSearch {
     job: Option<Arc<Job>>,
-    /// No thread could be started for `job` yet.
-    waiting: bool,
+    /// Threads `job` is still to get, and whether it has had any.
+    owed: usize,
+    begun: bool,
     results: Results,
     /// `results` belong to the search before.
     stale: bool,
+    slow: bool,
     started: Instant,
     /// The batch whose results come next, and since when it is awaited.
     next: usize,
@@ -188,9 +193,11 @@ impl TextSearch {
     pub fn new() -> Self {
         Self {
             job: None,
-            waiting: false,
+            owed: 0,
+            begun: false,
             results: Results::default(),
             stale: false,
+            slow: false,
             started: Instant::now(),
             next: 0,
             awaited: Instant::now(),
@@ -211,35 +218,39 @@ impl TextSearch {
             lines: AtomicUsize::new(0),
             found: Mutex::new(Found::default()),
         });
-        self.waiting = !self.employ(&job);
+        self.owed =
+            thread::available_parallelism().map_or(THREADS, |cores| cores.get().min(THREADS));
+        self.begun = false;
+        self.employ(&job);
         self.job = Some(job);
         self.stale = !self.results.files.is_empty() || self.results.more;
+        self.slow = false;
         self.started = Instant::now();
         self.next = 0;
         self.awaited = self.started;
     }
 
-    /// Put threads to work, unless those of earlier searches are still
-    /// ending and leave no room. Whether any started.
-    fn employ(&self, job: &Arc<Job>) -> bool {
+    /// Put the threads it is owed to work on `job`, as far as those of earlier
+    /// searches leave room. The rest are tried for again at the next `tick`.
+    fn employ(&mut self, job: &Arc<Job>) {
         let running = Arc::strong_count(&self.threads) - 1;
-        let wanted = thread::available_parallelism()
-            .map_or(THREADS, |cores| cores.get().min(THREADS))
-            .min(MAX_THREADS.saturating_sub(running));
-        let mut started = false;
-        for _ in 0..wanted {
+        for _ in 0..self.owed.min(MAX_THREADS.saturating_sub(running)) {
             locked(&job.found).running += 1;
             let worker = Worker {
                 job: job.clone(),
                 _counted: self.threads.clone(),
             };
             // A closure that never runs is dropped, and counted as ended.
-            started |= thread::Builder::new()
+            let started = thread::Builder::new()
                 .name("text search".into())
                 .spawn(move || worker.job.run())
                 .is_ok();
+            self.owed -= usize::from(started);
+            if started && !self.begun {
+                self.begun = true;
+                self.awaited = Instant::now();
+            }
         }
-        started
     }
 
     /// End the search and forget what it found.
@@ -247,6 +258,7 @@ impl TextSearch {
         self.abandon();
         self.results = Results::default();
         self.stale = false;
+        self.slow = false;
     }
 
     /// Whether the search is still running.
@@ -258,25 +270,24 @@ impl TextSearch {
         self.stale
     }
 
+    /// Whether the search has run for a while and found nothing yet.
+    pub fn slow(&self) -> bool {
+        self.slow
+    }
+
     pub fn results(&self) -> &Results {
         &self.results
     }
 
     pub fn tick(&mut self) -> bool {
-        let Some(job) = &self.job else {
+        let Some(job) = self.job.clone() else {
             return false;
         };
-        if self.waiting {
-            self.waiting = !self.employ(job);
-        }
         let mut arrived = Vec::new();
         let mut found = locked(&job.found);
-        if self.waiting && self.started.elapsed() >= PATIENCE {
-            // Every thread hangs on a disk that does not answer.
-            self.waiting = false;
-            found.more = true;
-        }
-        let done = found.running == 0 && !self.waiting;
+        // Before its first thread a search has not looked anywhere: that is
+        // no end, however long it takes, and never "nothing found".
+        let done = self.begun && found.running == 0;
         while let Some(batch) = found.batches.first_entry() {
             // Results wait for those listed before them, unless that file
             // sits on a disk that does not answer. Late ones go to the end.
@@ -301,7 +312,12 @@ impl TextSearch {
         if done {
             self.results.more = more;
             self.job = None;
+        } else if self.owed > 0 {
+            self.employ(&job);
         }
+        let slow = !done && self.results.files.is_empty() && self.started.elapsed() >= SLOW;
+        changed |= slow != self.slow;
+        self.slow = slow;
         changed
     }
 
