@@ -219,8 +219,10 @@ impl Picker {
                 self.draw_file_row(frame, line, row, now);
             }
         }
-        if rows == 0 && self.complete() {
+        let slow = self.mode == Mode::Text && self.text.slow();
+        if rows == 0 && (slow || self.complete()) {
             let text = match self.mode {
+                Mode::Text if slow => "Searching…",
                 Mode::Text if self.query.text().is_empty() => "",
                 Mode::Text => "Nothing found",
                 Mode::Files if self.wanted.is_empty() => "No files here",
