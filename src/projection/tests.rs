@@ -427,24 +427,29 @@ fn tables_render_as_aligned_grids_that_map_cells_to_source() {
     let text = "intro\n\n| a | bb |\n| :- | -: |\n| xyz | 1 |\n\nafter\n";
     let p = project(text, 0, 80, true);
     let rows: Vec<_> = p.rows.iter().map(row_text).collect();
-    let top = rows.iter().position(|r| r == "╭─────┬────╮").unwrap();
-    assert_eq!(rows[top + 1], "│ a   │ bb │");
-    assert_eq!(rows[top + 2], "├─────┼────┤");
-    assert_eq!(rows[top + 3], "│ xyz │  1 │");
-    assert_eq!(rows[top + 4], "╰─────┴────╯");
-    assert!(!p.rows[top].navigable && !p.rows[top + 4].navigable);
-    assert_eq!(p.rows[top + 1].line, Some(3));
-    assert_eq!(p.rows[top + 2].line, Some(4));
-    assert_eq!(p.rows[top + 3].line, Some(5));
-    assert_eq!(p.rows[top + 6].line, Some(7));
+    let top = rows.iter().position(|r| r == "a    bb").unwrap();
+    assert_eq!(rows[top + 1], "───  ──");
+    assert_eq!(rows[top + 2], "xyz   1");
+    assert_eq!(rows[top + 3], "");
+    assert_eq!(rows[top + 4], "after");
+    // The header and rows can take the caret; the rule under it cannot.
+    assert!(p.rows[top].navigable && !p.rows[top + 1].navigable);
+    assert_eq!(p.rows[top].line, Some(3));
+    assert_eq!(p.rows[top + 1].line, Some(4));
+    assert_eq!(p.rows[top + 2].line, Some(5));
+    assert_eq!(p.rows[top + 4].line, Some(7));
+    let colors = crate::theme::palette();
+    assert_eq!(p.rows[top].glyphs[0].style.fg, Some(colors.muted));
+    assert_eq!(p.rows[top + 1].glyphs[0].style.fg, Some(colors.faint));
     let xyz = text.find("xyz").unwrap();
     let (row, col) = p.cursor(xyz);
-    assert_eq!((row, col), (top + 3, 2));
+    assert_eq!((row, col), (top + 2, 0));
     assert_eq!(p.hit(row, col).offset, xyz);
-    // Borders and padding answer with neighbouring source, never a new offset.
-    assert_eq!(p.hit(top + 3, 0).offset, text.find("| xyz").unwrap());
-    assert_eq!(p.navigable_row(top - 1, 1), top + 1);
-    assert_eq!(p.navigable_row(top + 3, 1), top + 5);
+    // Gaps and padding answer with neighbouring source, never a new offset.
+    assert_eq!(p.hit(top + 2, 3).offset, xyz + 3);
+    assert_eq!(p.hit(top + 2, 5).offset, text.find("1 |").unwrap());
+    assert_eq!(p.navigable_row(top, 1), top + 2);
+    assert_eq!(p.navigable_row(top + 2, -1), top);
     // With the caret inside, the table is ordinary editable source.
     let open = project(text, xyz, 80, true);
     assert!(display(&open).contains("| xyz | 1 |"));
@@ -456,8 +461,9 @@ fn narrow_tables_wrap_cells_inside_fitted_columns_or_stay_source() {
         "x\n\n| name | description |\n| --- | --- |\n| a | a long description that cannot fit |\n";
     let p = project(text, 0, 30, true);
     let rows: Vec<_> = p.rows.iter().map(row_text).collect();
-    let first = rows.iter().position(|r| r.starts_with("│ a")).unwrap();
-    assert!(rows[first + 1].starts_with("│      │"), "{rows:#?}");
+    let first = rows.iter().position(|r| r.starts_with("a  ")).unwrap();
+    assert!(rows[first].starts_with("a     a long"), "{rows:#?}");
+    assert!(rows[first + 1].starts_with("      "), "{rows:#?}");
     for row in &p.rows {
         for glyph in &row.glyphs {
             assert!(glyph.column + glyph.width < 30, "{rows:#?}");
@@ -472,57 +478,52 @@ fn narrow_tables_wrap_cells_inside_fitted_columns_or_stay_source() {
         .collect();
     assert!(words.contains("fit"));
     // Too narrow for a grid: source stays visible and editable.
-    assert!(display(&project(text, 0, 12, true)).contains("| a |"));
+    assert!(display(&project(text, 0, 8, true)).contains("| a |"));
 }
 
 #[test]
-fn headerless_tables_drop_the_empty_header_and_rule_wrapped_rows() {
+fn headerless_tables_drop_the_empty_header_and_space_wrapped_rows() {
     let text = "intro\n\n| | |\n|---|---|\n| Source | 3,554 lines |\n| Engine | `Player.tsx` is long, with refs (`blockedRef`, `failedRef`) |\n| Usage | zero |\n\nafter\n";
     let p = project(text, 0, 40, true);
     let rows: Vec<_> = p.rows.iter().map(row_text).collect();
-    let top = rows.iter().position(|r| r.starts_with('╭')).unwrap();
-    let bottom = rows.iter().position(|r| r.starts_with('╰')).unwrap();
-    let table = &rows[top..=bottom];
-    assert!(
-        table[1].starts_with("│ Source │ 3,554 lines "),
-        "{table:#?}"
-    );
-    // The engine row wraps, so a rule closes every row but the last.
-    let rules: Vec<_> = (top..=bottom)
-        .filter(|row| rows[*row].starts_with('├'))
-        .collect();
-    assert_eq!(rules.len(), 2, "{table:#?}");
-    for rule in &rules {
-        assert!(!p.rows[*rule].navigable);
-        assert_eq!(p.rows[*rule].line, None);
+    let top = rows
+        .iter()
+        .position(|r| r.starts_with("Source  3,554 lines"))
+        .unwrap();
+    let last = rows
+        .iter()
+        .position(|r| r.starts_with("Usage   zero"))
+        .unwrap();
+    let table = &rows[top..=last];
+    // The engine row wraps, so a blank row closes every row but the last.
+    let blanks: Vec<_> = (top..=last).filter(|row| rows[*row].is_empty()).collect();
+    assert_eq!(blanks.len(), 2, "{table:#?}");
+    for blank in &blanks {
+        assert!(!p.rows[*blank].navigable);
+        assert_eq!(p.rows[*blank].line, None);
     }
-    assert!(rows[rules[0] + 1].starts_with("│ Engine │"), "{table:#?}");
-    assert!(
-        rows[rules[1] + 1].starts_with("│ Usage  │ zero "),
-        "{table:#?}"
-    );
-    assert_eq!(rules[1] + 2, bottom);
+    assert_eq!(blanks[0], top + 1);
+    assert!(rows[blanks[0] + 1].starts_with("Engine  "), "{table:#?}");
+    assert_eq!(blanks[1] + 1, last);
     // Code keeps its padding and punctuation on the same line.
     for row in table {
-        let cell = row.split('│').nth(2).unwrap_or("").trim();
+        let cell = row.get(8..).unwrap_or("").trim();
         assert!(
             !cell.starts_with([',', ')']) && !cell.ends_with('('),
             "{table:#?}"
         );
     }
     // Source lines still count the hidden header and delimiter.
-    assert_eq!(p.rows[top + 1].line, Some(5));
-    assert_eq!(p.rows[rules[0] + 1].line, Some(6));
-    assert_eq!(p.rows[rules[1] + 1].line, Some(7));
-    assert_eq!(rows[bottom + 2], "after");
-    assert_eq!(p.rows[bottom + 2].line, Some(9));
+    assert_eq!(p.rows[top].line, Some(5));
+    assert_eq!(p.rows[blanks[0] + 1].line, Some(6));
+    assert_eq!(p.rows[last].line, Some(7));
+    assert_eq!(rows[last + 2], "after");
+    assert_eq!(p.rows[last + 2].line, Some(9));
     let source = text.find("Source").unwrap();
-    assert_eq!(p.cursor(source), (top + 1, 2));
-    assert_eq!(p.hit(top + 1, 2).offset, source);
-    assert_eq!(p.navigable_row(top - 1, 1), top + 1);
-    assert_eq!(p.navigable_row(rules[0] - 1, 1), rules[0] + 1);
-    // Clicking the top border reveals the table from its first line.
-    assert_eq!(p.hit(top, 3).offset, text.find("| |").unwrap());
+    assert_eq!(p.cursor(source), (top, 0));
+    assert_eq!(p.hit(top, 0).offset, source);
+    assert_eq!(p.navigable_row(top, 1), blanks[0] + 1);
+    assert_eq!(p.navigable_row(last, -1), blanks[1] - 1);
 }
 
 #[test]
@@ -530,18 +531,20 @@ fn lone_headers_and_aligned_wrapped_cells_keep_tidy_edges() {
     let text = "x\n\n| Only header |\n| --- |\n\n| n | d |\n| --- | ---: |\n| a | one two three four five six seven |\n\nend\n";
     let p = project(text, 0, 24, true);
     let rows: Vec<_> = p.rows.iter().map(row_text).collect();
-    let top = rows.iter().position(|r| r.starts_with('╭')).unwrap();
-    assert_eq!(rows[top + 1], "│ Only header │");
-    assert!(rows[top + 2].starts_with('╰'), "{rows:#?}");
+    // Nothing follows a lone header, so no rule does either.
+    let top = rows.iter().position(|r| r == "Only header").unwrap();
+    assert_eq!(rows[top + 1], "");
     // Right-aligned lines end at the column edge, not a space before it.
-    let second = rows.iter().rposition(|r| r.starts_with('╭')).unwrap();
-    let cells: Vec<_> = rows[second + 3..]
+    let rule = rows.iter().position(|r| r.starts_with('─')).unwrap();
+    let edge = UnicodeWidthStr::width(rows[rule].as_str());
+    let cells: Vec<_> = rows[rule + 1..]
         .iter()
-        .take_while(|r| r.starts_with('│'))
+        .take_while(|r| !r.is_empty())
         .collect();
     assert!(cells.len() > 1, "{rows:#?}");
     for row in cells {
-        assert!(row.ends_with(" │") && !row.ends_with("  │"), "{rows:#?}");
+        assert_eq!(row.len(), edge, "{rows:#?}");
+        assert!(!row.ends_with(' '), "{rows:#?}");
     }
     let end = rows.iter().position(|r| r == "end").unwrap();
     assert_eq!(p.rows[end].line, Some(10));

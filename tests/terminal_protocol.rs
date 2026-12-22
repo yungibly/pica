@@ -535,17 +535,15 @@ fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     });
     // Frames are sent as differences, so a word drawn over the path misses
     // any letter the temporary folder's name already put there. The answers
-    // are drawn on a row that was blank, and so arrive whole.
+    // are drawn on a row that was blank, and so arrive a word at a time.
     session.send(b"ta\t\r");
     session.until("question before replacing", |s| {
-        count(&s.transcript, b"Choose another name") > 0
+        count(&s.transcript, b"another") > 0
     });
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs\n");
     // N returns to the path without touching the file; Enter asks again.
     session.send(b"n\r");
-    session.until("second question", |s| {
-        count(&s.transcript, b"Choose another name") > 1
-    });
+    session.until("second question", |s| count(&s.transcript, b"another") > 1);
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs\n");
     session.send(b"y");
     session.until("replaced file", |_| {

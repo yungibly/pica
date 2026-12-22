@@ -6,13 +6,15 @@ use std::{cell::Cell, sync::OnceLock};
 mod data;
 use data::BUILTINS;
 
-mod chrome;
-pub use chrome::ChromePalette;
+mod roles;
+pub use roles::{BAR, accent, dim, faint, field_selection, found, picked, row, settle};
+#[allow(unused_imports)] // For the picker.
+pub use roles::{matched, recent};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     /// The terminal's own foreground, background, and ANSI colors, with
-    /// reverse video for selections and bars, as nano draws them.
+    /// reverse video for selected text.
     #[default]
     Terminal,
     Dark,
@@ -38,44 +40,17 @@ pub fn current_theme() -> Theme {
     THEME.get()
 }
 
-/// A readable text/background pair; consumers need not infer contrast by
-/// reversing or reusing an unrelated accent color.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ColorPair {
-    pub foreground: Color,
-    pub background: Color,
-    /// Drawn in reverse video: the terminal theme's highlighted surfaces.
-    pub reverse: bool,
-}
-
-impl ColorPair {
-    pub fn style(self) -> Style {
-        let style = Style::default().fg(self.foreground).bg(self.background);
-        if self.reverse {
-            style.add_modifier(ratatui::style::Modifier::REVERSED)
-        } else {
-            style
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub background: Color,
     pub foreground: Color,
     pub muted: Color,
-    pub chrome: Color,
-    pub chrome_text: Color,
-    pub chrome_muted: Color,
-    pub active: Color,
-    pub field: Color,
     pub accent: Color,
     pub heading: Color,
     pub link: Color,
     pub code: Color,
     pub code_background: Color,
     pub quote: Color,
-    pub border: Color,
     pub warning: Color,
     pub search: Color,
     pub search_text: Color,
@@ -87,6 +62,14 @@ pub struct Palette {
     pub selection_text: Color,
     /// A barely lifted surface for the caret's line in code and source views.
     pub cursorline: Color,
+    /// The faint surface of the selected row in a list; the page's own color
+    /// where the theme has none. Text, `muted`, `accent`, `matched`, and
+    /// `recent` all read on it. See `row`.
+    pub row: Color,
+    /// Ink of a match inside a line listed as a search result.
+    pub matched: Color,
+    /// Ink of a recent file's age.
+    pub recent: Color,
     /// Quiet structural ink for rules, table grids, and indent guides.
     pub faint: Color,
     pub list_marker: Color,
@@ -137,26 +120,20 @@ static SAGE_PALETTES: OnceLock<[Palette; 2]> = OnceLock::new();
 /// The terminal's default colors plus its ANSI palette. Surfaces stay the
 /// terminal background (`Reset`), so the editor looks like the terminal it
 /// runs in, light or dark. Ink avoids blue and yellow, which common default
-/// palettes render unreadably on dark and light backgrounds; bars,
-/// selections, and highlighted rows use reverse video (see `highlight`).
+/// palettes render unreadably on dark and light backgrounds; selected text
+/// is drawn in reverse video (see `selected`).
 fn terminal_palette() -> Palette {
     use Color::{Cyan, DarkGray, Green, Magenta, Red, Reset, Yellow};
     Palette {
         background: Reset,
         foreground: Reset,
         muted: DarkGray,
-        chrome: Reset,
-        chrome_text: Reset,
-        chrome_muted: DarkGray,
-        active: Reset,
-        field: Reset,
-        accent: Cyan,
+        accent: Magenta,
         heading: Magenta,
         link: Cyan,
         code: Green,
         code_background: Reset,
         quote: DarkGray,
-        border: DarkGray,
         warning: Red,
         search: Yellow,
         search_text: Color::Black,
@@ -165,9 +142,12 @@ fn terminal_palette() -> Palette {
         selection: Reset,
         selection_text: Reset,
         cursorline: Reset,
+        row: Reset,
+        matched: Magenta,
+        recent: Green,
         faint: DarkGray,
         list_marker: Cyan,
-        unsaved: Cyan,
+        unsaved: Magenta,
         callouts: [Cyan, Green, Magenta, Red, Red],
         syntax: Syntax {
             comment: DarkGray,
@@ -198,18 +178,12 @@ fn sage_palettes() -> [Palette; 2] {
             background: dark,
             foreground: Color::Rgb(220, 224, 213),
             muted: Color::Rgb(157, 169, 158),
-            chrome: Color::Rgb(35, 43, 38),
-            chrome_text: Color::Rgb(224, 229, 218),
-            chrome_muted: Color::Rgb(165, 181, 167),
-            active: Color::Rgb(53, 69, 56),
-            field: Color::Rgb(22, 28, 24),
             accent: Color::Rgb(174, 204, 160),
             heading: Color::Rgb(193, 215, 172),
             link: Color::Rgb(150, 199, 181),
             code: Color::Rgb(222, 196, 155),
             code_background: Color::Rgb(38, 43, 38),
             quote: Color::Rgb(164, 181, 159),
-            border: Color::Rgb(74, 88, 75),
             warning: Color::Rgb(243, 193, 130),
             search: Color::Rgb(68, 80, 61),
             search_text: Color::Rgb(239, 237, 213),
@@ -218,6 +192,9 @@ fn sage_palettes() -> [Palette; 2] {
             selection: Color::Rgb(56, 74, 60),
             selection_text: Color::Rgb(232, 236, 225),
             cursorline: Color::Rgb(35, 41, 38),
+            row: Color::Rgb(43, 54, 47),
+            matched: Color::Rgb(230, 192, 123),
+            recent: Color::Rgb(171, 210, 145),
             faint: Color::Rgb(78, 92, 81),
             list_marker: Color::Rgb(142, 200, 185),
             unsaved: Color::Rgb(230, 192, 123),
@@ -249,27 +226,24 @@ fn sage_palettes() -> [Palette; 2] {
         Palette {
             background: light,
             foreground: Color::Rgb(53, 62, 49),
-            muted: Color::Rgb(105, 115, 97),
-            chrome: Color::Rgb(233, 237, 223),
-            chrome_text: Color::Rgb(52, 65, 48),
-            chrome_muted: Color::Rgb(94, 110, 86),
-            active: Color::Rgb(210, 222, 197),
-            field: Color::Rgb(250, 249, 242),
+            muted: Color::Rgb(92, 102, 85),
             accent: Color::Rgb(64, 102, 53),
             heading: Color::Rgb(63, 91, 46),
             link: Color::Rgb(50, 104, 86),
             code: Color::Rgb(118, 81, 41),
             code_background: Color::Rgb(235, 233, 219),
             quote: Color::Rgb(99, 117, 82),
-            border: Color::Rgb(186, 199, 171),
             warning: Color::Rgb(138, 69, 25),
-            search: Color::Rgb(220, 227, 190),
-            search_text: Color::Rgb(53, 65, 35),
-            search_active: Color::Rgb(148, 178, 115),
-            search_active_text: Color::Rgb(24, 41, 16),
+            search: Color::Rgb(240, 229, 188),
+            search_text: Color::Rgb(53, 62, 49),
+            search_active: Color::Rgb(226, 184, 92),
+            search_active_text: Color::Rgb(42, 34, 10),
             selection: Color::Rgb(214, 226, 196),
             selection_text: Color::Rgb(40, 48, 36),
             cursorline: Color::Rgb(240, 238, 227),
+            row: Color::Rgb(231, 234, 217),
+            matched: Color::Rgb(126, 82, 12),
+            recent: Color::Rgb(66, 104, 36),
             faint: Color::Rgb(172, 181, 160),
             list_marker: Color::Rgb(33, 102, 88),
             unsaved: Color::Rgb(158, 100, 12),
@@ -383,11 +357,6 @@ impl Theme {
             },
         };
         contrast(Color::Rgb(255, 255, 255), background) >= contrast(Color::Rgb(0, 0, 0), background)
-    }
-
-    /// Explicit contrast-safe colors for tabs, sidebar, and status segments.
-    pub fn chrome_palette(self) -> ChromePalette {
-        chrome::for_theme(self)
     }
 
     pub fn palette(self) -> Palette {
@@ -514,14 +483,12 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
     let text = ink(background);
     let foreground = readable(rgb(theme.foreground), &[background], text);
     let ansi = theme.ansi.map(rgb);
-    let chrome = surface(background, foreground, 60, text);
-    let active = surface(background, ansi[4], 240, text);
     let code_background = surface(background, foreground, 35, text);
+    let row = row_surface(background, foreground, ansi[4]);
+    // Matches are the theme's yellow: a tint of it, and solid for the
+    // current one.
     let search = surface(background, ansi[3], 180, text);
-    let mut search_active = rgb(theme.selection_background);
-    if contrast(search_active, background) < 1.4 || contrast(search_active, search) < 1.25 {
-        search_active = ansi[3];
-    }
+    let mut search_active = readable_at(ansi[3], &[background], text, 1.6);
     if contrast(search_active, search) < 1.25 {
         search_active = text;
     }
@@ -540,31 +507,32 @@ fn derive_palette(theme: &BuiltinTheme) -> Palette {
     Palette {
         background,
         foreground,
-        muted: readable(mix(foreground, background, 400), &[background], text),
-        chrome,
-        chrome_text: readable(foreground, &[chrome, background, active], text),
-        chrome_muted: readable(mix(foreground, chrome, 350), &[chrome, active], text),
-        active,
-        field: background,
-        accent: readable(ansi[4], &[chrome, active, background], text),
+        muted: readable(mix(foreground, background, 400), &[background, row], text),
+        accent: readable(ansi[4], &[background, row], text),
         heading: readable(ansi[4], &[background], text),
         link: readable(ansi[6], &[background], text),
         code: readable(ansi[3], &[code_background, background], text),
         code_background,
         quote: readable(mix(ansi[8], foreground, 450), &[background], text),
-        border: mix(foreground, chrome, 600),
-        warning: readable(ansi[1], &[chrome, background], text),
+        warning: readable(ansi[1], &[background], text),
         search,
         search_text: readable(foreground, &[search], text),
         search_active,
-        search_active_text: readable(
-            rgb(theme.selection_foreground),
-            &[search_active],
-            ink(search_active),
-        ),
+        search_active_text: readable(background, &[search_active], ink(search_active)),
         selection,
-        selection_text: readable(foreground, &[selection], ink(selection)),
+        selection_text: readable(
+            if selection == rgb(theme.selection_background) {
+                rgb(theme.selection_foreground)
+            } else {
+                foreground
+            },
+            &[selection],
+            ink(selection),
+        ),
         cursorline: cursorline(background, foreground),
+        row,
+        matched: readable(ansi[3], &[background, row], text),
+        recent: readable(ansi[2], &[background, row], text),
         faint: readable_at(mix(foreground, background, 700), &[background], text, 1.8),
         list_marker: readable(ansi[6], &[background], text),
         unsaved: readable_at(ansi[3], &[background], text, 3.0),
@@ -630,8 +598,20 @@ fn cursorline(background: Color, foreground: Color) -> Color {
         .unwrap_or(background)
 }
 
-pub fn chrome_palette() -> ChromePalette {
-    current_theme().chrome_palette()
+/// A faint, slightly tinted surface that stands out a little more than the
+/// caret's line and still keeps body text readable. Where a lift toward the
+/// text would not, the surface goes the other way.
+fn row_surface(background: Color, foreground: Color, tint: Color) -> Color {
+    let tint = mix(foreground, tint, 400);
+    let away = ink(foreground);
+    [130, 100, 75, 50]
+        .into_iter()
+        .map(|amount| mix(background, tint, amount))
+        .chain([150, 300, 450].map(|amount| mix(background, away, amount)))
+        .find(|candidate| {
+            contrast(*candidate, background) >= 1.08 && contrast(foreground, *candidate) >= 4.5
+        })
+        .unwrap_or_else(|| cursorline(background, foreground))
 }
 
 pub fn palette() -> Palette {
@@ -664,16 +644,6 @@ pub fn reversed(style: Style) -> Style {
         .add_modifier(ratatui::style::Modifier::REVERSED)
 }
 
-/// A highlighted surface: `color` on explicit-color themes, reverse video
-/// on the terminal theme, whose surfaces are the terminal's own background.
-pub fn highlight(style: Style, color: Color) -> Style {
-    if current_theme().is_rgb() {
-        style.bg(color)
-    } else {
-        reversed(style)
-    }
-}
-
 pub fn document_style() -> Style {
     let colors = palette();
     Style::default().fg(colors.foreground).bg(colors.background)
@@ -694,12 +664,6 @@ mod tests {
                 ("link", p.link, p.background),
                 ("quote", p.quote, p.background),
                 ("code", p.code, p.code_background),
-                ("chrome", p.chrome_text, p.chrome),
-                ("chrome muted", p.chrome_muted, p.chrome),
-                ("field", p.chrome_text, p.field),
-                ("focus", p.accent, p.chrome),
-                ("active tab", p.accent, p.active),
-                ("warning", p.warning, p.chrome),
                 ("problem", p.warning, p.background),
                 ("match", p.search_text, p.search),
                 ("active match", p.search_active_text, p.search_active),
@@ -709,7 +673,6 @@ mod tests {
                 let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(contrast >= 4.5, "{theme:?} {name}: {contrast:.2}");
             }
-            assert_ne!(p.chrome, p.background);
             assert_ne!(p.search, p.search_active);
         }
     }
@@ -923,17 +886,7 @@ mod tests {
                 .add_modifier
                 .contains(ratatui::style::Modifier::REVERSED)
         );
-        let chrome = chrome_palette();
-        assert!(chrome.status.reverse && chrome.tab_active.reverse);
-        assert!(
-            chrome
-                .status
-                .style()
-                .add_modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-        );
         set_theme(Theme::Dark);
-        assert!(!chrome_palette().status.reverse);
         assert!(
             !selected_on_dark()
                 .add_modifier
