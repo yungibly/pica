@@ -15,6 +15,7 @@ mod picker;
 mod preview;
 mod projection;
 mod recovery;
+mod replacement;
 mod search;
 mod search_highlight;
 mod settings;
@@ -35,7 +36,7 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 fn main() {
     if let Err(error) = run() {
         // Not `eprintln`, which panics when the terminal is gone.
-        let _ = writeln!(io::stderr(), "pica: {error}");
+        let _ = writeln!(io::stderr(), "pica: {}", file_io::explain(&error));
         std::process::exit(1);
     }
 }

@@ -1,5 +1,6 @@
 use crate::{
     closing,
+    file_io::explain,
     terminal_colors::{Colors, Tally, truecolor},
     theme,
     workspace::Workspace as App,
@@ -165,15 +166,21 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     let result = edit(app, &mut terminal, &mut colors);
     if app.should_exit {
         let finished = app.finish_state();
+        drop(terminal);
         if colors.expected(Instant::now()) {
             // Those answers would land in the shell. The screen goes back
             // first, so that quitting looks as quick as it always is.
-            drop(terminal);
             guard.state.leave(&mut io::stdout());
             #[cfg(unix)]
             let _ = hear_out(&mut io::stdout());
         }
-        finished?;
+        drop(guard);
+        if let Err(error) = finished {
+            // Worth a word, but what the user came to do is done. A program
+            // that started pica to edit a file must not take it for failed.
+            let words = "A copy of unsaved text could not be removed";
+            let _ = writeln!(io::stderr(), "pica: {words} · {}", explain(&error));
+        }
         return Ok(true);
     }
     match result {

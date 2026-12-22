@@ -1,11 +1,15 @@
 //! Source-preserving local file I/O. Atomic replacement is not a cross-process lock.
+use crate::replacement::Replacement;
 use std::{
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
 };
+
+const APPEARED: &str = "A file with that name has appeared on disk";
+const REMOVED: &str = "The file was removed from disk";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalChange {
@@ -53,6 +57,7 @@ impl Fingerprint {
     }
 }
 
+#[derive(Clone)]
 pub struct FileState {
     /// The path as opened, which names the document. A symbolic link stays a
     /// link: saves replace the file it pointed to when it was opened.
@@ -328,7 +333,7 @@ impl FileState {
     /// keeping its metadata, and the link is left as it is.
     pub fn save(&mut self, text: &str) -> io::Result<()> {
         self.check_link()?;
-        self.check_baseline()?;
+        self.check_baseline(self.file_path())?;
         // A no-edit save must preserve both bytes and file metadata.
         if self.baseline.as_deref() == Some(text.as_bytes()) {
             return Ok(());
@@ -339,16 +344,7 @@ impl FileState {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let mut builder = tempfile::Builder::new();
-        // A replacement starts private, then takes the target's permissions.
-        // A new file gets the usual mode after the umask, like other editors.
-        #[cfg(unix)]
-        if metadata.is_none() {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o666));
-        }
-        // The error names the temporary file, which means nothing to anyone.
-        let mut temporary = builder.tempfile_in(parent).map_err(|error| {
+        let mut replacement = Replacement::new(parent, metadata.is_none()).map_err(|error| {
             let kind = error.kind();
             let reason = match kind {
                 io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
@@ -362,26 +358,37 @@ impl FileState {
             };
             io::Error::new(kind, reason)
         })?;
-        temporary.write_all(text.as_bytes())?;
+        replacement.write(text.as_bytes())?;
         if let Some(metadata) = metadata {
             #[cfg(unix)]
-            keep_owner(temporary.as_file(), &metadata)?;
+            keep_owner(replacement.file(), &metadata)?;
             #[cfg(target_os = "macos")]
-            keep_attributes(&target, temporary.as_file());
-            temporary
-                .as_file()
-                .set_permissions(metadata.permissions())?;
+            keep_attributes(&target, replacement.file());
+            replacement.file().set_permissions(metadata.permissions())?;
         }
-        temporary.as_file().sync_all()?;
+        replacement.file().sync_all()?;
         self.check_link()?;
-        self.check_baseline()?;
-        // Permissions and link type can change while the temporary file is
+        self.check_baseline(&target)?;
+        // Permissions and link type can change while the replacement is
         // written. Recheck them as well as bytes before replacing the target.
         writable_target_metadata(&target)?;
         if self.baseline.is_none() {
-            temporary.persist_noclobber(&target).map_err(|e| e.error)?;
+            replacement
+                .create(&target)
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::AlreadyExists => io::Error::other(APPEARED),
+                    _ => error,
+                })?;
         } else {
-            temporary.persist(&target).map_err(|e| e.error)?;
+            replacement
+                .replace(&target, |was| {
+                    self.check_baseline(was)?;
+                    writable_target_metadata(was).map(|_| ())
+                })
+                .map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound => io::Error::other(REMOVED),
+                    _ => error,
+                })?;
         }
         self.baseline = Some(Arc::from(text.as_bytes()));
         self.observed = None;
@@ -398,20 +405,21 @@ impl FileState {
         verify_link(&self.path, target)
     }
 
-    fn check_baseline(&self) -> io::Result<()> {
+    /// Whether `path` holds the accepted baseline.
+    fn check_baseline(&self, path: &Path) -> io::Result<()> {
         // A file may have grown arbitrarily since opening it. Compare a bounded
         // stream with the accepted baseline instead of allocating the new file.
-        let reason = match open_regular_file(self.file_path()) {
+        let reason = match open_regular_file(path) {
             Ok(file) => match &self.baseline {
                 Some(baseline) if matches_baseline(file, baseline)? => return Ok(()),
                 Some(_) => "The file changed on disk",
-                None => "A file with that name has appeared on disk",
+                None => APPEARED,
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if self.baseline.is_none() {
                     return Ok(());
                 }
-                "The file was removed from disk"
+                REMOVED
             }
             Err(error) => return Err(error),
         };
@@ -463,6 +471,8 @@ fn dangling_link_error() -> io::Error {
 fn size(bytes: usize) -> String {
     if bytes.is_multiple_of(1024 * 1024) {
         format!("{} MiB", bytes / (1024 * 1024))
+    } else if bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
     } else {
         format!("{bytes}-byte")
     }
@@ -669,17 +679,12 @@ fn sentence(kind: io::ErrorKind) -> Option<&'static str> {
 }
 
 /// What went wrong, for the status line: pica's own sentences as they are,
-/// and the system's without its error number.
+/// and the system's without its error number, or the path of a temporary file
+/// that comes after it.
 pub fn explain(error: &io::Error) -> String {
-    if error.raw_os_error().is_none() {
-        return error.to_string();
-    }
-    if let Some(sentence) = sentence(error.kind()) {
-        return sentence.to_owned();
-    }
     let text = error.to_string();
-    match text.rfind(" (os error ") {
-        Some(at) => text[..at].to_owned(),
+    match text.find(" (os error ") {
+        Some(at) => sentence(error.kind()).unwrap_or(&text[..at]).to_owned(),
         None => text,
     }
 }
@@ -706,6 +711,7 @@ fn keep_attributes(target: &Path, replacement: &fs::File) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn external_status_tracks_writes_removal_reappearance_and_nonregular_paths() {
@@ -1046,6 +1052,62 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// Agents write to a file whenever they like, also in the instant between
+    /// the last look at it and the save. Their version then stays.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_file_changed_at_the_very_moment_of_a_save_stays_as_it_was_left() {
+        use crate::replacement::tests::MEANWHILE;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let other = dir.path().join("other.md");
+        fs::write(&other, "other").unwrap();
+        type Act = fn(&Path);
+        let acts: [(Act, &str, Option<&str>); 5] = [
+            (
+                |path| fs::write(path, "theirs").unwrap(),
+                "The file changed on disk",
+                Some("theirs"),
+            ),
+            (
+                |path| fs::write(path, "").unwrap(),
+                "The file changed on disk",
+                Some(""),
+            ),
+            (
+                |path| {
+                    let new = path.with_file_name("new.md");
+                    fs::write(&new, "renamed").unwrap();
+                    fs::rename(new, path).unwrap();
+                },
+                "The file changed on disk",
+                Some("renamed"),
+            ),
+            (|path| fs::remove_file(path).unwrap(), REMOVED, None),
+            (
+                |path| {
+                    fs::remove_file(path).unwrap();
+                    std::os::unix::fs::symlink("other.md", path).unwrap();
+                },
+                "The file changed on disk",
+                Some("other"),
+            ),
+        ];
+        for (act, reason, left) in acts {
+            let _ = fs::remove_file(&path);
+            fs::write(&path, "base").unwrap();
+            let (_, mut file) = FileState::open(path.clone()).unwrap();
+            MEANWHILE.set(Some(Box::new(act)));
+            let error = file.save("local").unwrap_err();
+            assert_eq!(error.to_string(), reason);
+            assert_eq!(fs::read_to_string(&path).ok().as_deref(), left);
+            assert_eq!(file.baseline.as_deref(), Some(b"base".as_slice()));
+            let names = fs::read_dir(dir.path()).unwrap().count();
+            assert_eq!(names, 1 + usize::from(left.is_some()), "{left:?}");
+        }
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    }
+
     #[test]
     fn new_targets_refuse_overwrite_and_invalid_utf8_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
@@ -1158,6 +1220,11 @@ mod tests {
         // An unlisted error keeps the system's words and loses its number.
         let other = explain(&io::Error::from_raw_os_error(libc::EMLINK));
         assert!(!other.is_empty() && !other.contains("os error"), "{other}");
+        // Some errors come with the name of a temporary file, which means
+        // nothing to anyone.
+        let full = "No space left on device (os error 28) at path \"/notes/.tmpAb3\"";
+        let full = io::Error::new(io::ErrorKind::StorageFull, full);
+        assert_eq!(explain(&full), "The disk is full");
         // pica's own sentences pass through untouched.
         let own = io::Error::new(io::ErrorKind::PermissionDenied, "The file is read-only");
         assert_eq!(explain(&own), "The file is read-only");

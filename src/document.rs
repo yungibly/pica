@@ -1168,6 +1168,12 @@ impl Document {
         self.saved_text.clone_from(&self.state.text);
         self.has_saved_baseline = true;
     }
+    /// As `mark_saved`, for a save that took a while: `text` is what the
+    /// document held when it began. What was typed since counts as unsaved.
+    pub fn saved_as(&mut self, text: String) {
+        self.saved_text = text;
+        self.has_saved_baseline = true;
+    }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }

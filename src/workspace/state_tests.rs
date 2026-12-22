@@ -448,11 +448,14 @@ fn status_row(app: &mut Workspace) -> String {
 fn a_settings_file_that_cannot_be_read_is_mentioned_plainly_and_leaves_by_itself() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("config")).unwrap();
-    fs::write(dir.path().join("config/settings.conf"), "not a setting\n").unwrap();
+    fs::write(dir.path().join("config/settings.conf"), "version=2\n").unwrap();
     let mut app = Workspace::open(None).unwrap();
     configure(&mut app, dir.path());
     let row = status_row(&mut app);
-    assert!(row.contains("  Could not read settings.conf · "), "{row}");
+    assert!(
+        row.contains("  Could not read settings.conf · It was written for a newer pica"),
+        "{row}"
+    );
     assert!(!app.editor().message_is_a_problem());
     // Typing at once does not hide it; it leaves by itself all the same.
     key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);

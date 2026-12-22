@@ -170,6 +170,7 @@ impl App {
     /// typing renames it and the folder stays. An untitled document starts
     /// in the working folder.
     pub(super) fn start_save_as(&mut self, quit_after: bool) {
+        self.finish_saving();
         let known = self.file.as_ref().map(|file| file.path.as_path());
         let (text, name) = match known {
             Some(path) => {
@@ -443,9 +444,7 @@ impl App {
             self.refresh_mode();
             self.layout_key = None;
         }
-        self.dismiss_message();
-        self.inform("Saved");
-        self.last_disk_change = None;
+        self.on_disk();
         self.document.mark_saved();
         self.close_dialog();
         self.should_exit = quit_after;

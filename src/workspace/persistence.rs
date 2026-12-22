@@ -11,15 +11,28 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::mpsc::Receiver,
+    sync::{Arc, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
-#[derive(PartialEq, Eq)]
+/// How long a closed window waits for the last saves. The copies of unsaved
+/// edits still have to follow.
+const LAST_SAVES: Duration = Duration::from_secs(4);
+
+/// What a copy holds.
 struct Stamp {
     revision: u64,
     path: Option<PathBuf>,
     live: bool,
+    /// What was on disk then.
+    disk: Option<Arc<[u8]>>,
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, other: &Self) -> bool {
+        (self.revision, &self.path, self.live) == (other.revision, &other.path, other.live)
+            && self.same_disk(other.disk.as_ref())
+    }
 }
 
 impl Stamp {
@@ -28,6 +41,15 @@ impl Stamp {
             revision: tab.editor.document.revision(),
             path: tab.editor.path().map(Path::to_owned),
             live: tab.editor.live,
+            disk: tab.editor.disk_text().cloned(),
+        }
+    }
+
+    /// Whether the file has been neither saved nor read again since.
+    fn same_disk(&self, disk: Option<&Arc<[u8]>>) -> bool {
+        match (&self.disk, disk) {
+            (Some(then), Some(now)) => Arc::ptr_eq(then, now),
+            (then, now) => then.is_none() && now.is_none(),
         }
     }
 }
@@ -143,6 +165,15 @@ fn read_keys(path: &Path) -> std::io::Result<Option<String>> {
     std::fs::read_to_string(path).map(Some)
 }
 
+/// The first mistake in a file, and how many there are besides.
+fn first_of(name: &str, mistakes: &[String]) -> Option<String> {
+    let first = mistakes.first()?;
+    Some(match mistakes.len() - 1 {
+        0 => format!("{name} {first}"),
+        more => format!("{name} {first}, and {more} more"),
+    })
+}
+
 impl Workspace {
     pub fn enable_state(&mut self, config: &Path, state: &Path, explicit_theme: bool) {
         let mut warnings = Vec::new();
@@ -171,6 +202,7 @@ impl Workspace {
                 if let Some(name) = settings.unknown_theme() {
                     warnings.push(format!("Unknown theme {name:?} in settings.conf"));
                 }
+                warnings.extend(first_of("settings.conf", &settings.mistakes));
                 Some(settings)
             }
             Err(error) => {
@@ -185,13 +217,7 @@ impl Workspace {
             Ok(Some(text)) => {
                 let (bindings, problems) = super::bindings::Bindings::parse(&text);
                 self.bindings = bindings;
-                if let Some(first) = problems.first() {
-                    let more = match problems.len() - 1 {
-                        0 => String::new(),
-                        more => format!(", and {more} more"),
-                    };
-                    warnings.push(format!("keys.conf {first}{more}"));
-                }
+                warnings.extend(first_of("keys.conf", &problems));
             }
             Ok(None) => {}
             Err(error) => warnings.push(format!(
@@ -221,17 +247,28 @@ impl Workspace {
 
     /// Save one setting for the next launch. The choice holds for this one
     /// even when it cannot be saved.
-    pub(super) fn remember(&mut self, save: impl FnOnce(&mut Settings) -> io::Result<()>) {
-        let result = self
-            .persistence
-            .as_mut()
-            .and_then(|state| state.settings.as_mut())
-            .map(save);
-        if let Some(Err(error)) = result {
-            let reason = crate::file_io::explain(&error);
-            self.editor_mut()
-                .news(format!("Could not save this setting · {reason}"));
+    pub(super) fn remember(&mut self, save: impl FnOnce(&mut Settings)) {
+        if let Some(settings) = self.settings() {
+            save(settings);
+            if cfg!(test) {
+                settings.finish();
+            }
         }
+        self.hear_of_settings();
+    }
+
+    fn settings(&mut self) -> Option<&mut Settings> {
+        self.persistence.as_mut()?.settings.as_mut()
+    }
+
+    /// Say so if a choice could not be saved. Returns whether to redraw.
+    fn hear_of_settings(&mut self) -> bool {
+        let Some(error) = self.settings().and_then(|settings| settings.failure()) else {
+            return false;
+        };
+        self.editor_mut()
+            .news(format!("Could not save this setting · {}", explain(&error)));
+        true
     }
     pub(super) fn persist_theme(&mut self, theme: Theme) {
         self.remember(|settings| settings.save_theme(theme));
@@ -276,15 +313,22 @@ impl Workspace {
         // An outline change that typing held back waits for a pause, and a
         // message leaves once it has had its time.
         let idle = self.editor_mut().expire_message() | (self.sidebar.held && !self.typing());
+        let idle = self.tabs.iter_mut().fold(idle, |idle, tab| {
+            tab.editor.take_saved(Duration::ZERO) | idle
+        });
         // A file may have been opened with no event, by work in the background,
         // and what was kept for it may have been found since.
-        let idle = self.tick_picker() | self.offer_kept() | idle;
+        let idle = self.tick_picker() | self.offer_kept() | self.hear_of_settings() | idle;
         let idle = self.editor_mut().pull_on(Instant::now()) | idle;
-        if self.last_tick.elapsed() < Duration::from_secs(1) {
+        let due = self.last_tick.elapsed() >= Duration::from_secs(1);
+        if !due && !self.has_overtaken_copies() {
             return idle;
         }
-        self.last_tick = Instant::now();
-        let mut changed = self.editor_mut().check_external_change() || idle;
+        let mut changed = idle;
+        if due {
+            self.last_tick = Instant::now();
+            changed |= self.editor_mut().check_external_change();
+        }
         let Some(mut state) = self.persistence.take() else {
             return changed;
         };
@@ -323,8 +367,24 @@ impl Workspace {
         changed
     }
 
+    /// Whether a file was saved since a copy of its tab was made. After a crash
+    /// the copy would look like edits that are still to be saved, so it cannot
+    /// wait for its turn.
+    fn has_overtaken_copies(&self) -> bool {
+        let Some(state) = &self.persistence else {
+            return false;
+        };
+        self.tabs.iter().any(|tab| {
+            let copy = state.copies.get(&tab.number).and_then(Option::as_ref);
+            copy.is_some_and(|copy| !copy.same_disk(tab.editor.disk_text()))
+        })
+    }
+
     /// The user quit: every text was saved or discarded, so no copy stays.
     pub fn finish_state(&mut self) -> io::Result<()> {
+        if let Some(settings) = self.settings() {
+            settings.finish();
+        }
         match self
             .persistence
             .as_mut()
@@ -340,6 +400,14 @@ impl Workspace {
     /// was never given a file goes, as it does on quitting, and so do edits
     /// the user had just chosen to discard on the way out.
     pub fn close_window(&mut self) -> io::Result<()> {
+        // A save that is almost there makes a copy unnecessary.
+        let end = Instant::now() + LAST_SAVES;
+        for tab in &mut self.tabs {
+            while tab.editor.is_saving() && Instant::now() < end {
+                tab.editor
+                    .take_saved(end.saturating_duration_since(Instant::now()));
+            }
+        }
         let Some(keeper) = self
             .persistence
             .as_mut()
@@ -360,7 +428,11 @@ impl Workspace {
             })
             .map(|(index, tab)| (tab.number as u64, self.name(index), draft(tab)))
             .collect();
-        keeper.close(edits)
+        let result = keeper.close(edits);
+        if let Some(settings) = self.settings() {
+            settings.finish();
+        }
+        result
     }
 }
 

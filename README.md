@@ -70,7 +70,7 @@ The default **Terminal** theme uses your terminal's own background, foreground, 
 
 A lone document is just the text and one dim line below it, with the file's name, a dot while it has unsaved changes, and where the caret is. Line endings other than LF, or a byte order mark, are named there too. Tabs appear when a second document opens, or above the text when the outline is showing. Indent guides for code are off until you choose them from Ctrl+E. **Nerd Font icons** are on by default in Ghostty, Kitty, and WezTerm outside tmux, and off elsewhere. Toggle them from Ctrl+E, or launch with `--icons nerd` or `--icons plain`.
 
-Theme, icon, outline, guide, indentation, tab width, Find, word wrap, start, and view choices are saved to `$XDG_CONFIG_HOME/pica/settings.conf` (by default `~/.config/pica/settings.conf`). The last 500 files you opened are noted in `$XDG_STATE_HOME/pica`, so the picker can offer them first. `--no-state` disables preferences, recovery, and that list.
+Theme, icon, outline, guide, indentation, tab width, Find, word wrap, start, and view choices are saved to `$XDG_CONFIG_HOME/pica/settings.conf` (by default `~/.config/pica/settings.conf`), each on a line of its own; the rest of the file, comments included, stays as you wrote it. The last 500 files you opened are noted in `$XDG_STATE_HOME/pica`, so the picker can offer them first. `--no-state` disables preferences, recovery, and that list.
 
 ## Files and safety
 
