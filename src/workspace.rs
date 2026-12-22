@@ -1437,6 +1437,21 @@ impl Workspace {
     }
 
     /// The tab's display name, disambiguated by parent directory when needed.
+    /// Where a document is, for the bottom line: its path from the working
+    /// folder when it is inside, else its name.
+    fn place(&self, index: usize) -> String {
+        self.tabs[index]
+            .editor
+            .path()
+            .and_then(|path| {
+                let folder = std::env::current_dir().ok()?;
+                Some(safe_text(
+                    &path.strip_prefix(folder).ok()?.display().to_string(),
+                ))
+            })
+            .unwrap_or_else(|| self.name(index))
+    }
+
     fn name(&self, index: usize) -> String {
         let tab = &self.tabs[index];
         let filename = tab
@@ -1533,10 +1548,9 @@ impl Workspace {
         // it. The outline, when drawn, brings the row its header shares.
         let header = self.tabs.len() > 1 || sidebar_visible;
         self.header = header;
-        let label = self.name(self.active);
+        let label = self.place(self.active);
         let guides = self.guides;
         let wrap = self.wrap;
-        let link_key = self.bindings.shortcut(Command::OpenLink, "Alt+L");
         let custom_keys = (!self.bindings.is_empty()).then(|| {
             (
                 self.bindings.key_for("Ctrl+E"),
@@ -1550,7 +1564,6 @@ impl Workspace {
         editor.label = Some(label);
         editor.guides = guides;
         editor.wrap = wrap;
-        editor.link_key = link_key;
         self.editor_mut().draw_in(frame, editor_area, show_cursor);
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -1707,7 +1720,7 @@ mod tests {
             Event::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 1,
-                row: 0,
+                row: 22,
                 modifiers: KeyModifiers::NONE,
             }),
         ] {
@@ -2118,15 +2131,23 @@ mod tests {
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
         assert!(snapshot.lines().next().unwrap().contains("untitled ●"));
         assert!(snapshot.lines().nth(1).unwrap().contains("draft"));
-        assert!(snapshot.contains("markdown"));
-        assert!(snapshot.contains("Ln 1, Col 6"));
-        for redundant in ["Live", "F1 Help", "F2 Commands", "F9", "DOCUMENTS"] {
+        assert!(snapshot.contains("1:6"));
+        for redundant in [
+            "markdown",
+            "UTF-8",
+            "Live",
+            "F1 Help",
+            "F2 Commands",
+            "F9",
+            "DOCUMENTS",
+        ] {
             assert!(!snapshot.contains(redundant), "{redundant}");
         }
         assert!(!snapshot.contains("clipboard"));
         ctrl(&mut app, 'r');
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
-        assert!(snapshot.contains("markdown source"));
+        // Source view shows itself by its line numbers, not by a label.
+        assert!(snapshot.lines().nth(1).unwrap().starts_with("  1  draft"));
         assert!(!snapshot.lines().next().unwrap().contains("source"));
         // A lone document has no tab row: its first line is the first row,
         // and the status line names it.
@@ -2137,7 +2158,7 @@ mod tests {
             snapshot.lines().next().unwrap().contains("draft"),
             "{snapshot}"
         );
-        assert!(snapshot.lines().nth(23).unwrap().starts_with(" untitled ●"));
+        assert!(snapshot.lines().nth(23).unwrap().starts_with("untitled ●"));
     }
 
     #[test]
@@ -2224,9 +2245,8 @@ mod tests {
             );
             assert!(!snapshot.contains(&dir.path().display().to_string()));
             let footer = snapshot.lines().nth(35).unwrap();
-            for segment in ["a-unique-note.md", "markdown", " words", "Ln 1, Col 1"] {
-                assert_eq!(footer.matches(segment).count(), 1, "{footer}");
-            }
+            assert!(footer.starts_with("a-unique-note.md  "), "{footer}");
+            assert!(footer.ends_with(" 1:1"), "{footer}");
             assert!(snapshot.lines().next().unwrap().contains("A title"));
         }
     }
@@ -3172,20 +3192,20 @@ mod tests {
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 120, 36);
         assert!(
-            row.starts_with(" Outline on · it shows beside Markdown that has headings"),
+            row.contains("  Outline on · it shows beside Markdown that has headings"),
             "{row}"
         );
         // The preference flips each time, whatever is on screen.
         app.run_command(Command::Sidebar);
         assert_eq!(app.sidebar.preference, Some(false));
-        assert!(status(&mut app, 120, 36).starts_with(" Outline off"));
+        assert!(status(&mut app, 120, 36).contains("   Outline off"));
 
         let mut app = Workspace::open(None).unwrap();
         draw(&mut app, 120, 36);
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(
-            row.starts_with(" Outline on · this document has no headings yet"),
+            row.starts_with("untitled   Outline on · this document has no headings yet"),
             "{row}"
         );
         // Chosen from the palette right after typing, it still shows at once.
@@ -3196,18 +3216,18 @@ mod tests {
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert!(app.sidebar.area.width > 0);
-        assert!(row.starts_with(" untitled ●"), "{row}");
+        assert!(row.starts_with("untitled ●"), "{row}");
         app.run_command(Command::Sidebar);
         let row = status(&mut app, 120, 36);
         assert_eq!(app.sidebar.area.width, 0);
-        assert!(row.starts_with(" untitled ●"), "{row}");
+        assert!(row.starts_with("untitled ●"), "{row}");
         // A window too small for it says so, and can still turn it off.
         draw(&mut app, 50, 20);
         app.run_command(Command::Sidebar);
         assert_eq!(app.sidebar.preference, Some(true));
         let row = status(&mut app, 50, 20);
         assert!(
-            row.starts_with(" Outline on · this window is too small"),
+            row.contains("Outline on · this window is too small"),
             "{row}"
         );
         key(&mut app, KeyCode::F(9), KeyModifiers::NONE);

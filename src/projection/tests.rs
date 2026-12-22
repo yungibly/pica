@@ -233,7 +233,7 @@ fn prose_wraps_whole_words_and_retains_source_whitespace() {
     let plain = Projection::build(text, &plain, Selection::caret(0), 13, false);
     assert_eq!(display(&plain), "alpha beta \ngamma delta");
     let code = format!("```\n{text}\n```\n");
-    assert!(display(&project(&code, 0, 13, true)).contains("alpha beta \ngamma delta"));
+    assert!(display(&project(&code, 0, 14, true)).contains(" alpha beta \n gamma delta"));
 }
 
 /// Lay out `text` as a file that is not Markdown.
@@ -670,87 +670,102 @@ fn a_line_opening_with_a_long_word_or_code_keeps_its_hang() {
 }
 
 #[test]
-fn code_surfaces_hide_fences_and_carry_a_language_tab() {
-    crate::theme::set_theme(crate::theme::Theme::Terminal);
-    let text = "intro\n\n```rust\nfn x() {}\n```\n";
-    // Without a surface color, thin rules mark the block's edges. Both
-    // begin at the code's column, where the label's text starts too.
-    let p = project(text, 0, 40, true);
-    for row in [2, 4] {
-        let fill = p.rows[row].fill.as_ref().unwrap();
-        assert_eq!((fill.kind, fill.from), (FillKind::Rule, 0), "row {row}");
-    }
-    assert_eq!(
-        p.rows[2].fill.as_ref().unwrap().label.as_ref().unwrap().0,
-        "rust "
-    );
-    assert_eq!(p.rows[4].fill.as_ref().unwrap().label, None);
-    assert_eq!(p.rows[3].glyphs[0].column, 0);
-    // Inside a quote or a list item the edges follow the code inward.
-    for (nested, column) in [
-        ("intro\n\n> ```rust\n> fn x() {}\n> ```\n", 2),
-        ("intro\n\n- item\n\n  ```rust\n  fn x() {}\n  ```\n", 2),
+fn code_surfaces_hide_fences_and_name_their_language() {
+    let text = "intro\n\n```rust\nfn x() {}\n\n```\n";
+    let nested = [
+        ("intro\n\n> ```rust\n> fn x() {}\n>\n> ```\n", 2),
+        ("intro\n\n- item\n\n  ```rust\n  fn x() {}\n\n  ```\n", 2),
+        ("intro\n\n    fn x() {}\n\n    fn y() {}\n", 4),
+    ];
+    // Without a surface color a hairline marks the block instead, in the
+    // same cell, so that the text sits in the same place either way.
+    for (theme, kind) in [
+        (crate::theme::Theme::Terminal, FillKind::Rail),
+        (crate::theme::Theme::Dark, FillKind::Band),
     ] {
-        let p = project(nested, 0, 40, true);
-        let code = p
-            .rows
-            .iter()
-            .position(|row| row_text(row).ends_with("fn x() {}"))
-            .unwrap();
-        let text = p.rows[code].glyphs.iter().find(|g| g.text == "f").unwrap();
-        assert_eq!(text.column, column, "{nested:?}");
-        for edge in [code - 1, code + 1] {
-            let fill = p.rows[edge].fill.as_ref().unwrap();
-            assert_eq!(
-                (fill.kind, fill.from),
-                (FillKind::Rule, column as isize),
-                "{nested:?} row {edge}"
-            );
+        crate::theme::set_theme(theme);
+        let p = project(text, 0, 40, true);
+        let label = p.rows[2].fill.as_ref().unwrap().label.as_ref().unwrap();
+        assert_eq!(label.0, "rust");
+        for (index, row) in p.rows[2..=5].iter().enumerate() {
+            let fill = row.fill.as_ref().unwrap();
+            assert_eq!((fill.kind, fill.from), (kind, 0), "row {index}");
+            assert_eq!(fill.label.is_some(), index == 0);
+        }
+        // Text at the left edge moves in by the surface's one cell, and the
+        // caret goes with it, on a blank line too.
+        assert_eq!(row_text(&p.rows[3]), " fn x() {}");
+        assert_eq!(p.cursor(text.find("fn").unwrap()), (3, 1));
+        assert_eq!(p.cursor(text.find("\n\n```\n").unwrap() + 1), (4, 1));
+        assert_eq!(p.hit(3, 0).offset, text.find("fn").unwrap());
+        // It stays there when the caret enters and the fences show.
+        let inside = project(text, text.find("fn").unwrap(), 40, true);
+        assert_eq!(row_text(&inside.rows[2]), " ```rust");
+        assert_eq!(row_text(&inside.rows[3]), " fn x() {}");
+        for row in &inside.rows[2..=5] {
+            let fill = row.fill.as_ref().unwrap();
+            assert_eq!((fill.kind, &fill.label), (kind, &None));
+        }
+        // Inside a quote or a list item, or indented, there is a cell to
+        // spare, and every row of the block begins at the same one.
+        for (nested, column) in nested {
+            let p = project(nested, 0, 40, true);
+            let code = p
+                .rows
+                .iter()
+                .position(|row| row_text(row).ends_with("fn x() {}"))
+                .unwrap();
+            let text = p.rows[code].glyphs.iter().find(|g| g.text == "f").unwrap();
+            assert_eq!(text.column, column, "{nested:?}");
+            for row in &p.rows[code..=code + 2] {
+                let fill = row.fill.as_ref().unwrap();
+                assert_eq!((fill.kind, fill.from), (kind, column - 1), "{nested:?}");
+            }
         }
     }
-    crate::theme::set_theme(crate::theme::Theme::Dark);
-    let p = project(text, 0, 40, true);
-    let fence = &p.rows[2];
-    let fill = fence.fill.as_ref().unwrap();
-    assert_eq!(fill.kind, FillKind::Band);
-    assert_eq!(fill.from, -1);
-    assert_eq!(fill.label.as_ref().unwrap().0, " rust ");
-    assert!(fence.glyphs.is_empty());
-    assert_eq!(row_text(&p.rows[3]), "fn x() {}");
-    assert_eq!(p.rows[3].fill.as_ref().unwrap().kind, FillKind::Band);
-    assert_eq!(p.rows[4].fill.as_ref().unwrap().kind, FillKind::Band);
-    let inside = project(text, text.find("fn").unwrap(), 40, true);
-    assert_eq!(row_text(&inside.rows[2]), "```rust");
-    assert!(
-        inside.rows[2..=4]
-            .iter()
-            .all(|row| row.fill.as_ref().unwrap().kind == FillKind::Band)
-    );
-    // Source view shows plain source without surfaces.
-    assert!(
-        project(text, 0, 40, false)
-            .rows
-            .iter()
-            .all(|r| r.fill.is_none())
-    );
+    // Source view shows plain source without surfaces, at the left edge.
+    let source = project(text, 0, 40, false);
+    assert!(source.rows.iter().all(|r| r.fill.is_none()));
+    assert_eq!(row_text(&source.rows[3]), "fn x() {}");
 }
 
 #[test]
-fn headings_carry_level_bands_and_margin_marks() {
-    let text = "# One\n\n## Two\n\nTitle\n---\n";
+fn wrapped_code_stays_inside_its_surface() {
+    crate::theme::set_theme(crate::theme::Theme::Dark);
+    for line in [
+        "one two three four five six",
+        "                deep words wrap here",
+    ] {
+        let text = format!("```\n{line}\n```\n\nend");
+        for width in 10..40 {
+            let p = project(&text, text.len(), width, true);
+            for row in p.rows.iter().filter(|row| row.fill.is_some()) {
+                let first = row.glyphs.iter().find(|g| !g.source.is_empty());
+                assert!(first.is_none_or(|glyph| glyph.column > 0), "{width}");
+                let fill = row.fill.as_ref().unwrap();
+                assert_eq!((fill.kind, fill.from), (FillKind::Band, 0));
+                let end = row.glyphs.last().map_or(0, |g| g.column + g.width);
+                assert!(end < width, "{width}: {end}");
+            }
+        }
+    }
+}
+
+#[test]
+fn headings_share_one_ink_and_start_at_the_edge() {
+    let text = "# One\n\n## Two\n\nTitle\n---\n\n###### Six\n\nend";
     let p = project(text, text.len(), 40, true);
     let colors = crate::theme::palette();
-    for (row, level) in [(0, 1), (2, 2), (4, 2)] {
-        let fill = p.rows[row].fill.as_ref().unwrap();
-        assert_eq!(fill.kind, FillKind::Band);
-        assert_eq!(fill.from, -2);
-        assert_eq!(fill.color, colors.heading_bands[level - 1]);
-        let (mark, style) = fill.label.as_ref().unwrap();
-        assert_eq!(mark, crate::icons::current().heading(level));
-        assert_eq!(style.fg, Some(colors.headings[level - 1]));
+    for (row, title) in [(0, "One"), (2, "Two"), (4, "Title"), (7, "Six")] {
+        assert_eq!(row_text(&p.rows[row]), title);
+        assert_eq!(p.rows[row].fill, None);
+        for glyph in &p.rows[row].glyphs {
+            assert_eq!(glyph.style.fg, Some(colors.heading));
+            assert!(glyph.style.add_modifier.contains(Modifier::BOLD));
+        }
     }
-    assert_eq!(row_text(&p.rows[0]), "One");
-    assert_eq!(p.rows[5].fill.as_ref().unwrap().kind, FillKind::Rule);
+    let rule = p.rows[5].fill.as_ref().unwrap();
+    assert_eq!((rule.kind, rule.color), (FillKind::Rule, colors.faint));
     assert!(p.rows[5].glyphs.is_empty());
 }
 
@@ -805,7 +820,7 @@ fn front_matter_is_a_surface_not_a_rule_and_heading() {
     let p = project(text, text.len(), 40, true);
     assert_eq!(p.rows[0].fill.as_ref().unwrap().kind, FillKind::Band);
     assert_eq!(p.rows[1].fill.as_ref().unwrap().kind, FillKind::Band);
-    assert_eq!(row_text(&p.rows[1]), "title: x");
+    assert_eq!(row_text(&p.rows[1]), " title: x");
     assert_eq!(p.rows[2].fill.as_ref().unwrap().kind, FillKind::Band);
 }
 
@@ -1007,9 +1022,9 @@ fn spaces_at_a_soft_wrap_hang_invisibly_instead_of_indenting_the_next_row() {
     // Code treats the one space between two words the same way, and keeps
     // every other space visible.
     let code = format!("```\n{text}\n```\n");
-    assert!(display(&project(&code, 0, 11, true)).contains("alpha beta\ngamma"));
+    assert!(display(&project(&code, 0, 12, true)).contains(" alpha beta\n gamma"));
     let spaced = "```\nalpha beta  gamma\n```\n";
-    assert!(display(&project(spaced, 0, 11, true)).contains("alpha beta\n  gamma"));
+    assert!(display(&project(spaced, 0, 12, true)).contains(" alpha beta\n   gamma"));
 }
 
 #[test]
@@ -1039,7 +1054,7 @@ fn fenced_code_front_matter_and_html_blocks_are_highlighted_by_language() {
         p.rows
             .iter()
             .flat_map(|row| &row.glyphs)
-            .find(|glyph| glyph.source.start == at)
+            .find(|glyph| glyph.source.start == at && !glyph.source.is_empty())
             .unwrap()
             .clone()
     };

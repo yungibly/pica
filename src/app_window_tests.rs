@@ -584,8 +584,6 @@ fn large_files_open_as_plain_source_without_changing_the_live_preference() {
     assert!(!app.live && !app.live_view());
     press(&mut app, KeyCode::F(6), KeyModifiers::NONE);
     assert!(app.live && !app.live_view());
-    // Words are counted in pauses; large files show lines instead.
-    assert!(app.extent().ends_with("lines"));
     // Shrinking well below the threshold restores the live view.
     press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
     app.handle_event(Event::Paste("- small\n".into()));
@@ -593,25 +591,6 @@ fn large_files_open_as_plain_source_without_changing_the_live_preference() {
     assert!(!app.large && app.live_view());
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(app.document.text(), "- small\n\n");
-}
-
-#[test]
-fn word_counts_wait_for_a_pause_past_a_small_document() {
-    let mut app = App::new("one two three".into(), None, true);
-    assert_eq!(app.source_word_count(), 3);
-    press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
-    assert_eq!(app.source_word_count(), 3);
-    let text = "word ".repeat(EAGER_WORD_COUNT);
-    let mut app = App::new(text, None, true);
-    assert_eq!(app.source_word_count(), EAGER_WORD_COUNT);
-    press(&mut app, KeyCode::End, KeyModifiers::CONTROL);
-    app.handle_event(Event::Paste(" more".into()));
-    assert_eq!(app.source_word_count(), EAGER_WORD_COUNT);
-    assert!(!app.idle());
-    app.last_input -= std::time::Duration::from_secs(1);
-    assert!(app.idle());
-    assert_eq!(app.source_word_count(), EAGER_WORD_COUNT + 1);
-    assert!(!app.idle());
 }
 
 #[test]
@@ -659,9 +638,6 @@ fn probe_parse_costs() {
         let input = pica::markdown::parser_input(&text);
         let parser = pulldown_cmark::Parser::new_ext(&input, pica::markdown::options());
         std::hint::black_box(parser.into_offset_iter().count());
-    });
-    time("words", &mut || {
-        std::hint::black_box(text.unicode_words().count());
     });
 }
 

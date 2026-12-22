@@ -97,12 +97,15 @@ struct Context {
     content_column: Option<usize>,
     first_row: usize,
     hang: Option<(Vec<Glyph>, usize)>,
+    /// Blank cells every row of this line begins with, inside its surface.
+    pad: usize,
 }
 
 #[derive(Clone)]
 struct PendingFill {
     anchor: usize,
-    hang: isize,
+    /// The surface's left edge, or where its line's construct begins.
+    from: Option<usize>,
     kind: FillKind,
     color: ratatui::style::Color,
     label: Option<(String, Style)>,
@@ -613,7 +616,28 @@ impl<'a> Layout<'a> {
         if self.context.hang.is_none() && self.context.content_column.is_some() {
             self.context.hang = Some(self.hang());
         }
-        self.context.hang.as_ref().map_or(0, |(_, width)| *width)
+        self.context
+            .hang
+            .as_ref()
+            .map_or(self.context.pad, |(_, width)| *width)
+    }
+
+    fn padding(&self) -> Vec<Glyph> {
+        (0..self.context.pad)
+            .map(|column| self.blank(column))
+            .collect()
+    }
+
+    /// A cell of indentation that stands for no source.
+    fn blank(&self, column: usize) -> Glyph {
+        Glyph {
+            text: " ".into(),
+            source: 0..0,
+            column,
+            width: 1,
+            style: Style::default().bg(self.colors.background),
+            task: None,
+        }
     }
 
     /// Continuation rows align with the line's content. Quote rails repeat;
@@ -621,10 +645,10 @@ impl<'a> Layout<'a> {
     /// fall back to the left edge.
     fn hang(&self) -> (Vec<Glyph>, usize) {
         let Some(width) = self.context.content_column else {
-            return (Vec::new(), 0);
+            return (self.padding(), self.context.pad);
         };
         if width == 0 || width > self.limit / 2 || self.limit < 8 {
-            return (Vec::new(), 0);
+            return (self.padding(), self.context.pad);
         }
         let mut glyphs = Vec::new();
         for glyph in &self.rows[self.context.first_row].glyphs {
@@ -638,14 +662,7 @@ impl<'a> Layout<'a> {
                 });
             } else {
                 for cell in 0..glyph.width.min(width - glyph.column) {
-                    glyphs.push(Glyph {
-                        text: " ".into(),
-                        source: 0..0,
-                        column: glyph.column + cell,
-                        width: 1,
-                        style: Style::default().bg(self.colors.background),
-                        task: None,
-                    });
+                    glyphs.push(self.blank(glyph.column + cell));
                 }
             }
         }
@@ -655,21 +672,22 @@ impl<'a> Layout<'a> {
     fn wrap(&mut self, start: usize) {
         let width = self.hang_width();
         let fill = self.row().fill.clone().map(|fill| Fill {
-            // A heading's level mark continues; language tabs do not.
-            label: fill.label.filter(|_| fill.kind == FillKind::Band),
+            label: None,
             ..fill
         });
         let mut row = VisualRow::new(start, None);
         row.fill = fill;
-        if let Some((glyphs, _)) = &self.context.hang {
-            row.glyphs = glyphs
-                .iter()
-                .map(|glyph| Glyph {
-                    source: start..start,
-                    ..glyph.clone()
-                })
-                .collect();
-        }
+        let hang = match &self.context.hang {
+            Some((glyphs, _)) => glyphs.clone(),
+            None => self.padding(),
+        };
+        row.glyphs = hang
+            .into_iter()
+            .map(|glyph| Glyph {
+                source: start..start,
+                ..glyph
+            })
+            .collect();
         self.rows.push(row);
         self.column = width;
         self.row_text = false;
@@ -685,7 +703,7 @@ impl<'a> Layout<'a> {
             return;
         }
         let fill = Fill {
-            from: self.column as isize + pending.hang,
+            from: pending.from.unwrap_or(self.column),
             kind: pending.kind,
             color: pending.color,
             label: pending.label.clone(),
@@ -726,32 +744,34 @@ impl<'a> Layout<'a> {
         {
             let rendered = self.rendered(&surface.range);
             self.context.literal = true;
+            // The surface begins one cell before its text. A block at the
+            // left edge has no cell to spare there, so its text moves in.
+            let lead = surface
+                .open
+                .as_ref()
+                .or(surface.lines.first())
+                .map_or(0, |first| first.start);
+            let column = column_at(source, lead);
+            if column == 0 && self.limit >= 8 {
+                self.context.pad = 1;
+                let mut pad = self.blank(0);
+                pad.source = start..start;
+                self.row().glyphs.push(pad);
+                self.column = 1;
+            }
+            // Where the theme has no surface color (the terminal's own), a
+            // hairline down that cell marks the block instead.
+            let bare = self.colors.code_background == self.colors.background;
             let band = |anchor: usize| PendingFill {
                 anchor,
-                hang: -1,
-                kind: FillKind::Band,
-                color: self.colors.code_background,
-                label: None,
-            };
-            // A rendered fence line is a flat edge of the surface. Where the
-            // theme has no surface color (the terminal's own), a thin rule
-            // marks the block's edges instead. A surface pads its text by a
-            // cell on the left; rules have nothing to pad, so both begin at
-            // the code's own column and the two edges line up with it.
-            let ruled = rendered && self.colors.code_background == self.colors.background;
-            let edge = |anchor: usize| PendingFill {
-                hang: if ruled { 0 } else { -1 },
-                kind: if ruled {
-                    FillKind::Rule
-                } else {
-                    FillKind::Band
-                },
-                color: if ruled {
+                from: Some(column.saturating_sub(1)),
+                kind: if bare { FillKind::Rail } else { FillKind::Band },
+                color: if bare {
                     self.colors.faint
                 } else {
                     self.colors.code_background
                 },
-                ..band(anchor)
+                label: None,
             };
             let on_line = |range: &Range<usize>| range.start >= start && range.start <= end;
             self.context.fill = Some(
@@ -759,22 +779,16 @@ impl<'a> Layout<'a> {
                     PendingFill {
                         label: (rendered && !surface.label.is_empty()).then(|| {
                             (
-                                // Either way the label's text starts at the
-                                // code's column.
-                                if ruled {
-                                    format!("{} ", surface.label)
-                                } else {
-                                    format!(" {} ", surface.label)
-                                },
+                                surface.label.clone(),
                                 Style::default()
                                     .fg(self.colors.muted)
                                     .bg(self.colors.code_background),
                             )
                         }),
-                        ..edge(open.start)
+                        ..band(open.start)
                     }
                 } else if let Some(close) = surface.close.as_ref().filter(|r| on_line(r)) {
-                    edge(close.start)
+                    band(close.start)
                 } else {
                     // Segments are sorted, so a long fence costs a search.
                     let first = surface
@@ -795,33 +809,19 @@ impl<'a> Layout<'a> {
         if let Some(heading) = advance(&parsed.headings, &mut self.cursors[1], start, |h| &h.range)
             .filter(|h| intersecting(&h.range))
         {
-            let level = heading.level;
-            let underline = heading
+            // An underlined heading keeps its underline's row, as a rule.
+            self.context.fill = heading
                 .underline
                 .as_ref()
-                .filter(|u| u.start >= start && u.start <= end);
-            let color = self.colors.headings[level - 1];
-            self.context.fill = Some(match underline {
-                Some(underline) if self.rendered(&heading.range) => PendingFill {
+                .filter(|u| u.start >= start && u.start <= end)
+                .filter(|_| self.rendered(&heading.range))
+                .map(|underline| PendingFill {
                     anchor: underline.start,
-                    hang: 0,
+                    from: None,
                     kind: FillKind::Rule,
-                    color,
+                    color: self.colors.faint,
                     label: None,
-                },
-                _ => PendingFill {
-                    anchor: heading.range.start.max(start),
-                    hang: -2,
-                    kind: FillKind::Band,
-                    color: self.colors.heading_bands[level - 1],
-                    label: Some((
-                        self.parsed.icons.heading(level).into(),
-                        Style::default()
-                            .fg(color)
-                            .bg(self.colors.heading_bands[level - 1]),
-                    )),
-                },
-            });
+                });
             return;
         }
         if let Some(rule) =
@@ -830,7 +830,7 @@ impl<'a> Layout<'a> {
         {
             self.context.fill = Some(PendingFill {
                 anchor: rule.start,
-                hang: 0,
+                from: None,
                 kind: FillKind::Rule,
                 color: self.colors.faint,
                 label: None,
@@ -1147,6 +1147,22 @@ fn advance<'a, T>(
         *cursor += 1;
     }
     items.get(*cursor)
+}
+
+/// The cells before `offset` on its line, as Markdown's containers and
+/// indentation take them.
+fn column_at(source: &str, offset: usize) -> usize {
+    let line = source[..offset]
+        .rfind(['\n', '\r'])
+        .map_or(0, |break_at| break_at + 1);
+    let tab = pica::editing::tab_width();
+    source[line..offset]
+        .trim_start_matches('\u{feff}')
+        .graphemes(true)
+        .fold(0, |column, grapheme| match grapheme {
+            "\t" => column + tab - column % tab,
+            _ => column + UnicodeWidthStr::width(grapheme),
+        })
 }
 
 /// Quote markers, list markers, and a task box before a line's content.
