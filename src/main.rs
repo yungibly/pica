@@ -5,8 +5,14 @@ mod clipboard;
 mod file_io;
 mod icons;
 mod links;
+#[allow(dead_code)] // Used by the picker.
+mod needle;
 mod opener;
 mod paths;
+#[allow(dead_code)] // Used by the picker.
+mod peek;
+#[allow(dead_code)] // Used by the picker.
+mod preview;
 mod projection;
 mod recovery;
 mod search;
