@@ -1,6 +1,7 @@
 use super::*;
 use crate::workspace::{Launch, palette::Command};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::time::Instant;
 
 fn key(app: &mut Workspace, code: KeyCode, modifiers: KeyModifiers) {
     app.handle_event(Event::Key(KeyEvent::new(code, modifiers)));
@@ -99,6 +100,67 @@ fn text_found_in_a_file_is_selected_there() {
     // What is selected is what the next search begins with.
     app.open_text_search();
     assert!(screen(&mut app).starts_with("› two gamma"));
+}
+
+#[test]
+fn a_file_gone_since_it_was_listed_is_not_opened_as_a_new_one() {
+    let dir = folder();
+    let mut app = launch(vec![], &dir);
+    app.begin(true);
+    type_text(&mut app, "beta");
+    fs::remove_file(dir.path().join("beta.txt")).unwrap();
+    press(&mut app, KeyCode::Enter);
+    assert!(app.files.picker.is_some() && app.tabs.len() == 1);
+    let last = screen(&mut app).lines().nth(23).unwrap().to_owned();
+    assert!(last.contains("No such file"), "{last}");
+    // One that a tab still holds is shown, whatever became of it on disk.
+    press(&mut app, KeyCode::Esc);
+    app.open_path(dir.path().join("alpha.txt")).unwrap();
+    app.open_path(dir.path().join("gamma.txt")).unwrap();
+    app.open_files();
+    type_text(&mut app, "alpha");
+    fs::remove_file(dir.path().join("alpha.txt")).unwrap();
+    press(&mut app, KeyCode::Enter);
+    assert!(app.files.picker.is_none());
+    assert_eq!(app.name(app.active), "alpha.txt");
+}
+
+#[test]
+fn a_double_click_on_a_list_is_one_click() {
+    let dir = folder();
+    let mut app = launch(vec![], &dir);
+    let start = Instant::now();
+    let click = |app: &mut Workspace, column, row, after: u64| {
+        let mouse = crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        screen(app);
+        let at = start + Duration::from_millis(after);
+        app.handle_event_at(Event::Mouse(mouse), || at);
+    };
+    app.open_text_search();
+    type_text(&mut app, "two gamma");
+    click(&mut app, 12, 3, 0);
+    assert_eq!(app.name(app.active), "gamma.txt");
+    // The second press leaves the match selected; a later one is a click.
+    click(&mut app, 12, 3, 150);
+    assert_eq!(app.editor().document.selected_text(), "two gamma");
+    click(&mut app, 12, 1, 200);
+    assert_eq!(app.editor().document.selected_text(), "");
+    // In a folder that was entered, it chooses nothing.
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    fs::write(dir.path().join("sub/inner.txt"), "").unwrap();
+    app.open_files();
+    type_text(&mut app, "./");
+    click(&mut app, 5, 2, 1000);
+    app.settle();
+    click(&mut app, 5, 2, 1200);
+    assert!(app.files.picker.is_some());
+    click(&mut app, 5, 2, 2000);
+    assert_eq!(app.name(app.active), "inner.txt");
 }
 
 #[test]
