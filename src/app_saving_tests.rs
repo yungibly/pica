@@ -39,7 +39,7 @@ impl Slow {
             result,
             since: Instant::now(),
             told: false,
-            again: false,
+            again: None,
         });
         disk
     }
@@ -84,7 +84,7 @@ fn typing_goes_on_during_a_save_and_what_it_adds_stays_unsaved() {
 }
 
 #[test]
-fn saving_again_during_a_save_saves_what_is_there_then() {
+fn saving_again_during_a_save_saves_what_was_there_when_it_was_asked_for() {
     let mut slow = Slow::new();
     for letter in ['b', 'c'] {
         press(&mut slow.app, letter, KeyModifiers::NONE);
@@ -94,8 +94,9 @@ fn saving_again_during_a_save_saves_what_is_there_then() {
     slow.answer();
     assert_eq!(slow.on_disk(), "atext");
     slow.app.finish_saving();
-    assert_eq!(slow.on_disk(), "abcdtext");
-    assert!(!slow.app.document.is_dirty());
+    assert_eq!(slow.on_disk(), "abctext");
+    assert_eq!(slow.app.document.text(), "abcdtext");
+    assert!(slow.app.document.is_dirty(), "nobody asked to save the d");
 }
 
 #[test]

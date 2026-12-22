@@ -4,7 +4,7 @@
 use super::*;
 use crate::file_io::explain;
 use std::{
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
 };
@@ -26,41 +26,50 @@ pub(super) struct Saving {
     result: Receiver<(FileState, io::Result<()>)>,
     since: Instant,
     told: bool,
-    /// Ctrl+S was pressed since then.
-    again: bool,
+    /// What the document held when Ctrl+S was last pressed since then.
+    again: Option<String>,
 }
 
 impl App {
     /// Ctrl+S. The text as it is now goes to the disk, and the user goes on.
     /// The document counts as unsaved until it has arrived.
     pub(super) fn save_beside_typing(&mut self) {
-        let Some(file) = &self.file else {
+        if self.file.is_none() {
             return self.start_save_as(false);
-        };
+        }
+        let text = self.document.text().to_owned();
+        self.document.break_undo_group();
+        self.close_dialog();
         if let Some(saving) = &mut self.saving {
-            saving.again = true;
+            saving.again = Some(text);
             return;
         }
-        let (mut file, text) = (file.clone(), self.document.text().to_owned());
+        self.begin_saving(text);
+        self.take_saved(AT_ONCE);
+    }
+
+    fn begin_saving(&mut self, text: String) {
+        type Answer = Sender<(FileState, io::Result<()>)>;
+        fn save(mut file: FileState, text: &str, answer: &Answer) {
+            let result = file.save(text);
+            let _ = answer.send((file, result));
+        }
+        let Some(file) = &self.file else {
+            return;
+        };
         let (answer, result) = mpsc::channel();
-        let saving = Saving {
-            text: text.clone(),
+        let work = (file.clone(), text.clone(), answer.clone());
+        let thread = thread::Builder::new().spawn(move || save(work.0, &work.1, &work.2));
+        if thread.is_err() {
+            save(file.clone(), &text, &answer);
+        }
+        self.saving = Some(Saving {
+            text,
             result,
             since: Instant::now(),
             told: false,
-            again: false,
-        };
-        let work = move || {
-            let result = file.save(&text);
-            let _ = answer.send((file, result));
-        };
-        if thread::Builder::new().spawn(work).is_err() {
-            return self.save(false);
-        }
-        self.document.break_undo_group();
-        self.close_dialog();
-        self.saving = Some(saving);
-        self.take_saved(AT_ONCE);
+            again: None,
+        });
     }
 
     pub(crate) fn is_saving(&self) -> bool {
@@ -100,8 +109,8 @@ impl App {
             Ok(()) => {
                 self.document.saved_as(text);
                 self.on_disk();
-                if again && self.document.is_dirty() {
-                    self.save_beside_typing();
+                if let Some(text) = again {
+                    self.begin_saving(text);
                 }
             }
             Err(error) => self.not_saved(&error),
