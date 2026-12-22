@@ -114,12 +114,15 @@ fn the_matched_line_and_every_match_stand_out() {
     settle(&mut preview);
     let buffer = paint(&mut preview, 40, 5);
     let colors = palette();
-    let marked: String = (0..3)
-        .flat_map(|y| (0..40).map(move |x| (x, y)))
-        .filter(|at| buffer[*at].bg == colors.search)
-        .map(|at| buffer[at].symbol().to_owned())
-        .collect();
-    assert_eq!(marked, "OscoscoscOSC");
+    let marked = |color| -> String {
+        (0..3)
+            .flat_map(|y| (0..40).map(move |x| (x, y)))
+            .filter(|at| buffer[*at].bg == color)
+            .map(|at| buffer[at].symbol().to_owned())
+            .collect()
+    };
+    assert_eq!(marked(colors.search_active), "oscosc");
+    assert_eq!(marked(colors.search), "OscOSC");
     // The surface runs the full width; the lines around it have none.
     assert_eq!(buffer[(0, 1)].bg, colors.cursorline);
     assert_eq!(buffer[(39, 1)].bg, colors.cursorline);
@@ -130,7 +133,7 @@ fn the_matched_line_and_every_match_stand_out() {
     // A new query on the same line marks other words and does not move.
     preview.show(&path, Some(2), "fn");
     let buffer = paint(&mut preview, 40, 5);
-    assert_eq!(buffer[(6, 1)].bg, colors.search);
+    assert_eq!(buffer[(6, 1)].bg, colors.search_active);
     assert_eq!(buffer[(9, 1)].bg, colors.cursorline);
     set_theme(Theme::Terminal);
 }
