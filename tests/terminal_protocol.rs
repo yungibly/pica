@@ -9,7 +9,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::process::CommandExt,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -55,7 +55,24 @@ struct Session {
     original_termios: libc::termios,
     transcript: Vec<u8>,
     fixture: PathBuf,
-    _directory: tempfile::TempDir,
+    _directory: Option<tempfile::TempDir>,
+}
+
+/// Keeps the session leader alive after the editor exits: macOS revokes its
+/// PTY when the leader exits, preventing a termios restoration check. This
+/// noninteractive shell does not configure terminal modes. It only waits for
+/// the child and for our final newline acknowledging the check. Its own
+/// SIGTERM is caught, so one sent to the group ends the editor.
+const WAITING_LEADER: &str = r#"trap : TERM
+"$@"
+editor_status=$?
+printf '\nPICA_EXIT=%s\n' "$editor_status"
+IFS= read -r release_line
+exit "$editor_status""#;
+
+/// Keeps every copy away from the clipboard of the machine that runs the tests.
+fn over_ssh(command: &mut Command) {
+    command.env("SSH_CONNECTION", "terminal-protocol-test");
 }
 
 impl Session {
@@ -63,22 +80,36 @@ impl Session {
         Self::start_with_state(source, None)
     }
 
-    fn start_with_state(source: &str, state: Option<&std::path::Path>) -> Self {
-        // SSH keeps every copy away from the clipboard of the machine that
-        // runs the tests.
-        Self::start_with(source, state, |command| {
-            command.env("SSH_CONNECTION", "terminal-protocol-test");
-        })
+    fn start_with_state(source: &str, state: Option<&Path>) -> Self {
+        Self::start_with(source, state, over_ssh)
     }
 
     fn start_with(
         source: &str,
-        state: Option<&std::path::Path>,
+        state: Option<&Path>,
         environment: impl FnOnce(&mut Command),
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let fixture = directory.path().join("protocol.md");
         fs::write(&fixture, source).unwrap();
+        let mut session = Self::launch(fixture, state, WAITING_LEADER, environment);
+        session._directory = Some(directory);
+        session
+    }
+
+    /// Start on a file that is there already, and stays.
+    fn start_on(fixture: PathBuf, state: Option<&Path>) -> Self {
+        Self::launch(fixture, state, WAITING_LEADER, over_ssh)
+    }
+
+    /// Start the editor on `fixture`, as "$@" in the shell script `leader`,
+    /// which leads the terminal's session.
+    fn launch(
+        fixture: PathBuf,
+        state: Option<&Path>,
+        leader: &str,
+        environment: impl FnOnce(&mut Command),
+    ) -> Self {
         let mut master = -1;
         let mut slave = -1;
         let mut size = libc::winsize {
@@ -115,17 +146,8 @@ impl Session {
             0
         );
         let original_termios = termios(&slave);
-        // Keep the session leader alive after the editor exits: macOS revokes
-        // its PTY when the leader exits, preventing a termios restoration check.
-        // This noninteractive shell does not configure terminal modes. It only
-        // waits for the child and for our final newline acknowledging the check.
         let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "\"$@\"\neditor_status=$?\nprintf '\\nPICA_EXIT=%s\\n' \"$editor_status\"\nIFS= read -r release_line\nexit \"$editor_status\"",
-            "pica-protocol",
-            env!("CARGO_BIN_EXE_pica"),
-        ]);
+        command.args(["-c", leader, "pica-protocol", env!("CARGO_BIN_EXE_pica")]);
         if let Some(state) = state {
             command
                 .env("XDG_CONFIG_HOME", state.join("config"))
@@ -155,9 +177,9 @@ impl Session {
             original_termios,
             transcript: Vec::new(),
             fixture,
-            _directory: directory,
+            _directory: None,
         };
-        session.until("first frame", |s| count(&s.transcript, b"\x1b[?25h") > 0);
+        session.until("first frame", |s| count(&s.transcript, b"\x1b[?2026l") > 0);
         assert!(position(&session.transcript, ENTER) < position(&session.transcript, PUSH));
         assert_eq!(count(&session.transcript, PUSH), 1);
         assert_eq!(
@@ -228,9 +250,18 @@ impl Session {
 
     fn finish(mut self) {
         self.send(QUIT);
-        self.until("editor exit", |s| count(&s.transcript, EXITED) == 1);
+        self.left_in_order(EXITED);
+    }
+
+    /// The editor ended with the status `exited` names, and put the terminal
+    /// back as it was.
+    fn left_in_order(mut self, exited: &[u8]) {
+        self.until("editor exit", |s| count(&s.transcript, exited) == 1);
         // The cursor's shape (`CSI Ps SP q`) is the user's, start to end.
-        assert_eq!(count(&self.transcript, b" q"), 0);
+        for shape in ["", "0", "1", "2", "3", "4", "5", "6"] {
+            let set = format!("\x1b[{shape} q");
+            assert_eq!(count(&self.transcript, set.as_bytes()), 0);
+        }
         assert_eq!(count(&self.transcript, POP), 1);
         assert_eq!(count(&self.transcript, LEAVE), 1);
         assert!(position(&self.transcript, POP) < position(&self.transcript, LEAVE));
@@ -257,7 +288,8 @@ impl Session {
         loop {
             self.pump();
             if let Some(status) = self.child.try_wait().unwrap() {
-                assert!(status.success(), "{status}: {:?}", self.transcript);
+                let code = format!("PICA_EXIT={}", status.code().unwrap());
+                assert_eq!(code.as_bytes(), exited, "{:?}", self.transcript);
                 break;
             }
             assert!(
@@ -560,6 +592,23 @@ fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     session.finish();
 }
 
+/// Every checkpoint under `state`, whichever session wrote it.
+fn records(state: &Path) -> Vec<Vec<u8>> {
+    let mut found = vec![];
+    for session in fs::read_dir(state.join("state/pica/recovery"))
+        .into_iter()
+        .flatten()
+    {
+        for file in fs::read_dir(session.unwrap().path()).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|name| name == "snapshot") {
+                found.push(fs::read(file).unwrap());
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn crash_recovery_and_saved_themes_survive_a_real_process_restart() {
     recovery_restart(false);
@@ -579,7 +628,9 @@ fn recovery_restart(legacy: bool) {
             fs::create_dir_all(state.path().join(name)).unwrap();
         }
     }
-    let mut crashed = Session::start_with_state("disk baseline\n", Some(state.path()));
+    let file = state.path().join("protocol.md");
+    fs::write(&file, "disk baseline\n").unwrap();
+    let mut crashed = Session::start_on(file.clone(), Some(state.path()));
     // Apply a familiar built-in theme from the command palette (Ctrl+E).
     crashed.send(b"\x05theme\r");
     crashed.until("theme picker", |s| count(&s.transcript, b"preview") > 0);
@@ -593,28 +644,10 @@ fn recovery_restart(legacy: bool) {
         fs::read_to_string(&settings).is_ok_and(|text| text.contains("theme=catppuccin-mocha"))
     });
     crashed.send("\x1b[200~unsaved 界\n\x1b[201~".as_bytes());
-    let recovery = state
-        .path()
-        .join("state")
-        .join(app_directory)
-        .join("recovery");
     crashed.until("durable recovery checkpoint", |_| {
-        fs::read_dir(&recovery).is_ok_and(|sessions| {
-            sessions.filter_map(Result::ok).any(|entry| {
-                fs::read_dir(entry.path()).is_ok_and(|files| {
-                    files.filter_map(Result::ok).any(|file| {
-                        if file.path().extension().is_none_or(|ext| ext != "snapshot") {
-                            return false;
-                        }
-                        fs::read(file.path()).is_ok_and(|bytes| {
-                            bytes
-                                .windows("unsaved 界".len())
-                                .any(|window| window == "unsaved 界".as_bytes())
-                        })
-                    })
-                })
-            })
-        })
+        records(state.path())
+            .iter()
+            .any(|record| count(record, "unsaved 界".as_bytes()) > 0)
     });
     // Abruptly terminate the entire isolated PTY process group. No clean-exit
     // code runs, and the source file was never saved.
@@ -622,45 +655,28 @@ fn recovery_restart(legacy: bool) {
         libc::kill(-(crashed.child.id() as i32), libc::SIGKILL);
     }
     crashed.child.wait().unwrap();
-    assert_eq!(
-        fs::read_to_string(&crashed.fixture).unwrap(),
-        "disk baseline\n"
-    );
-    fs::write(&crashed.fixture, "newer disk contents\n").unwrap();
-    let mut restored = Session::start_with_state("another document\n", Some(state.path()));
-    restored.until("recovery notice", |s| {
-        count(&s.transcript, b"1 document can be recovered") > 0
+    assert_eq!(fs::read_to_string(&file).unwrap(), "disk baseline\n");
+    fs::write(&file, "newer disk contents\n").unwrap();
+    // Another document hears nothing of it.
+    let other = Session::start_with_state("another document\n", Some(state.path()));
+    assert_eq!(count(&other.transcript, b"nsaved"), 0);
+    other.finish();
+    let mut restored = Session::start_on(file.clone(), Some(state.path()));
+    restored.until("the question about kept edits", |s| {
+        count(&s.transcript, b"Later") > 0
     });
-    // The notice shares the bottom line with the document's name.
-    assert!(count(&restored.transcript, b"protocol.md") > 0);
-    restored.send(b"\x05recover\r");
-    restored.until("recovery picker", |s| {
-        count(&s.transcript, b"recover copy") > 0
+    assert_eq!(count(&restored.transcript, b"changed"), 1);
+    // Restoring takes a key pressed after a look at the question, and writes
+    // nothing by itself.
+    thread::sleep(Duration::from_millis(600));
+    restored.send(b"r");
+    restored.until("the restored text", |s| {
+        count(&s.transcript, b"baseline") > 0
     });
-    restored.send(b"\r");
-    // Frames are sent as differences, so wait for text no earlier frame
-    // held in those cells: the new tab's label.
-    restored.until("recovered tab", |s| {
-        count(&s.transcript, b"Recovered protocol.md") > 0
-    });
-    let saved = state.path().join("recovered.md");
-    restored.send(SAVE);
-    restored.until("save as", |s| {
-        count(&s.transcript, b"Save As") + count(&s.transcript, b"Save as") > 0
-    });
-    restored.send(b"\x01");
-    restored.send(format!("\x1b[200~{}\x1b[201~\r", saved.display()).as_bytes());
-    restored.until("saved recovered copy", |_| {
-        fs::read_to_string(&saved).is_ok_and(|text| text == "unsaved 界\ndisk baseline\n")
-    });
-    assert_eq!(
-        fs::read_to_string(&crashed.fixture).unwrap(),
-        "newer disk contents\n"
-    );
-    // Ctrl+Q closes one tab at a time, as in micro: first the saved copy,
-    // then (in finish) the last tab, which quits.
-    restored.send(QUIT);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "newer disk contents\n");
+    restored.save_and_expect("unsaved 界\ndisk baseline\n");
     restored.finish();
+    assert!(records(state.path()).is_empty());
     if legacy {
         for name in ["config/eymi", "state/eymi"] {
             assert_eq!(fs::read_dir(state.path().join(name)).unwrap().count(), 0);
@@ -746,4 +762,167 @@ fn ctrl_click_on_a_relative_link_opens_that_file_in_a_tab() {
         count(&s.transcript, b"protocol.md") > shown
     });
     session.finish();
+}
+
+/// How an editor with unsaved work comes to an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// The terminal closes, and says so with SIGHUP.
+    Hangup,
+    /// The terminal closes on an editor that was told to ignore SIGHUP.
+    Vanish,
+    /// SIGTERM, with the terminal still there.
+    Terminate,
+    /// SIGKILL: what a crash or a power loss leaves behind.
+    Kill,
+    /// The user quits and chooses not to save.
+    Discard,
+}
+
+/// Leave `text` unsaved at the front of a document, or alone in a new
+/// untitled one, and end the editor. It must share no cell with what it is
+/// drawn over. Returns the document's file, in `state`.
+fn abandon(state: &Path, untitled: bool, text: &str, ending: Ending) -> PathBuf {
+    let leader = match ending {
+        Ending::Hangup => "exec \"$@\"",
+        Ending::Vanish => "trap '' HUP\nexec \"$@\"",
+        _ => WAITING_LEADER,
+    };
+    let file = state.join("protocol.md");
+    fs::write(&file, "disk\n").unwrap();
+    let mut session = Session::launch(file.clone(), Some(state), leader, over_ssh);
+    if untitled {
+        session.send(b"\x14"); // Ctrl+T
+    }
+    session.send(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+    session.until("the unsaved text on screen", |s| {
+        // A wide character breaks the run of cells drawn at once.
+        let last = text.split_whitespace().last().unwrap();
+        count(&s.transcript, last.as_bytes()) > 0
+    });
+    match ending {
+        Ending::Hangup | Ending::Vanish => {
+            // Closing the only master is what closing a window does.
+            session.master = File::open("/dev/null").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let status = loop {
+                if let Some(status) = session.child.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "{ending:?}: still running");
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{ending:?}");
+        }
+        Ending::Terminate => {
+            // SAFETY: the pre-exec setsid gives this session its own group.
+            unsafe { libc::kill(-(session.child.id() as i32), libc::SIGTERM) };
+            session.left_in_order(b"PICA_EXIT=143");
+        }
+        Ending::Kill => {
+            session.until("a checkpoint", |_| {
+                records(state)
+                    .iter()
+                    .any(|record| count(record, text.as_bytes()) > 0)
+            });
+            // SAFETY: as above.
+            unsafe { libc::kill(-(session.child.id() as i32), libc::SIGKILL) };
+            session.child.wait().unwrap();
+        }
+        Ending::Discard => {
+            session.until("a checkpoint", |_| !records(state).is_empty());
+            session.send(QUIT);
+            session.until("the unsaved question", |s| {
+                count(&s.transcript, b"Discard") > 0
+            });
+            session.send(b"n");
+            if untitled {
+                // The file's own tab is left, with nothing unsaved in it.
+                let shown = count(&session.transcript, b"protocol.md");
+                session.until("the file again", |s| {
+                    count(&s.transcript, b"protocol.md") > shown
+                });
+                session.send(QUIT);
+            }
+            session.left_in_order(EXITED);
+        }
+    }
+    file
+}
+
+/// A hangup, and what was typed right before it, arrive together.
+#[test]
+fn what_was_typed_just_before_the_window_closed_is_kept() {
+    let state = tempfile::tempdir().unwrap();
+    let mut session = Session::start_with_state("disk\n", Some(state.path()));
+    let typed = "last words ";
+    session.send(typed.as_bytes());
+    // SAFETY: the pre-exec setsid gives this session its own group.
+    unsafe { libc::kill(-(session.child.id() as i32), libc::SIGTERM) };
+    session.left_in_order(b"PICA_EXIT=143");
+    let records = records(state.path());
+    assert_eq!(records.len(), 1);
+    assert_eq!(count(&records[0], b"last words disk"), 1);
+}
+
+#[test]
+fn a_closed_window_keeps_edits_to_files_and_drops_untitled_text() {
+    for ending in [
+        Ending::Hangup,
+        Ending::Vanish,
+        Ending::Terminate,
+        Ending::Kill,
+        Ending::Discard,
+    ] {
+        for untitled in [true, false] {
+            let state = tempfile::tempdir().unwrap();
+            let file = abandon(state.path(), untitled, "new 界 words ", ending);
+            let kept = match (ending, untitled) {
+                (Ending::Discard, _) => false,
+                (Ending::Kill, _) => true,
+                (_, untitled) => !untitled,
+            };
+            let records = records(state.path());
+            assert_eq!(
+                records.len(),
+                usize::from(kept),
+                "{ending:?}, untitled: {untitled}"
+            );
+            if let Some(record) = records.first() {
+                assert_eq!(count(record, "new 界 words ".as_bytes()), 1);
+            } else {
+                // Nothing kept, and no empty folder left to say so.
+                let sessions = fs::read_dir(state.path().join("state/pica/recovery"))
+                    .unwrap()
+                    .count();
+                assert_eq!(sessions, 0, "{ending:?}, untitled: {untitled}");
+            }
+            // Only a crash makes news, once, and only of untitled text.
+            for start in 0..2 {
+                let mut next = Session::start_with_state("other\n", Some(state.path()));
+                let news = kept && untitled && start == 0;
+                if news {
+                    next.until("the news", |s| count(&s.transcript, b"crash") > 0);
+                }
+                let told = count(&next.transcript, b"crash");
+                assert_eq!(told, usize::from(news), "{ending:?}, start {start}");
+                assert_eq!(count(&next.transcript, b"Later"), 0);
+                next.finish();
+            }
+            // The file asks about its edits when it is opened.
+            let mut next = Session::start_on(file, Some(state.path()));
+            if kept && !untitled {
+                next.until("the question", |s| count(&s.transcript, b"Later") > 0);
+                thread::sleep(Duration::from_millis(600));
+                next.send(b"d");
+                next.until("the edits discarded", |s| {
+                    count(&s.transcript, b"Discarded") > 0
+                });
+                assert!(self::records(state.path()).is_empty());
+            } else {
+                assert_eq!(count(&next.transcript, b"Later"), 0, "{ending:?}");
+            }
+            next.finish();
+        }
+    }
 }

@@ -1,4 +1,4 @@
-use crate::workspace::Workspace as App;
+use crate::{closing, workspace::Workspace as App};
 #[cfg(unix)]
 use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use crossterm::{
@@ -21,6 +21,7 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const RAW: u8 = 1;
@@ -137,13 +138,34 @@ impl Drop for TerminalGuard {
     }
 }
 
-pub fn run(app: &mut App) -> io::Result<()> {
+/// Edit until the user quits or the window closes. Quitting leaves nothing
+/// behind; a closed window keeps the unsaved edits to files, and only those.
+/// Returns whether the user quit.
+pub fn run(app: &mut App) -> io::Result<bool> {
     let guard = TerminalGuard::new();
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(output))?;
+    let result = edit(app, &mut terminal);
+    if app.should_exit {
+        app.finish_state()?;
+        return Ok(true);
+    }
+    match result {
+        Err(error) if !closing::lost(&error) => Err(error),
+        _ => {
+            // Dropping it would show the cursor, which the guard does too,
+            // and would panic where standard error went with the terminal.
+            std::mem::forget(terminal);
+            app.close_window()?;
+            Ok(false)
+        }
+    }
+}
+
+fn edit(app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
     let mut redraw = true;
-    while !app.should_exit {
+    while !app.should_exit && !closing::closing() {
         if redraw {
             // Present each frame atomically where the terminal supports it.
             queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
@@ -151,13 +173,32 @@ pub fn run(app: &mut App) -> io::Result<()> {
             execute!(terminal.backend_mut(), EndSynchronizedUpdate)?;
         }
         redraw = false;
+        // With `use-dev-tty`, a closed terminal ends this wait. Crossterm's
+        // default reader would try to read it forever. A wait of zero reads
+        // nothing at all.
         if event::poll(app.patience())? {
             app.handle_event(event::read()?);
             redraw = true;
         }
-        redraw |= app.tick();
+        if closing::closing() {
+            catch_up(app);
+        } else {
+            redraw |= app.tick();
+        }
     }
-    app.finish_state()
+    Ok(())
+}
+
+/// What was typed before the window closed still counts, if it is here.
+fn catch_up(app: &mut App) {
+    let end = Instant::now() + Duration::from_millis(50);
+    while !app.should_exit
+        && Instant::now() < end
+        && event::poll(Duration::from_millis(1)).unwrap_or(false)
+        && let Ok(event) = event::read()
+    {
+        app.handle_event(event);
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -281,7 +281,7 @@ generated files quick to edit.
 
 The palette also holds the commands without a key of their own: Save as,
 Reload, Quit pica (all tabs), the outline sidebar, Switch document, Go to
-heading, themes, icons, indentation, tab width and document recovery. In the palette, pickers and
+heading, themes, icons, indentation, tab width and Recover lost text. In the palette, pickers and
 the go-to-line prompt, Esc or Ctrl+Q closes them without doing anything.
 
 Questions such as "Save changes before closing?", "Replace file?" and
@@ -291,6 +291,11 @@ question and no more: until it is let go, or another key is pressed, it
 neither answers the next question nor types. When several unsaved tabs are
 asked about in turn, press the key again for each, a moment apart.
 
+A file with edits that an earlier window or a crash left unsaved asks about
+them when it opens: R restores them as one change you can undo, D discards
+them, and Esc decides later. R and D wait until you have not typed for a
+moment, so typing ahead never answers.
+
 The outline sidebar is a preference: once turned on, it shows beside every
 Markdown document that has at least one heading, in a window at least 60
 columns wide, and nowhere else. Code, plain text and Markdown without
@@ -298,7 +303,7 @@ headings keep the whole window. While you type, it waits for a pause before
 it appears or goes, so a heading half written does not move the text.
 
 The status line shows two kinds of message. A notice, such as "Saved" or
-the count of documents to recover at launch, goes away with the next
+the one about untitled text kept from a crash, goes away with the next
 keypress. A problem, such as a failed save, is highlighted and stays while
 you work until Esc dismisses it; the status line says so.
 
@@ -380,7 +385,7 @@ below apply to your keys too: some combinations never reach a program.
 | `indentation` | Indentation: tabs or spaces |
 | `tab-width` | Tab width |
 | `reload` | Reload file from disk |
-| `recover-documents` | Recover documents |
+| `recover-documents` | Recover lost text |
 | `toggle-start` | Start with the picker or a blank page |
 
 To bind something that has no command name, such as select all or paste,

@@ -154,7 +154,7 @@ impl Command {
             Self::Indentation => "Indentation: tabs or spaces…",
             Self::TabWidth => "Tab width…",
             Self::Reload => "Reload file from disk",
-            Self::Recover => "Recover documents…",
+            Self::Recover => "Recover lost text…",
             Self::Start => "Start with the picker or a blank page",
         }
     }

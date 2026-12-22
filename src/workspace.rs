@@ -3,6 +3,9 @@
 mod answer_tests;
 mod bindings;
 mod files;
+mod kept;
+#[cfg(test)]
+mod kept_tests;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]
@@ -17,6 +20,7 @@ mod sidebar;
 #[cfg(test)]
 mod state_tests;
 mod tabs;
+use crate::recovery::Candidate;
 use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
 use crate::{app::App, clipboard::Clipboard, keys, projection::safe_text};
@@ -39,7 +43,6 @@ use std::{
     io,
     path::{Component, Path, PathBuf},
 };
-use unicode_width::UnicodeWidthStr;
 
 /// The platform's opener for web and mail addresses.
 #[cfg(not(test))]
@@ -107,10 +110,20 @@ struct Tab {
     // Retain the accepted identity while a directory is temporarily unavailable.
     // Resolving another tab must never depend on access to this tab's path.
     identity: Option<PathBuf>,
-    recovered: Option<(String, Option<PathBuf>)>,
+    /// Edits an earlier session kept for this file have not been looked for.
+    unasked: bool,
 }
 
 impl Tab {
+    fn new(editor: App, number: usize, identity: Option<PathBuf>) -> Self {
+        Self {
+            unasked: editor.path().is_some(),
+            editor,
+            number,
+            identity,
+        }
+    }
+
     fn refresh_identity(&mut self) {
         if let Some(path) = self.editor.path()
             && let Ok(identity) = path_identity(path)
@@ -143,7 +156,9 @@ enum ChoiceMode {
         original: Theme,
         themes: Vec<Theme>,
     },
-    Recovery,
+    Recovery {
+        found: Vec<Candidate>,
+    },
     Indent {
         choices: Vec<Option<Indent>>,
     },
@@ -175,6 +190,7 @@ pub struct Workspace {
     sidebar: Sidebar,
     palette: Option<Palette>,
     choice: Option<Choice>,
+    offer: Option<kept::Offer>,
     persistence: Option<Persistence>,
     last_tick: Instant,
     /// When the last key that edits text was pressed, if nothing else has
@@ -206,12 +222,7 @@ impl Workspace {
     pub fn open(path: Option<PathBuf>) -> io::Result<Self> {
         let identity = path.as_deref().map(path_identity).transpose()?;
         Ok(Self {
-            tabs: vec![Tab {
-                editor: App::open(path)?,
-                number: 1,
-                identity,
-                recovered: None,
-            }],
+            tabs: vec![Tab::new(App::open(path)?, 1, identity)],
             active: 0,
             next_number: 2,
             clipboard: Clipboard::internal(),
@@ -221,6 +232,7 @@ impl Workspace {
             sidebar: Sidebar::default(),
             palette: None,
             choice: None,
+            offer: None,
             persistence: None,
             last_tick: Instant::now(),
             last_typed: None,
@@ -289,12 +301,7 @@ impl Workspace {
                 }
                 Launch::Piped(text, position) => (App::piped(text), None, position),
             };
-            let mut tab = Tab {
-                editor,
-                number: workspace.next_number,
-                identity,
-                recovered: None,
-            };
+            let mut tab = Tab::new(editor, workspace.next_number, identity);
             if let Some((line, column)) = position {
                 tab.editor.go_to(line, column);
             }
@@ -302,12 +309,9 @@ impl Workspace {
             workspace.tabs.push(tab);
         }
         if workspace.tabs.is_empty() {
-            workspace.tabs.push(Tab {
-                editor: App::open(None)?,
-                number: workspace.next_number,
-                identity: None,
-                recovered: None,
-            });
+            workspace
+                .tabs
+                .push(Tab::new(App::open(None)?, workspace.next_number, None));
             workspace.next_number += 1;
         }
         if let Some(directory) = directory {
@@ -348,16 +352,17 @@ impl Workspace {
     }
 
     fn new_tab(&mut self) {
+        self.add_tab(App::open(None).expect("empty document"), None);
+        self.adopt_view();
+    }
+
+    /// Put `editor` in a tab of its own, in front. Edits kept for its file
+    /// are asked about from there: see `offer_kept`.
+    fn add_tab(&mut self, editor: App, identity: Option<PathBuf>) {
         self.editor_mut().deactivate();
-        self.tabs.push(Tab {
-            editor: App::open(None).expect("empty document"),
-            number: self.next_number,
-            identity: None,
-            recovered: None,
-        });
+        self.tabs.push(Tab::new(editor, self.next_number, identity));
         self.next_number += 1;
         self.active = self.tabs.len() - 1;
-        self.adopt_view();
         self.sidebar.selected = 0;
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -374,19 +379,8 @@ impl Workspace {
         if let Some(identity) = &identity {
             self.note_opened(identity);
         }
-        self.editor_mut().deactivate();
-        self.tabs.push(Tab {
-            editor,
-            number: self.next_number,
-            identity,
-            recovered: None,
-        });
-        self.next_number += 1;
-        self.active = self.tabs.len() - 1;
+        self.add_tab(editor, identity);
         self.adopt_view();
-        self.sidebar.selected = 0;
-        self.tab_hits.clear();
-        self.sidebar.invalidate();
         Ok(())
     }
 
@@ -874,7 +868,11 @@ impl Workspace {
                         self.persist_theme(*theme);
                     }
                 }
-                ChoiceMode::Recovery => self.recover_document(index),
+                ChoiceMode::Recovery { mut found } => {
+                    if index < found.len() {
+                        self.recover(found.swap_remove(index));
+                    }
+                }
                 ChoiceMode::Indent { choices } => {
                     if let Some(choice) = choices.get(index) {
                         crate::app::set_indent_preference(*choice);
@@ -943,6 +941,9 @@ impl Workspace {
     /// one: its kind, the tab it is about, and how many tabs are left to ask.
     fn question(&self) -> Option<(u8, usize, usize)> {
         let tab = self.tabs[self.active].number;
+        if self.offer.is_some() {
+            return Some((u8::MAX, tab, 0));
+        }
         match self.pending.as_ref().filter(|pending| !pending.saving) {
             Some(pending) => Some((0, tab, pending.remaining.len())),
             None => self.editor().question().map(|kind| (kind, tab, 0)),
@@ -991,6 +992,7 @@ impl Workspace {
             .filter(|key| key.answers())
             .and_then(|key| Some((key, self.question()?)));
         self.dispatch(event);
+        self.offer_kept();
         // A character that made the question go away, or gave way to the
         // next one, answered it.
         if let Some((key, asked)) = asked
@@ -1016,6 +1018,7 @@ impl Workspace {
             && self.palette.is_none()
             && self.files.picker.is_none()
             && self.pending.is_none()
+            && self.offer.is_none()
             && self.editor().workspace_commands_allowed()
     }
 
@@ -1105,6 +1108,10 @@ impl Workspace {
         }
         if self.files.picker.is_some() {
             self.picker_event(event);
+            return;
+        }
+        if self.offer.is_some() {
+            self.answer_offer(event);
             return;
         }
         if let Some(body) = self.unsaved_question() {
@@ -1402,7 +1409,6 @@ impl Workspace {
         )
     }
 
-    /// The tab's display name, disambiguated by parent directory when needed.
     /// Where a document is, for the bottom line: its path from the working
     /// folder when it is inside, else its name.
     fn place(&self, index: usize) -> String {
@@ -1418,6 +1424,7 @@ impl Workspace {
             .unwrap_or_else(|| self.name(index))
     }
 
+    /// The tab's display name, disambiguated by parent directory when needed.
     fn name(&self, index: usize) -> String {
         let tab = &self.tabs[index];
         let filename = tab
@@ -1441,17 +1448,7 @@ impl Workspace {
                     name.to_string_lossy().into_owned()
                 }
             })
-            .unwrap_or_else(|| {
-                tab.recovered
-                    .as_ref()
-                    .map(|(label, _)| {
-                        format!(
-                            "Recovered {}",
-                            label.rsplit(['/', '\\']).next().unwrap_or(label)
-                        )
-                    })
-                    .unwrap_or_else(|| untitled(tab.number))
-            });
+            .unwrap_or_else(|| untitled(tab.number));
         safe_text(&filename)
     }
 
@@ -1499,6 +1496,7 @@ impl Workspace {
         let sidebar_visible = self.update_outline();
         let show_cursor = self.palette.is_none()
             && self.choice.is_none()
+            && self.offer.is_none()
             && !self.sidebar.focused
             && self.pending.as_ref().is_none_or(|p| p.saving);
         let sidebar_width = if sidebar_visible {
@@ -1573,6 +1571,7 @@ impl Workspace {
                 UNSAVED_WIDTH,
             );
         }
+        self.draw_offer(frame);
         if let Some(palette) = &mut self.palette {
             palette.draw(frame);
         }
@@ -1589,29 +1588,6 @@ pub(crate) fn untitled(number: usize) -> String {
         "untitled".into()
     } else {
         format!("untitled {number}")
-    }
-}
-
-/// Keep the basename visible; use spare dialog space for its nearest parent.
-fn compact_path(path: &Path, width: usize) -> String {
-    let name = safe_text(
-        &path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy(),
-    );
-    let name_width = UnicodeWidthStr::width(name.as_str());
-    let parent = path.parent().and_then(Path::file_name);
-    if name_width + 2 <= width
-        && let Some(parent) = parent
-    {
-        let parent = clipped(
-            &safe_text(&parent.to_string_lossy()),
-            width - name_width - 1,
-        );
-        format!("{parent}/{name}")
-    } else {
-        clipped(&name, width)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Where the picker meets the open documents: what opens it, and what
 //! happens to the file it hands back.
-use super::{Intent, Tab, Workspace, safe_text};
+use super::{Intent, Workspace, safe_text};
 use crate::picker::{self, Action, History, Memory, Mode, Picker, Spot};
 use crossterm::event::Event;
 use ratatui::Frame;
@@ -48,11 +48,13 @@ fn now() -> i64 {
 impl Workspace {
     /// Once everything named on the command line is open: show the picker if
     /// a folder was named, or, with `alone`, if nothing was at all and the
-    /// user has not asked for a blank page.
+    /// user has not asked for a blank page. Without it, what earlier sessions
+    /// kept may come up; with it, that waits until the picker is closed.
     pub fn begin(&mut self, alone: bool) {
         if self.files.given || alone && self.starts_with_picker() {
             self.open_files();
         }
+        self.offer_kept();
     }
 
     /// Ctrl+P and Ctrl+O, and the command behind them: choose a file.
@@ -153,11 +155,8 @@ impl Workspace {
 
     /// An untitled page nobody has written on, which a chosen file replaces.
     fn is_blank(&self, index: usize) -> bool {
-        let Tab {
-            editor, recovered, ..
-        } = &self.tabs[index];
+        let editor = &self.tabs[index].editor;
         editor.path().is_none()
-            && recovered.is_none()
             && editor.document.text().is_empty()
             && !editor.document.is_dirty()
             && !editor.document.can_undo()
@@ -194,6 +193,8 @@ impl Workspace {
             Action::None => news,
             action => {
                 self.picker_action(action);
+                // An Enter that waited for the list opens a file with no event.
+                self.offer_kept();
                 true
             }
         }
