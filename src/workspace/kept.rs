@@ -237,7 +237,7 @@ impl Workspace {
                 (name, ago(kept.time))
             })
             .collect();
-        self.editor_mut().deactivate();
+        self.editor_mut().pause();
         self.choice = Some(Choice {
             picker: Picker::new(
                 "Recover lost text",

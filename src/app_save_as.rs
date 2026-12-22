@@ -125,7 +125,7 @@ impl App {
             path,
             ..SaveAs::default()
         };
-        self.overlay = Overlay::SaveAs { quit_after };
+        self.open_dialog(Overlay::SaveAs { quit_after });
     }
 
     /// Forget the dialog's state, including any file contents it holds.
@@ -370,8 +370,7 @@ impl App {
         self.inform("Saved");
         self.last_disk_change = None;
         self.document.mark_saved();
-        self.overlay = Overlay::None;
-        self.close_save_as();
+        self.close_dialog();
         self.should_exit = quit_after;
     }
 
@@ -469,7 +468,7 @@ impl App {
             "› ",
             &state.path,
             Focus::Query,
-            true,
+            !self.help,
             None,
         );
         if let Some(note) = note {

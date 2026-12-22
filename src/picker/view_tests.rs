@@ -102,7 +102,7 @@ impl Bench {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
-                self.picker.draw(frame, None);
+                self.picker.draw(frame, None, true);
             })
             .unwrap();
         terminal
@@ -266,6 +266,30 @@ fn text_mode_groups_hits_by_file_and_enter_opens_at_the_match() {
     assert!(bench.screen(80, 12)[0].starts_with("› app"));
     bench.type_text("52");
     assert!(bench.screen(80, 12)[0].starts_with("› 52 "));
+}
+
+#[test]
+fn a_text_search_that_takes_long_says_so_until_it_ends() {
+    let dir = small();
+    let mut bench = open(&dir, Mode::Text, &mut Memory::default());
+    // The files are still being listed, and none has come yet.
+    let listing = std::mem::replace(
+        &mut bench.picker.listing,
+        Listing::start(root(&dir), Default::default()),
+    );
+    bench.picker.text.forget_files();
+    bench.picker.query.insert("osc 52");
+    bench.picker.search();
+    assert_eq!(bench.screen(80, 12)[2], "");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(bench.picker.text.tick().0);
+    let screen = bench.screen(80, 12);
+    assert_eq!(screen[2], "  Searching…");
+    assert!(!screen[0].contains(" in "), "{screen:?}");
+    bench.picker.listing = listing;
+    bench.picker.text.feed(&bench.picker.listing);
+    bench.picker.settle();
+    assert!(bench.screen(80, 12)[0].contains("3 in 2 files"));
 }
 
 #[test]
@@ -491,13 +515,9 @@ fn the_query_is_an_ordinary_field_and_other_keys_move_in_the_list() {
     assert_eq!(bench.picker.mode, Mode::Text);
     bench.control('o');
     assert_eq!(bench.picker.mode, Mode::Files);
-    // What closes every list closes this one.
+    // What closes every list closes this one, and nothing else does.
     assert!(matches!(bench.control('w'), Action::Close));
-    assert!(matches!(bench.control('e'), Action::Close));
-    assert!(matches!(
-        bench.press(KeyCode::Char('p'), both),
-        Action::Close
-    ));
+    assert!(matches!(bench.control('e'), Action::None));
 }
 
 #[cfg(unix)]
