@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
-"""Replay pica's bounded real-executable visual/protocol scenarios.
+"""Check the built pica in a real terminal, suite by suite.
 
-python3 tests/ui/visual/run.py --tool /path/to/tui-test --binary /path/to/pica \
-    --output target/visual-baseline --keyboard baseline
+python3 tests/ui/visual/run.py                 # everything, against target/debug/pica
+python3 tests/ui/visual/run.py chrome themes   # two suites
 
-Use --keyboard enhanced for the terminal fix; --suite captures lets the UI
-agent inspect its own executable. Output must be a NEW directory. No original
-fixture is modified, no OS clipboard keys are used, and no GUI is opened.
+Every suite works on its own copy of a fixture. Its PNGs, cells, raw terminal
+bytes, and assertions stay in the output folder, which is printed at the end.
 """
 
 import argparse
+import contextlib
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
+import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
-HELPER = ROOT / "tools/tui-test/session.py"
-if not HELPER.exists():
-    HELPER = Path(__file__).with_name("session.py")  # Saved artifact replay bundle.
-sys.path.insert(0, str(HELPER.parent))
-from session import Session, write_json  # noqa: E402
+sys.path.insert(0, str(ROOT / "tools/tui-test"))
+from session import BINARY, PALETTES, Session, exit_on_signals, write_json  # noqa: E402
 
 
 def match_number(session):
@@ -169,31 +166,17 @@ def captures(session):
     session.check(not any(c["png_error"] for c in session.captures), "Simplified fixture exports all native PNGs")
 
 
-def protocol(session, expected):
+def protocol(session):
     open_find(session)
     session.key("Enter")
     expect_match(session, 2, "Plain Enter advances to result two")
-    activation = b"\x1b[>1u" in session.traffic("READ")
-    session.check(activation == (expected == "enhanced"), "Observed application keyboard activation matches profile",
-                  requested=expected, activated=activation)
+    session.check(b"\x1b[>1u" in session.traffic("READ"), "The application asks for enhanced keys")
     offset = session.log.stat().st_size
     session.key("Shift+Enter")
-    actual_bytes = session.traffic("WRITE", offset)
-    actual_match = match_number(session)
-    report = {"expected_profile": expected, "app_activation_observed": activation,
-              "backend_shift_enter_hex": actual_bytes.hex(), "backend_shift_enter_repr": repr(actual_bytes),
-              "result_after_backend_shift_enter": actual_match,
-              "installed_ghostty_1_3_1_default_hex": b"\x1b[27;2;13~".hex(),
-              "backend_default_differs_from_ghostty_1_3_1": actual_bytes != b"\x1b[27;2;13~" if expected == "baseline" else None,
-              "note": "Only backend-generated input after observed activation proves negotiation. Raw cases below are parser regressions."}
-    write_json(session.output / "protocol.json", report)
-    if expected == "enhanced":
-        session.check(actual_bytes == b"\x1b[13;2u" and actual_match == 1,
-                      "Backend encoder responds to app-requested enhancement and selects previous", **report)
-    else:
-        known_results = {b"\x1b[27;2;13~": 2, b"\r": 3, b"\x1b[13;2u": 1}
-        session.check(actual_bytes in known_results and actual_match == known_results.get(actual_bytes),
-                      "Baseline backend bytes and app result are recorded, without assuming Ghostty equivalence", **report)
+    # The terminal encodes this key itself, so these bytes prove the request worked.
+    sent = session.traffic("WRITE", offset)
+    session.check(sent == b"\x1b[13;2u", "The terminal sends Shift+Enter as an enhanced key", sent=repr(sent))
+    expect_match(session, 1, "Shift+Enter selects the previous result")
     session.capture("01-backend-shift-enter")
     for _ in range(3):
         if match_number(session) == 2:
@@ -222,13 +205,6 @@ def unicode_and_edits(session):
     state, cells = session.capture("01-original-unicode")
     session.check(any(c["char"] == "e\u0301" for c in cells), "Combining sequence retained in actual cells")
     session.check("👩🏽\u200d💻".encode() in session.traffic("READ"), "Application emits complete original ZWJ bytes")
-    write_json(session.output / "unicode-rendering-limitations.json", {
-        "full_visual_acceptance": False,
-        "combining_cell_preserved": True,
-        "zwj_cluster_in_single_cell": any(c["char"] == "👩🏽\u200d💻" for c in cells),
-        "dec_2027_grapheme_mode_requested": b"\x1b[?2027h" in session.traffic("READ"),
-        "observation": "Native PNG rejects combining cells. Raw ZWJ bytes survive, but backend cells split the emoji and app cursor positioning overlaps it. SVG conversion cannot repair cell state.",
-    })
     session.key("Ctrl+Home")
     click_word(session, "□")
     session.key("Ctrl+s")
@@ -526,8 +502,6 @@ def chrome(session):
     session.key("Ctrl+Shift+Right")
     session.check(selection_visible(before, session.cells()), "Document selection is visible before theme changes")
     catalog = ROOT / "third_party/iterm2-themes/palettes.json"
-    if not catalog.exists():
-        catalog = Path(__file__).with_name("palettes.json")
     palettes = {theme["name"]: theme for theme in json.loads(catalog.read_text())["themes"]}
     for index, theme in enumerate(["Sage Dark", "Sage Light", "Dracula", "Catppuccin Latte", "Nord"]):
         session.key("Ctrl+e")
@@ -636,8 +610,6 @@ def reliability(session):
 
 def themes(session):
     catalog = ROOT / "third_party/iterm2-themes/palettes.json"
-    if not catalog.exists():
-        catalog = Path(__file__).with_name("palettes.json")
     data = json.loads(catalog.read_text())
     palettes = {theme["name"]: theme for theme in data["themes"]}
     names = ["Catppuccin Mocha", "Catppuccin Latte", "Dracula", "Nord", "Gruvbox Dark", "TokyoNight", "iTerm2 Solarized Light"]
@@ -994,80 +966,75 @@ def rendering(session):
     session.check(not any(c["png_error"] for c in session.captures), "Rendering captures export as PNGs")
 
 
+SUITES = {  # name: (scenario, fixture, size, text that shows it has opened)
+    "captures": (captures, "screenshots.md", (80, 24), "Terminal acceptance"),
+    "protocol": (protocol, "screenshots.md", (80, 24), "Terminal acceptance"),
+    "unicode": (unicode_and_edits, "acceptance.md", (80, 24), "Terminal acceptance"),
+    "workspace": (workspace, "writing.md", (160, 45), "A calmer place to write"),
+    "themes": (themes, "writing.md", (160, 45), "A calmer place to write"),
+    "reliability": (reliability, "writing.md", (160, 45), "A calmer place to write"),
+    "chrome": (chrome, "chrome.md", (160, 45), "Chrome acceptance"),
+    "workflows": (workflows, "workflows.md", (160, 45), "Workflow acceptance"),
+    "rendering": (rendering, "rendering.md", (120, 40), "Rendering acceptance"),
+}
+
+
+def leave(session):
+    """Quit normally. Ctrl+Q closes one tab at a time and quits after the
+    last; every suite leaves only clean tabs behind."""
+    session.key("Escape")
+    for _ in range(10):
+        session.key("Ctrl+q")
+        if b"\x1b[?1049l" in session.traffic("READ"):
+            break
+    output = session.traffic("READ")
+    session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),
+                  "Graceful exit pops keyboard enhancement once before leaving alternate screen")
+
+
+def run(suite, args):
+    scenario, fixture, size, title = SUITES[suite]
+    app_args = ["--theme", args.theme] + (["--icons", args.icons] if args.icons else [])
+    output, error = args.output / suite, None
+    try:
+        with Session(args.tool, args.binary, output, Path(__file__).with_name(fixture), args.palette,
+                     size=size, app_args=app_args, font=args.font) as session:
+            try:
+                session.call("expect", "text", title, "--timeout", 3000)
+                scenario(session)
+                leave(session)
+            except Exception:
+                with contextlib.suppress(Exception):  # The first error is the one to report.
+                    session.capture("failure")
+                raise
+    except Exception as failure:
+        error = f"{type(failure).__name__}: {failure}"
+    write_json(output / "result.json", {"passed": error is None, "error": error})
+    print(f"FAIL {suite}: {error}" if error else f"PASS {suite}", flush=True)
+    return error is None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tool", required=True)
-    parser.add_argument("--binary", required=True)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--keyboard", choices=["baseline", "enhanced"], default="enhanced")
-    parser.add_argument("--suite", choices=["all", "captures", "protocol", "unicode", "workspace", "themes", "reliability", "chrome", "workflows", "rendering"], default="all")
-    parser.add_argument("--palette", choices=["dark", "light"], default="dark")
-    parser.add_argument("--theme", choices=["dark", "light", "terminal"],
-                        help="Editor theme; omitted for compatibility with older binaries")
-    parser.add_argument("--icons", choices=["plain", "nerd"], help="Editor icon mode; omitted for older binaries")
-    parser.add_argument("--font", default="JetBrains Mono", help="Preferred tui-test recording font family")
+    parser.add_argument("suites", nargs="*", metavar="suite", help="any of: " + ", ".join(SUITES))
+    parser.add_argument("--tool", help="tui-test to use instead of the pinned one")
+    parser.add_argument("--binary", default=BINARY, type=Path)
+    parser.add_argument("--output", type=Path, help="a new folder; default target/visual/<time>")
+    parser.add_argument("--palette", choices=PALETTES, default="dark", help="the terminal's colors")
+    parser.add_argument("--theme", choices=["dark", "light", "terminal"], help="pica's theme; follows --palette")
+    parser.add_argument("--icons", choices=["plain", "nerd"])
+    parser.add_argument("--font", default="JetBrains Mono")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(__file__, args.output / "scenario.py")
-    shutil.copyfile(HELPER, args.output / "session.py")
-    for fixture in ["acceptance.md", "screenshots.md", "writing.md", "chrome.md", "workflows.md", "rendering.md"]:
-        shutil.copyfile(Path(__file__).with_name(fixture), args.output / fixture)
-    shutil.copyfile(ROOT / "third_party/iterm2-themes/palettes.json" if (ROOT / "third_party/iterm2-themes/palettes.json").exists() else Path(__file__).with_name("palettes.json"), args.output / "palettes.json")
-    write_json(args.output / "invocation.json", vars(args) | {"output": str(args.output.resolve())})
-    suites = ["captures", "protocol", "unicode", "workspace", "themes", "reliability", "chrome", "workflows", "rendering"] if args.suite == "all" else [args.suite]
-    for suite in suites:
-        fixture = {"unicode": "acceptance.md", "workspace": "writing.md", "themes": "writing.md", "reliability": "writing.md", "chrome": "chrome.md", "workflows": "workflows.md", "rendering": "rendering.md"}.get(suite, "screenshots.md")
-        app_args = ["--theme", args.theme] if args.theme else []
-        if args.icons:
-            app_args.extend(["--icons", args.icons])
-        session = Session(args.tool, args.binary, args.output / suite,
-                          Path(__file__).with_name(fixture), args.palette,
-                          size=(120, 40) if suite == "rendering" else (160, 45) if suite in ("workspace", "themes", "reliability", "chrome", "workflows") else (80, 24), app_args=app_args, font=args.font)
-        try:
-            session.start()
-            title = "Workflow acceptance" if suite == "workflows" else "Chrome acceptance" if suite == "chrome" else "Rendering acceptance" if suite == "rendering" else "A calmer place to write" if suite in ("workspace", "themes", "reliability") else "Terminal acceptance"
-            session.call("expect", "text", title, "--timeout", 3000)
-            if suite == "captures":
-                captures(session)
-            elif suite == "protocol":
-                protocol(session, args.keyboard)
-            elif suite == "workspace":
-                workspace(session)
-            elif suite == "themes":
-                themes(session)
-            elif suite == "reliability":
-                reliability(session)
-            elif suite == "chrome":
-                chrome(session)
-            elif suite == "workflows":
-                workflows(session)
-            elif suite == "rendering":
-                rendering(session)
-            else:
-                unicode_and_edits(session)
-            session.key("Escape")
-            # Like micro, Ctrl+Q closes one tab at a time and quits after the
-            # last; every suite leaves only clean tabs behind.
-            for _ in range(10):
-                session.key("Ctrl+q")
-                if b"\x1b[?1049l" in session.traffic("READ"):
-                    break
-            output = session.traffic("READ")
-            if args.keyboard == "enhanced":
-                session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),
-                              "Graceful exit pops keyboard enhancement once before leaving alternate screen")
-            write_json(session.output / "result.json", {
-                "assertions_passed": True, "suite": suite,
-                "full_renderer_acceptance": False,
-                "png_failures": [c["name"] for c in session.captures if c["png_error"]],
-                "scope": "Simplified visual fixture and protocol/source checks; Unicode rendering limits remain.",
-            })
-            print(f"PASS {suite} assertions (renderer limitations remain): {session.output}", flush=True)
-        except Exception as error:
-            write_json(session.output / "result.json", {"passed": False, "error": str(error), "suite": suite})
-            raise
-        finally:
-            session.close()
+    unknown = set(args.suites) - set(SUITES)
+    if unknown:
+        parser.error("no such suite: " + ", ".join(sorted(unknown)))
+    args.theme = args.theme or args.palette
+    args.output = (args.output or ROOT / "target/visual" / time.strftime("%Y%m%d-%H%M%S")).resolve()
+    args.output.mkdir(parents=True)
+    exit_on_signals()
+    results = [run(suite, args) for suite in args.suites or SUITES]
+    print(args.output)
+    sys.exit(not all(results))
 
 
 if __name__ == "__main__":
