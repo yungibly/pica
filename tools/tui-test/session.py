@@ -25,6 +25,7 @@ import tempfile
 import time
 
 VERSION = "tui-test 0.1.2"
+INPUTS = {"click", "key", "mouse", "resize", "submit", "type", "write"}
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "target/debug/pica"
 LOOK = ROOT / "target/look"
@@ -120,6 +121,7 @@ class Session:
         (self.output / "actions.jsonl").unlink(missing_ok=True)
         self.assertions, self.captures = [], []
         self.started, self.pid = False, None
+        self.unanswered = None  # Where the log stood before the last input.
         self.fixture = None
         if fixture:
             self.fixture = self.output / Path(fixture).name
@@ -167,6 +169,8 @@ class Session:
             actions.write(json.dumps({"argv": list(map(str, args)), "returncode": process.returncode,
                                       "output": (process.stdout + process.stderr)[:2000],
                                       "log_offset": start}) + "\n")
+        if args[0] in INPUTS:
+            self.unanswered = start
         if process.returncode and not allow_failure:
             raise RuntimeError(f"tui-test {args}: {process.stdout} {process.stderr}")
         data = json.loads(process.stdout) if process.stdout.strip() else {}
@@ -188,6 +192,19 @@ class Session:
         self.call("wait", "exit", "--timeout", 5000)
 
     def settle(self):
+        """Wait until pica has answered the last input and the screen holds still.
+
+        tui-test alone calls a screen idle that has not changed lately, even
+        when a key was sent just now and pica has yet to act on it.
+        """
+        deadline = time.monotonic() + 1  # Some input changes nothing on screen.
+        while self.unanswered is not None and time.monotonic() < deadline:
+            with open(self.log, "rb") as log:
+                log.seek(self.unanswered)
+                if re.search(rb"^\S+ READ ", log.read(), re.MULTILINE):
+                    break
+            time.sleep(0.01)
+        self.unanswered = None
         self.call("wait", "idle", "--timeout", "3000")
 
     def state(self):
