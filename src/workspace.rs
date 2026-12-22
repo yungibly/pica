@@ -1549,14 +1549,15 @@ impl Workspace {
     fn unsaved_question(&self) -> Option<Vec<Line<'static>>> {
         let pending = self.pending.as_ref().filter(|pending| !pending.saving)?;
         let quitting = pending.intent == Intent::Quit;
-        let last = if quitting {
-            "Other unsaved tabs are checked next; cancelling keeps every tab."
-        } else if self.tabs.len() == 1 {
-            "This is the last tab; pica quits after it closes."
+        // What follows from the answer, where it is not plain from the question.
+        let last = if quitting && pending.remaining.len() > 1 {
+            Some("Other unsaved tabs are checked next; cancelling keeps every tab.")
+        } else if !quitting && self.tabs.len() == 1 {
+            Some("This is the last tab; pica quits after it closes.")
         } else {
-            "Only this document will close."
+            None
         };
-        Some(vec![
+        let mut body = vec![
             Line::from(Span::styled(
                 self.name(self.active),
                 crate::ui::surface().add_modifier(Modifier::BOLD),
@@ -1566,8 +1567,9 @@ impl Workspace {
             } else {
                 "Save changes before closing?"
             }),
-            Line::from(Span::styled(last, crate::ui::muted())),
-        ])
+        ];
+        body.extend(last.map(|last| Line::from(Span::styled(last, crate::ui::muted()))));
+        Some(body)
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {

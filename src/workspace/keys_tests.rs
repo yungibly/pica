@@ -537,3 +537,23 @@ fn a_message_leaves_by_itself_but_not_from_behind_the_file_browser() {
     draw(&mut app);
     assert!(app.editor().message_was_drawn());
 }
+
+#[test]
+fn the_question_before_quitting_mentions_other_tabs_only_when_some_are_unsaved() {
+    let mut app = Workspace::open(None).unwrap();
+    app.editor_mut().document.insert("one");
+    let asked = |app: &mut Workspace| {
+        app.request(Intent::Quit);
+        let text = crate::simulation::snapshot(app, 80, 24).unwrap();
+        key(app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(text.contains("Save changes before quitting?"), "{text}");
+        text.contains("Other unsaved tabs")
+    };
+    assert!(!asked(&mut app));
+    app.new_tab();
+    assert!(!asked(&mut app));
+    // The question brought the first tab to the front.
+    app.switch(1);
+    app.editor_mut().document.insert("two");
+    assert!(asked(&mut app));
+}
