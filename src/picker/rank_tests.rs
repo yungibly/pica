@@ -286,6 +286,24 @@ fn files_named_for_their_place_are_found_by_their_folder() {
 }
 
 #[test]
+fn a_bare_name_deep_in_the_project_does_not_hide_the_one_at_its_top() {
+    let files = files(
+        "README.md\nbench/runs/2018/README\nsrc/config.py\n\
+         docs/config.rst\n.gitignore\nsrc/gitignore.rs",
+    );
+    for (query, meant) in [
+        ("readme", "README.md"),
+        ("README", "README.md"),
+        ("runs readme", "bench/runs/2018/README"),
+        ("config", "src/config.py"),
+        (".gitignore", ".gitignore"),
+        ("gitignore", "src/gitignore.rs"),
+    ] {
+        assert_eq!(found(&files, query)[0], meant, "{query}");
+    }
+}
+
+#[test]
 fn what_barely_matches_is_left_out_beside_what_matches_well() {
     let files = files(TREE);
     assert_eq!(found(&files, "clip"), ["src/clipboard.rs"]);

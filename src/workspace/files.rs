@@ -126,7 +126,7 @@ impl Workspace {
             Action::Close => self.close_picker(),
             Action::Open(path, spot) => {
                 let blank = self.is_blank(self.active).then_some(self.active);
-                match self.open_path(path) {
+                match self.open_listed(path) {
                     Ok(()) => {
                         self.close_picker();
                         // Find, if it was open, was for where the user was.
@@ -150,6 +150,17 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Open a file that was listed. It may have gone since, and an empty page
+    /// by its name is not what was chosen, unless a tab still holds its text.
+    fn open_listed(&mut self, path: PathBuf) -> io::Result<()> {
+        if let Err(error) = fs::metadata(&path)
+            && self.same_open_path(&path, None)?.is_none()
+        {
+            return Err(error);
+        }
+        self.open_path(path)
     }
 
     /// An untitled page nobody has written on, which a chosen file replaces.
