@@ -427,10 +427,11 @@ mod tests {
             assert_eq!(doc.selection(), Selection::caret(position));
         }
         assert!(!doc.backspace());
-        for _ in graphemes {
-            assert!(doc.undo());
-        }
+        // The whole run comes back at once.
+        assert!(doc.undo());
         assert_eq!(doc.text(), source);
+        assert_eq!(doc.selection(), Selection::caret(position + source.len()));
+        assert!(!doc.can_undo());
         doc.set_caret(0).unwrap();
         for grapheme in graphemes {
             assert!(doc.delete_forward());
@@ -1009,8 +1010,18 @@ impl Default for HistoryLimits {
     }
 }
 
+/// Edits that join the undo step of the one before when nothing came between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Run {
+    Blanks,
+    Word,
+    Backspace,
+    Delete,
+}
+
 /// An authoritative UTF-8 buffer with bounded snapshot history. Commands each
-/// create one undo step; only explicit `type_text` calls may coalesce.
+/// create one undo step; only `type_text`, and deleting beside the caret, join
+/// the step before.
 /// Current text and the saved baseline are never discarded by history limits.
 #[derive(Clone, Debug)]
 pub struct Document {
@@ -1021,7 +1032,9 @@ pub struct Document {
     undo: VecDeque<State>,
     redo: VecDeque<State>,
     history_limits: HistoryLimits,
-    typing_end: Option<usize>,
+    /// The run of single edits the newest undo step holds, and where it left
+    /// the caret. The next of its kind from there joins it.
+    run: Option<(Run, usize)>,
     lines: LineIndex,
     /// The first changed byte of each recent revision, oldest first.
     edits: VecDeque<(u64, usize)>,
@@ -1048,7 +1061,7 @@ impl Document {
             undo: VecDeque::new(),
             redo: VecDeque::new(),
             history_limits: HistoryLimits::default(),
-            typing_end: None,
+            run: None,
             lines: LineIndex::new(""),
             edits: VecDeque::new(),
             followed: None,
@@ -1163,6 +1176,20 @@ impl Document {
     }
     pub fn selected_text(&self) -> &str {
         &self.text()[self.selection().range()]
+    }
+
+    /// The selection without a byte order mark before it. The mark is the
+    /// file's, not text: nothing typed goes before it, and it is neither
+    /// copied nor deleted.
+    pub fn selected_range(&self) -> Range<usize> {
+        let first = crate::markdown::bom_len(self.text());
+        let range = self.selection().range();
+        range.start.max(first)..range.end.max(first)
+    }
+
+    /// The selected text as it goes to the clipboard or into a field.
+    pub fn copied_text(&self) -> &str {
+        &self.text()[self.selected_range()]
     }
 
     /// The source line containing `offset`, without its line ending. CRLF,
@@ -1462,7 +1489,7 @@ impl Document {
 
     /// Insert literal bytes, replacing the selection. Paste never invokes Enter helpers.
     pub fn insert(&mut self, text: &str) -> bool {
-        self.replace_range(self.selection().range(), text)
+        self.replace_range(self.selected_range(), text)
             .expect("valid document selection")
     }
 
@@ -1526,14 +1553,16 @@ impl Document {
         Ok(changed)
     }
 
+    /// Delete the selection, or the character before the caret. Presses that
+    /// follow one another undo as one step, and so do those of Delete.
     pub fn backspace(&mut self) -> bool {
         let selection = self.selection();
         if !selection.is_empty() {
             return self.insert("");
         }
-        let start = previous_boundary(self.text(), selection.head);
-        self.replace_range(start..selection.head, "")
-            .expect("grapheme boundary")
+        let head = self.selected_range().end;
+        let start = previous_boundary(self.text(), head);
+        self.delete_beside_caret(start..head)
     }
 
     pub fn delete_forward(&mut self) -> bool {
@@ -1541,9 +1570,33 @@ impl Document {
         if !selection.is_empty() {
             return self.insert("");
         }
-        let end = next_boundary(self.text(), selection.head);
-        self.replace_range(selection.head..end, "")
-            .expect("grapheme boundary")
+        let head = self.selected_range().end;
+        let end = next_boundary(self.text(), head);
+        self.delete_beside_caret(head..end)
+    }
+
+    /// Delete whole characters on one side of the caret, as part of the run
+    /// of such deletions before it if there is one.
+    pub(crate) fn delete_beside_caret(&mut self, range: Range<usize>) -> bool {
+        // Nothing is before the first character but a byte order mark.
+        let first = crate::markdown::bom_len(self.text());
+        let range = range.start.max(first)..range.end.max(first);
+        let head = self.selection().head;
+        let run = if range.end == head {
+            Run::Backspace
+        } else {
+            Run::Delete
+        };
+        let coalesce = self.run == Some((run, head)) && !self.undo.is_empty();
+        self.break_undo_group();
+        let after = Selection::caret(range.start);
+        let changed = self
+            .apply_replacement(range, "", after, coalesce)
+            .expect("grapheme boundary");
+        if changed {
+            self.run = Some((run, self.selection().head));
+        }
+        changed
     }
 
     pub fn enter(&mut self) -> bool {
@@ -1596,26 +1649,44 @@ impl Document {
     /// End a typing transaction before UI commands such as view/tab changes.
     /// Navigation, selection changes, saving and semantic edit APIs do this too.
     pub fn break_undo_group(&mut self) {
-        self.typing_end = None;
+        self.run = None;
     }
 
-    /// Insert keyboard text, grouping contiguous non-whitespace calls. Whitespace
-    /// calls (including mixed/multiline strings) are standalone transactions.
-    /// Replacing a selection is standalone. No time heuristic is used: UI callers
-    /// explicitly break groups for commands; literal paste must use `insert`.
+    /// Insert keyboard text. What is typed without a break undoes a word at a
+    /// time, each with the blanks before it; the first word takes back what it
+    /// was typed over as well. Mixed and multiline strings are steps of their
+    /// own. No time heuristic is used: UI callers explicitly break groups for
+    /// commands; literal paste must use `insert`.
     pub fn type_text(&mut self, text: &str) -> bool {
         let selection = self.selection();
-        let groupable =
-            !text.is_empty() && !text.chars().any(char::is_whitespace) && selection.is_empty();
-        let coalesce =
-            groupable && self.typing_end == Some(selection.head) && !self.undo.is_empty();
+        let blank = |c: char| c.is_whitespace() && !matches!(c, '\n' | '\r');
+        let run = if text.is_empty() {
+            None
+        } else if text.chars().all(blank) {
+            Some(Run::Blanks)
+        } else if !text.chars().any(char::is_whitespace) {
+            Some(Run::Word)
+        } else {
+            None
+        };
+        let joins = match self.run {
+            Some((before, end)) if selection.is_empty() && end == selection.head => {
+                matches!(
+                    (before, run),
+                    (Run::Blanks, Some(Run::Blanks | Run::Word)) | (Run::Word, Some(Run::Word))
+                )
+            }
+            _ => false,
+        };
+        let coalesce = joins && !self.undo.is_empty();
         self.break_undo_group();
-        let after = Selection::caret(selection.range().start.saturating_add(text.len()));
+        let range = self.selected_range();
+        let after = Selection::caret(range.start.saturating_add(text.len()));
         let changed = self
-            .apply_replacement(selection.range(), text, after, coalesce)
+            .apply_replacement(range, text, after, coalesce)
             .expect("valid document selection");
-        if changed && groupable {
-            self.typing_end = Some(self.selection().head);
+        if changed && let Some(run) = run {
+            self.run = Some((run, self.selection().head));
         }
         changed
     }
@@ -1754,23 +1825,20 @@ impl Document {
     }
 
     pub fn delete_word_backward(&mut self) -> bool {
-        let selection = self.selection();
-        let range = if selection.is_empty() {
-            self.word_left(selection.head)..selection.head
-        } else {
-            selection.range()
-        };
+        let mut range = self.selected_range();
+        if range.is_empty() {
+            let first = crate::markdown::bom_len(self.text());
+            range.start = self.word_left(range.end).max(first);
+        }
         self.replace_range(range, "")
             .expect("valid word boundaries")
     }
 
     pub fn delete_word_forward(&mut self) -> bool {
-        let selection = self.selection();
-        let range = if selection.is_empty() {
-            selection.head..self.word_right(selection.head)
-        } else {
-            selection.range()
-        };
+        let mut range = self.selected_range();
+        if range.is_empty() {
+            range.end = self.word_right(range.start);
+        }
         self.replace_range(range, "")
             .expect("valid word boundaries")
     }

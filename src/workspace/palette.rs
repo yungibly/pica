@@ -509,8 +509,9 @@ impl Palette {
                     self.error.unwrap_or("Enter jumps to the line"),
                     field.width as usize,
                 ))
+                // Nothing failed that needs red: the field is still there.
                 .style(if self.error.is_some() {
-                    ui::surface().fg(crate::theme::palette().warning)
+                    ui::surface()
                 } else {
                     ui::muted()
                 }),

@@ -26,7 +26,7 @@ use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
 use crate::{app::App, clipboard::Clipboard, keys, projection::safe_text};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use palette::{Action as PaletteAction, Command, Palette};
 use persistence::Persistence;
@@ -34,7 +34,7 @@ use pica::editing::Indent;
 use picker::{Action as ChoiceAction, Picker};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::Modifier,
     text::{Line, Span},
 };
@@ -96,14 +96,14 @@ impl Held {
         }
     }
 
-    /// The only kind of key a question takes as its answer.
+    /// The only kinds of key a question takes as its answer.
     fn answers(self) -> bool {
-        matches!(self.code, KeyCode::Char(_)) && !self.chord
+        matches!(self.code, KeyCode::Char(_) | KeyCode::Enter) && !self.chord
     }
 }
 
 /// The answers to the unsaved-document question, and its greatest width.
-const UNSAVED_KEYS: &[(&str, &str)] = &[("Y", "Save"), ("N", "Discard"), ("Esc", "Cancel")];
+const UNSAVED_KEYS: crate::ui::Keys = &[("Y", "Save ⏎"), ("N", "Discard"), ("Esc", "Cancel")];
 const UNSAVED_WIDTH: u16 = 72;
 
 struct Tab {
@@ -353,7 +353,9 @@ impl Workspace {
             return;
         }
         self.editor_mut().deactivate();
+        let query = self.editor().last_query().to_owned();
         self.active = index;
+        self.editor_mut().set_last_query(&query);
         self.sidebar.selected = 0;
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -366,8 +368,9 @@ impl Workspace {
 
     /// Put `editor` in a tab of its own, in front. Edits kept for its file
     /// are asked about from there: see `offer_kept`.
-    fn add_tab(&mut self, editor: App, identity: Option<PathBuf>) {
+    fn add_tab(&mut self, mut editor: App, identity: Option<PathBuf>) {
         self.editor_mut().deactivate();
+        editor.set_last_query(self.editor().last_query());
         self.tabs.push(Tab::new(editor, self.next_number, identity));
         self.next_number += 1;
         self.active = self.tabs.len() - 1;
@@ -453,8 +456,10 @@ impl Workspace {
             self.should_exit = true;
             return;
         }
-        self.tabs.remove(self.active);
+        self.editor_mut().deactivate();
+        let closed = self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+        self.editor_mut().set_last_query(closed.editor.last_query());
         self.tab_hits.clear();
         self.sidebar.invalidate();
     }
@@ -989,6 +994,14 @@ impl Workspace {
         if matches!(event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             return;
         }
+        // A click on an answer, or on another key a dialog shows, is that key.
+        let event = match event {
+            Event::Mouse(mouse) => match self.dialog_key_at(&mouse) {
+                Some(code) => Event::Key(KeyEvent::new(code, KeyModifiers::NONE)),
+                None => Event::Mouse(mouse),
+            },
+            event => event,
+        };
         let now = clock();
         // Keys a command or a binding sends are not presses.
         let pressed = match &event {
@@ -1004,15 +1017,13 @@ impl Workspace {
             }
             self.answered = None;
         }
-        let asked = pressed
-            .filter(|key| key.answers())
-            .and_then(|key| Some((key, self.question()?)));
+        let asked = self.question();
         self.dispatch(event);
-        self.offer_kept();
-        // A character that made the question go away, or gave way to the
-        // next one, answered it.
-        if let Some((key, asked)) = asked
-            && self.question() != Some(asked)
+        // The key that brought a question up has not read it. One that made a
+        // question go away, or give way to the next one, has answered.
+        if let Some(key) = pressed
+            && self.question() != asked
+            && (asked.is_none() || key.answers())
         {
             // Acting on an answer can take a while, a save to a slow disk
             // most of all, and the presses that queued up behind it arrive
@@ -1023,6 +1034,34 @@ impl Workspace {
                 at: done,
                 last: done,
             });
+        }
+        self.offer_kept();
+    }
+
+    /// Take no more presses of `code` until it is let go.
+    fn hold(&mut self, code: KeyCode) {
+        let now = Instant::now();
+        self.answered = Some(Answer {
+            key: Held { code, chord: false },
+            at: now,
+            last: now,
+        });
+    }
+
+    /// The key a click stands for, when it is on one a dialog shows.
+    fn dialog_key_at(&self, mouse: &MouseEvent) -> Option<KeyCode> {
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) || !self.layout_valid {
+            return None;
+        }
+        let at = Position::new(mouse.column, mouse.row);
+        if self.choice.is_some() || self.palette.is_some() || self.files.picker.is_some() {
+            None
+        } else if self.offer.is_some() {
+            self.offer_key_at(at)
+        } else if let Some(body) = self.unsaved_question() {
+            crate::ui::answer_at(self.area, &body, UNSAVED_KEYS, UNSAVED_WIDTH, at)
+        } else {
+            self.editor().dialog_key_at(self.area, at)
         }
     }
 
@@ -1064,7 +1103,7 @@ impl Workspace {
         }
         // Workspace commands may return without reaching App, including a tab
         // switch to the already active tab. They still end a typing transaction.
-        let typing = matches!(&event, Event::Key(key) if keys::typed(key).is_some());
+        let typing = matches!(&event, Event::Key(key) if keys::edits_one(key));
         if !typing {
             self.editor_mut().document.break_undo_group();
         }
@@ -1153,17 +1192,12 @@ impl Workspace {
                 return;
             }
             if let Event::Key(key) = event {
-                if key.kind != KeyEventKind::Press
-                    || !(key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-                {
-                    return;
-                }
-                match key.code {
-                    KeyCode::Esc => {
+                match crate::ui::answer(&key, UNSAVED_KEYS) {
+                    _ if key.code == KeyCode::Esc => {
                         self.pending = None;
                     }
-                    KeyCode::Char('n' | 'N') => self.advance(true),
-                    KeyCode::Char('y' | 'Y') => {
+                    Some('n') => self.advance(true),
+                    Some('y') => {
                         self.editor_mut().save_for_workspace();
                         if !self.editor().document.is_dirty() {
                             self.advance(true);
@@ -1333,7 +1367,12 @@ impl Workspace {
             }
             if let Event::Mouse(mouse) = &event {
                 self.refresh_outline(false);
-                if self.sidebar.area.contains((mouse.column, mouse.row).into()) {
+                // A drag or release over the outline is still the text's.
+                let held = matches!(
+                    mouse.kind,
+                    MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+                );
+                if !held && self.sidebar.area.contains((mouse.column, mouse.row).into()) {
                     match mouse.kind {
                         MouseEventKind::Down(MouseButton::Left) => {
                             let target = self.sidebar.hits.iter().find_map(|(rect, target)| {
@@ -1734,7 +1773,8 @@ mod tests {
             Event::Mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: 1,
-                row: 22,
+                // The bottom line, where a click does nothing.
+                row: 23,
                 modifiers: KeyModifiers::NONE,
             }),
         ] {
@@ -1951,7 +1991,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_row_ends_a_drag_without_moving_the_caret_or_switching_tabs() {
+    fn a_drag_onto_the_tab_row_goes_on_selecting_and_switches_no_tab() {
         use MouseButton::Left;
         use MouseEventKind::{Down, Drag, Up};
         let mut app = Workspace::open(None).unwrap();
@@ -1975,12 +2015,13 @@ mod tests {
         pointer(&mut app, Drag(Left), first.x, 0);
         draw(&mut app, 80, 24);
         pointer(&mut app, Up(Left), first.x, 0);
+        // The row nearest to it is the first, and the column its own.
         assert_eq!(app.active, 1);
-        assert_eq!(app.editor().document.selected_text(), "co");
+        assert_eq!(app.editor().document.selected_text(), "se");
         // The release ended the drag, so a stray motion report selects nothing.
         draw(&mut app, 80, 24);
         pointer(&mut app, Drag(Left), x + 6, 3);
-        assert_eq!(app.editor().document.selected_text(), "co");
+        assert_eq!(app.editor().document.selected_text(), "se");
         // A click on a tab still switches to it.
         draw(&mut app, 80, 24);
         pointer(&mut app, Down(Left), first.x, 0);
