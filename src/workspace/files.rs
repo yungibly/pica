@@ -90,7 +90,7 @@ impl Workspace {
         self.editor_mut().pause();
         self.sidebar.focused = false;
         let current = self.tabs[self.active].identity.clone();
-        let selected = self.editor().document.selected_text();
+        let selected = self.editor().document.copied_text();
         let text =
             (!selected.is_empty() && !selected.contains(['\n', '\r'])).then(|| selected.to_owned());
         let memory = &mut self.files.memory;
@@ -205,6 +205,7 @@ impl Workspace {
             Some(picker) if picker.busy() => Duration::from_millis(10),
             None if self.awaits_kept() => Duration::from_millis(10),
             _ if self.tabs.iter().any(|tab| tab.editor.is_saving()) => Duration::from_millis(10),
+            _ if self.editor().pulling() => crate::app::PULL_STEP,
             _ => Duration::from_millis(200),
         }
     }

@@ -102,7 +102,18 @@ pub struct Search {
     pub matches: Vec<Range<usize>>,
     pub wrapped: bool,
     pub origin: usize,
+    /// The replacements made since a field last changed.
+    pub replaced: Replaced,
     key: Option<(u64, String, bool)>,
+}
+
+/// Replacements that Ctrl+Z and Ctrl+Y in Find step through, while nothing
+/// else has changed the document since.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Replaced {
+    pub done: usize,
+    pub undone: usize,
+    pub revision: u64,
 }
 
 impl Default for Search {
@@ -114,6 +125,7 @@ impl Default for Search {
             matches: Vec::new(),
             wrapped: false,
             origin: 0,
+            replaced: Replaced::default(),
             key: None,
         }
     }

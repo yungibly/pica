@@ -97,18 +97,22 @@ pub fn indent_lines(document: &mut Document, outdent: bool, indent: Indent) -> b
 
 /// Apply ordered, non-overlapping replacements as one undo step, carrying
 /// the selection along: an end at or inside a replaced range lands after
-/// its replacement.
+/// its replacement. Only a selection that starts where text goes in keeps
+/// it, so lines selected whole are still whole once they are indented.
 fn replace_many(document: &mut Document, edits: Vec<(Range<usize>, &str)>) -> bool {
     if edits.is_empty() {
         return false;
     }
     let selection = document.selection();
     let source = document.text();
+    let first = (!selection.is_empty()).then(|| selection.range().start);
     let map = |offset: usize| {
         let (mut old_end, mut new_end) = (0, 0);
         for (range, replacement) in &edits {
             let start = new_end + range.start - old_end;
-            if offset < range.start {
+            if offset < range.start
+                || range.is_empty() && Some(offset) == first && offset == range.start
+            {
                 return new_end + offset - old_end;
             }
             if offset <= range.end {
