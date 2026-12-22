@@ -107,7 +107,7 @@ fn ctrl_q_quits_after_asking_about_every_dirty_tab() {
 }
 
 #[test]
-fn lists_and_fields_close_with_ctrl_w_and_give_way_to_other_keys() {
+fn lists_and_fields_close_with_esc_or_ctrl_w_and_give_way_to_other_keys() {
     let control = KeyModifiers::CONTROL;
     let shift = control | KeyModifiers::SHIFT;
     type Open = fn(&mut Workspace);
@@ -127,12 +127,28 @@ fn lists_and_fields_close_with_ctrl_w_and_give_way_to_other_keys() {
         };
         let listed = |app: &Workspace| app.palette.is_some() || app.choice.is_some();
         // Each closes the list, and only that.
-        for (c, modifiers) in [('w', control), ('e', control), ('P', shift)] {
+        for (code, modifiers) in [
+            (KeyCode::Char('w'), control),
+            (KeyCode::Esc, KeyModifiers::NONE),
+        ] {
             let mut app = start();
-            key(&mut app, KeyCode::Char(c), modifiers);
-            assert!(!listed(&app), "{index} {c}");
+            key(&mut app, code, modifiers);
+            assert!(!listed(&app), "{index} {code}");
             assert!(app.pending.is_none() && !app.should_exit);
             assert_eq!(app.tabs.len(), 1);
+        }
+        // The key for the command list never closes one, so nothing typed
+        // after it can reach the text.
+        for (c, modifiers) in [('e', control), ('P', shift)] {
+            let mut app = start();
+            for _ in 0..3 {
+                key(&mut app, KeyCode::Char(c), modifiers);
+                assert!(app.choice.is_none(), "{index} {c}");
+                assert!(!app.palette.as_ref().unwrap().line_mode, "{index} {c}");
+            }
+            plain(&mut app, 'x');
+            assert_eq!(app.palette.as_ref().unwrap().query.text(), "x");
+            assert_eq!(app.editor().document.text(), "text");
         }
         for (c, modifiers) in [('p', control), ('o', control), ('f', shift)] {
             let mut app = start();
@@ -143,12 +159,16 @@ fn lists_and_fields_close_with_ctrl_w_and_give_way_to_other_keys() {
         ctrl(&mut app, 'q');
         assert!(!listed(&app));
         assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
-        // Someone whose Ctrl+Q does something else only leaves the list.
+        // Someone whose Ctrl+Q does something else gets nothing from it here,
+        // and a key of their own for quitting works from the list as well.
         let mut app = start();
-        app.bindings = bindings::Bindings::parse("ctrl+q = close-tab\n").0;
+        app.bindings = bindings::Bindings::parse("ctrl+q = close-tab\nf10 = quit\n").0;
         ctrl(&mut app, 'q');
-        assert!(!listed(&app) && app.pending.is_none());
+        assert!(listed(&app) && app.pending.is_none());
         assert_eq!(app.editor().document.text(), "text");
+        key(&mut app, KeyCode::F(10), KeyModifiers::NONE);
+        assert!(!listed(&app));
+        assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
     }
     // From Save as too, and the theme being tried on is put back.
     let mut app = Workspace::open(None).unwrap();

@@ -367,9 +367,9 @@ fn find_next_and_previous_reuse_the_last_query_after_find_closes() {
 fn help_and_task_keys_reach_the_document() {
     let mut app = markdown("- [ ] task", 6);
     key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
-    assert_eq!(app.overlay, Overlay::Help);
+    assert!(app.help);
     key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
-    assert_eq!(app.overlay, Overlay::None);
+    assert!(!app.help);
     // Ctrl+T is the workspace's, for a new tab; Alt+T toggles a task.
     ctrl(&mut app, 't');
     assert_eq!(app.document.text(), "- [ ] task");
@@ -474,4 +474,50 @@ fn a_key_held_with_cmd_never_reaches_the_text() {
     }
     assert_eq!(app.document.text(), "keep");
     assert_eq!(app.document.selected_text(), "keep");
+}
+
+#[test]
+fn pasted_lines_take_the_files_endings_however_they_arrive() {
+    // Terminals send the ends of pasted lines as carriage returns.
+    let mut app = code("a.txt", "one\ntwo\n", 0);
+    app.handle_event(Event::Paste("a\rb\r".into()));
+    assert_eq!(app.document.text(), "a\nb\none\ntwo\n");
+    ctrl(&mut app, 'z');
+    assert_eq!(app.document.text(), "one\ntwo\n");
+    // Ctrl+V, with text a Windows program put on the clipboard.
+    clipboard(&mut app).lock().unwrap().text = "a\r\nb\r\n".into();
+    ctrl(&mut app, 'v');
+    assert_eq!(app.document.text(), "a\nb\none\ntwo\n");
+    let mut app = code("a.txt", "one\r\ntwo\r\n", 0);
+    app.handle_event(Event::Paste("a\nb\n".into()));
+    assert_eq!(app.document.text(), "a\r\nb\r\none\r\ntwo\r\n");
+}
+
+#[test]
+fn lines_pasted_into_find_are_found() {
+    for source in ["x\none\ntwo\n", "x\r\none\r\ntwo\r\n"] {
+        for pasted in ["one\rtwo", "one\ntwo", "one\r\ntwo"] {
+            let mut app = code("a.txt", source, 0);
+            ctrl(&mut app, 'f');
+            draw(&mut app, 80, 12);
+            app.handle_event(Event::Paste(pasted.into()));
+            assert_eq!(app.search.matches.len(), 1, "{source:?} {pasted:?}");
+            clipboard(&mut app).lock().unwrap().text = pasted.into();
+            ctrl(&mut app, 'a');
+            draw(&mut app, 80, 12);
+            ctrl(&mut app, 'v');
+            assert_eq!(app.search.matches.len(), 1, "{source:?} {pasted:?}");
+        }
+    }
+}
+
+#[test]
+fn down_after_a_paste_keeps_the_pasted_column() {
+    let mut app = code("a.txt", "one\ntwo\nthree\n", 0);
+    draw(&mut app, 40, 10);
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    app.handle_event(Event::Paste("ab".into()));
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    // Beside the caret after "ab", not back in the first column.
+    assert_eq!(app.document.selection(), Selection::caret(12));
 }

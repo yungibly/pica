@@ -344,7 +344,19 @@ impl Picker {
         self.select(self.selected.saturating_add_signed(by), by > 0);
     }
 
-    fn switch(&mut self, mode: Mode) {
+    /// The key that opens the picker on `mode`, pressed with it in front.
+    /// As in other editors, asking for files again goes down the list.
+    pub fn again(&mut self, mode: Mode) {
+        self.note = None;
+        self.entered = None;
+        match mode {
+            _ if mode != self.mode => self.switch(mode),
+            Mode::Files => self.step(1),
+            Mode::Text => self.query.select_all(),
+        }
+    }
+
+    pub fn switch(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
             (self.selected, self.top) = (0, 0);
@@ -526,16 +538,9 @@ impl Picker {
             KeyCode::PageDown => self.step(page),
             KeyCode::Home if command => self.select(0, true),
             KeyCode::End if command => self.select(usize::MAX, false),
-            KeyCode::Char(c) if command => match c {
-                // Pressed again, the key that opens the picker goes down the
-                // list, as it does in other editors.
-                'p' | 'o' if self.mode == Mode::Files => self.step(1),
-                'p' | 'o' => self.switch(Mode::Files),
-                // Terminals that cannot send Ctrl+Shift+F send Ctrl+F.
-                'f' if self.mode == Mode::Text => self.query.select_all(),
-                'f' => self.switch(Mode::Text),
-                _ => self.edit(key, clipboard),
-            },
+            KeyCode::Char('p' | 'o') if command => self.again(Mode::Files),
+            // Terminals that cannot send Ctrl+Shift+F send Ctrl+F.
+            KeyCode::Char('f') if command => self.again(Mode::Text),
             KeyCode::Char('/') if self.slash() => {}
             _ => self.edit(key, clipboard),
         }
