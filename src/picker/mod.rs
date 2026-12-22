@@ -88,8 +88,7 @@ impl Memory {
     pub fn keep(&mut self, picker: Picker) {
         if picker.mode == Mode::Text && !picker.query.text().is_empty() {
             self.text = picker.query.text().to_owned();
-            let hit = picker.text.hit(picker.selected);
-            self.hit = hit.map(|(file, hit)| (file.path.to_path_buf(), hit.line));
+            self.hit = picker.selected_hit();
         }
         self.known = Some(picker.listing).filter(Listing::complete);
     }
@@ -221,6 +220,8 @@ impl Picker {
         self.chosen = false;
         let text = self.query.text().to_owned();
         if self.mode == Mode::Text {
+            // Text is looked for in the project, not in a folder listed before.
+            self.folder = None;
             self.text.start(&text, &self.listing);
             self.look();
             return;
@@ -252,7 +253,11 @@ impl Picker {
     fn refresh(&mut self) {
         let kept = self.chosen.then(|| self.found.get(self.selected).copied());
         self.found = match &self.folder {
-            Some(folder) => folder.search(&self.wanted),
+            Some(folder) => {
+                let (typed, _) = place(self.query.text());
+                let name = folder::split(typed).map_or("", |(_, name)| name);
+                folder.search(&self.wanted, name)
+            }
             None => {
                 let current = self
                     .current
@@ -292,6 +297,12 @@ impl Picker {
                 (self.listing.root.join(file.relative()), false)
             }
         })
+    }
+
+    /// The file and the line of the text selected.
+    fn selected_hit(&self) -> Option<(PathBuf, usize)> {
+        let (file, hit) = self.text.hit(self.selected)?;
+        Some((file.path.to_path_buf(), hit.line))
     }
 
     /// Show what is selected beside the list.
@@ -642,6 +653,10 @@ impl Picker {
         if self.mode == Mode::Text {
             // Searching again would only find the same in the same files.
             if !old.same_files(&self.listing) {
+                // The line the user went to is selected again once found.
+                if self.chosen && !self.text.stale() {
+                    self.resume = self.selected_hit();
+                }
                 self.text.start(self.query.text(), &self.listing);
             }
         } else if self.folder.is_none() {

@@ -221,6 +221,8 @@ pub struct Workspace {
     bindings: bindings::Bindings,
     /// The key that just answered a question, until it stops repeating.
     answered: Option<Answer>,
+    /// The last press of the button on a list: when, and on which cell.
+    list_press: Option<(Instant, (u16, u16))>,
     /// A key sent by a command or a binding, which bindings leave alone.
     synthetic: bool,
     pub should_exit: bool,
@@ -246,6 +248,7 @@ impl Workspace {
             last_typed: None,
             bindings: bindings::Bindings::default(),
             answered: None,
+            list_press: None,
             synthetic: false,
             area: Rect::new(0, 0, 80, 24),
             layout_valid: false,
@@ -998,10 +1001,31 @@ impl Workspace {
     /// and for as long as they keep coming `REPEAT_GAP` apart. Any other
     /// key, or a pause, ends that; so answering several questions with one
     /// key takes a beat between them.
+    ///
+    /// One click chooses in every list, and people double click all the same.
+    /// The second press is dropped, so that it does not move the caret of the
+    /// file the first one opened, or choose in the folder it went into.
     pub(crate) fn handle_event_at(&mut self, event: Event, mut clock: impl FnMut() -> Instant) {
         if matches!(event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             return;
         }
+        let now = clock();
+        let clicked = match &event {
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                Some((mouse.column, mouse.row))
+            }
+            _ => None,
+        };
+        // Before it could answer a question the first press brought up.
+        if let (Some(cell), Some((at, same))) = (clicked, self.list_press)
+            && cell == same
+            && now.saturating_duration_since(at) <= crate::app::MULTI_CLICK
+        {
+            return;
+        }
+        let on_list = clicked.filter(|_| {
+            self.choice.is_some() || self.palette.is_some() || self.files.picker.is_some()
+        });
         // A click on an answer, or on another key a dialog shows, is that key.
         let event = match event {
             Event::Mouse(mouse) => match self.dialog_key_at(&mouse) {
@@ -1010,7 +1034,6 @@ impl Workspace {
             },
             event => event,
         };
-        let now = clock();
         // Keys a command or a binding sends are not presses.
         let pressed = match &event {
             Event::Key(key) if !self.synthetic => Some(Held::of(key)),
@@ -1027,6 +1050,10 @@ impl Workspace {
         }
         let asked = self.question();
         self.dispatch(event);
+        if clicked.is_some() || pressed.is_some() {
+            // Opening a file can take longer than the second press.
+            self.list_press = on_list.map(|cell| (clock(), cell));
+        }
         // The key that brought a question up has not read it. One that made a
         // question go away, or give way to the next one, has answered.
         if let Some(key) = pressed
