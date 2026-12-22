@@ -394,7 +394,7 @@ impl App {
 
     /// What the file held when the document last agreed with it, or `None`
     /// without a file on disk.
-    pub(crate) fn disk_text(&self) -> Option<&[u8]> {
+    pub(crate) fn disk_text(&self) -> Option<&std::sync::Arc<[u8]>> {
         self.file.as_ref().and_then(FileState::baseline)
     }
 

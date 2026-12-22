@@ -3,6 +3,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -59,7 +60,7 @@ pub struct FileState {
     /// The link's fully resolved target, recorded at open. Every read, check
     /// and replacement uses it; `path` is only verified to still lead here.
     link_target: Option<PathBuf>,
-    baseline: Option<Vec<u8>>,
+    baseline: Option<Arc<[u8]>>,
     observed: Option<Fingerprint>,
     external: ExternalChange,
 }
@@ -116,7 +117,7 @@ impl FileState {
             Self {
                 path,
                 link_target,
-                baseline,
+                baseline: baseline.map(Arc::from),
                 observed: None,
                 external: ExternalChange::Unchanged,
             },
@@ -188,15 +189,15 @@ impl FileState {
         Ok(Self {
             path,
             link_target,
-            baseline: Some(baseline),
+            baseline: Some(Arc::from(baseline)),
             observed: None,
             external: ExternalChange::Unchanged,
         })
     }
 
     /// The accepted bytes on disk, or `None` while there is no file.
-    pub fn baseline(&self) -> Option<&[u8]> {
-        self.baseline.as_deref()
+    pub fn baseline(&self) -> Option<&Arc<[u8]>> {
+        self.baseline.as_ref()
     }
 
     /// Where a symbolic link leads, when the document was opened through one.
@@ -378,7 +379,7 @@ impl FileState {
         } else {
             temporary.persist(&target).map_err(|e| e.error)?;
         }
-        self.baseline = Some(text.as_bytes().to_vec());
+        self.baseline = Some(Arc::from(text.as_bytes()));
         self.observed = None;
         self.external = ExternalChange::Unchanged;
         Ok(())
@@ -934,7 +935,7 @@ mod tests {
         fs::write(&empty, []).unwrap();
         let (text, file) = FileState::open_bounded(empty, 0).unwrap();
         assert!(text.is_empty());
-        assert_eq!(file.baseline, Some(Vec::new()));
+        assert_eq!(file.baseline.as_deref(), Some([].as_slice()));
         let missing = dir.path().join("missing.md");
         let (text, file) = FileState::open_bounded(missing.clone(), 0).unwrap();
         assert!(text.is_empty());

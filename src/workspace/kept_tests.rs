@@ -575,6 +575,38 @@ fn a_closed_window_keeps_files_only_with_their_very_last_edits() {
 }
 
 #[test]
+fn edits_discarded_on_the_way_out_stay_discarded_when_the_window_closes() {
+    for cancelled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first.md", "second.md"].map(|name| dir.path().join(name));
+        for file in [&first, &second] {
+            fs::write(file, "disk\n").unwrap();
+        }
+        let mut app = start(dir.path(), &[&first, &second]);
+        for tab in &mut app.tabs {
+            tab.editor.document.insert("unsaved ");
+        }
+        checkpoint(&mut app);
+        app.request(Intent::Quit);
+        draw(&mut app, 80, 24);
+        plain(&mut app, 'n');
+        assert_eq!((app.active, app.should_exit), (1, false));
+        if cancelled {
+            draw(&mut app, 80, 24);
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        }
+        app.close_window().unwrap();
+        drop(app);
+        assert_eq!(
+            start(dir.path(), &[&first]).offer.is_some(),
+            cancelled,
+            "a cancelled quit takes the choice back"
+        );
+        assert!(start(dir.path(), &[&second]).offer.is_some());
+    }
+}
+
+#[test]
 fn saving_and_undoing_drop_the_copy_and_a_cancelled_quit_keeps_them_all() {
     let dir = tempfile::tempdir().unwrap();
     let [first, second] = ["first.md", "second.md"].map(|name| dir.path().join(name));
