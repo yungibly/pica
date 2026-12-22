@@ -198,21 +198,22 @@ pub mod tests {
         names
     }
 
-    /// With a name from the start, and without one where the system can.
-    fn both(folder: &Path) -> [Replacement; 2] {
+    /// `named` from the start, or without a name where the system can.
+    fn start(folder: &Path, named: bool) -> Replacement {
+        if !named {
+            return Replacement::new(folder, false).unwrap();
+        }
         let (file, path) = Builder::new().tempfile_in(folder).unwrap().into_parts();
         let named = Some(path);
-        [
-            Replacement { file, named },
-            Replacement::new(folder, false).unwrap(),
-        ]
+        Replacement { file, named }
     }
 
     #[test]
     fn a_replacement_takes_its_place_only_if_what_was_there_may_go() {
         let folder = tempfile::tempdir().unwrap();
         let target = folder.path().join("notes.md");
-        for mut replacement in both(folder.path()) {
+        for named in [true, false] {
+            let mut replacement = start(folder.path(), named);
             fs::write(&target, "before").unwrap();
             replacement.write(b"after").unwrap();
             replacement
@@ -225,7 +226,8 @@ pub mod tests {
             assert_eq!(fs::read(&target).unwrap(), b"after");
             assert_eq!(names(folder.path()), ["notes.md"]);
         }
-        for mut replacement in both(folder.path()) {
+        for named in [true, false] {
+            let mut replacement = start(folder.path(), named);
             fs::write(&target, "someone else's").unwrap();
             let theirs = fs::File::open(&target).unwrap().metadata().unwrap();
             replacement.write(b"after").unwrap();
@@ -244,7 +246,8 @@ pub mod tests {
             let _ = theirs;
             assert_eq!(names(folder.path()), ["notes.md"]);
         }
-        for replacement in both(folder.path()) {
+        for named in [true, false] {
+            let replacement = start(folder.path(), named);
             let gone = folder.path().join("gone.md");
             let error = replacement.replace(&gone, |_| Ok(())).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::NotFound);
@@ -256,11 +259,13 @@ pub mod tests {
     fn a_new_file_never_takes_the_place_of_another() {
         let folder = tempfile::tempdir().unwrap();
         let target = folder.path().join("notes.md");
-        for mut replacement in both(folder.path()) {
+        for named in [true, false] {
+            let mut replacement = start(folder.path(), named);
             replacement.write(b"new").unwrap();
             replacement.create(&target).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"new");
-            for replacement in both(folder.path()) {
+            for named in [true, false] {
+                let replacement = start(folder.path(), named);
                 let error = replacement.create(&target).unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
             }
