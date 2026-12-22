@@ -1,29 +1,25 @@
 #!/usr/bin/env python3
-"""Replay pica's bounded real-executable visual/protocol scenarios.
+"""Check the built pica in a real terminal, suite by suite.
 
-python3 tests/ui/visual/run.py --tool /path/to/tui-test --binary /path/to/pica \
-    --output target/visual-baseline --keyboard baseline
+python3 tests/ui/visual/run.py                 # everything, against target/debug/pica
+python3 tests/ui/visual/run.py chrome themes   # two suites
 
-Use --keyboard enhanced for the terminal fix; --suite captures lets the UI
-agent inspect its own executable. Output must be a NEW directory. No original
-fixture is modified, no OS clipboard keys are used, and no GUI is opened.
+Every suite works on its own copy of a fixture. Its PNGs, cells, raw terminal
+bytes, and assertions stay in the output folder, which is printed at the end.
 """
 
 import argparse
+import contextlib
 import json
 from pathlib import Path
 import re
-import shutil
 import sys
 import time
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
-HELPER = ROOT / "tools/tui-test/session.py"
-if not HELPER.exists():
-    HELPER = Path(__file__).with_name("session.py")  # Saved artifact replay bundle.
-sys.path.insert(0, str(HELPER.parent))
-from session import Session, write_json  # noqa: E402
+sys.path.insert(0, str(ROOT / "tools/tui-test"))
+from session import BINARY, PALETTES, Session, exit_on_signals, write_json  # noqa: E402
 
 
 def match_number(session):
@@ -65,6 +61,14 @@ def highlighted(cells, word, page):
     return any(all(c["bg"].lower() != page.lower() for c in chunk) for chunk in find_cells(cells, word))
 
 
+def caret_at(session, line, column=1):
+    """Whether the bottom line ends with this position."""
+    cells = session.cells()
+    footer = max(c["y"] for c in cells)
+    row = "".join(c["char"] for c in sorted((c for c in cells if c["y"] == footer), key=lambda c: c["x"]))
+    return row.split()[-1:] == [f"{line}:{column}"]
+
+
 def click_button(session, word):
     """Click a search panel button; the footer may repeat its label as guidance."""
     cells = session.cells()
@@ -93,8 +97,8 @@ def check_matches(session):
         occurrences = list(find_cells(cells, phrase))
         session.check(len(occurrences) == 1, "Visible document match: " + phrase)
         chunks.append(occurrences[0][:len("probe")])
-    active = [v for v in chunks if all(c["bold"] and c["underline"] and c["bg"] != "default" for c in v)]
-    passive = [v for v in chunks if all(c["bg"] != "default" and not c["underline"] for c in v)]
+    active = [v for v in chunks if all(c["bold"] and c["bg"] != "default" for c in v)]
+    passive = [v for v in chunks if all(c["bg"] != "default" and not c["bold"] for c in v)]
     session.check(len(active) == 1 and len(passive) == 2,
                   "Actual cells distinguish one active and two passive match backgrounds",
                   active=len(active), passive=len(passive))
@@ -109,6 +113,8 @@ def help_sheet(session, label):
     text = state["text"]
     session.check("Help" in text and "Ctrl+E" in text and "Ctrl+Q" in text,
                   "F1 opens the key reference: " + label, text=text)
+    session.check(not re.search(r"\bF(?:[24-9]|1[0-2])\b", text),
+                  "The key reference lists no function keys but F1 and F3: " + label, text=text)
     session.key("F1")
     session.check(session.state()["text"] == before, "F1 closes the reference again: " + label)
 
@@ -168,31 +174,17 @@ def captures(session):
     session.check(not any(c["png_error"] for c in session.captures), "Simplified fixture exports all native PNGs")
 
 
-def protocol(session, expected):
+def protocol(session):
     open_find(session)
     session.key("Enter")
     expect_match(session, 2, "Plain Enter advances to result two")
-    activation = b"\x1b[>1u" in session.traffic("READ")
-    session.check(activation == (expected == "enhanced"), "Observed application keyboard activation matches profile",
-                  requested=expected, activated=activation)
+    session.check(b"\x1b[>1u" in session.traffic("READ"), "The application asks for enhanced keys")
     offset = session.log.stat().st_size
     session.key("Shift+Enter")
-    actual_bytes = session.traffic("WRITE", offset)
-    actual_match = match_number(session)
-    report = {"expected_profile": expected, "app_activation_observed": activation,
-              "backend_shift_enter_hex": actual_bytes.hex(), "backend_shift_enter_repr": repr(actual_bytes),
-              "result_after_backend_shift_enter": actual_match,
-              "installed_ghostty_1_3_1_default_hex": b"\x1b[27;2;13~".hex(),
-              "backend_default_differs_from_ghostty_1_3_1": actual_bytes != b"\x1b[27;2;13~" if expected == "baseline" else None,
-              "note": "Only backend-generated input after observed activation proves negotiation. Raw cases below are parser regressions."}
-    write_json(session.output / "protocol.json", report)
-    if expected == "enhanced":
-        session.check(actual_bytes == b"\x1b[13;2u" and actual_match == 1,
-                      "Backend encoder responds to app-requested enhancement and selects previous", **report)
-    else:
-        known_results = {b"\x1b[27;2;13~": 2, b"\r": 3, b"\x1b[13;2u": 1}
-        session.check(actual_bytes in known_results and actual_match == known_results.get(actual_bytes),
-                      "Baseline backend bytes and app result are recorded, without assuming Ghostty equivalence", **report)
+    # The terminal encodes this key itself, so these bytes prove the request worked.
+    sent = session.traffic("WRITE", offset)
+    session.check(sent == b"\x1b[13;2u", "The terminal sends Shift+Enter as an enhanced key", sent=repr(sent))
+    expect_match(session, 1, "Shift+Enter selects the previous result")
     session.capture("01-backend-shift-enter")
     for _ in range(3):
         if match_number(session) == 2:
@@ -217,13 +209,6 @@ def unicode_and_edits(session):
     state, cells = session.capture("01-original-unicode")
     session.check(any(c["char"] == "e\u0301" for c in cells), "Combining sequence retained in actual cells")
     session.check("👩🏽\u200d💻".encode() in session.traffic("READ"), "Application emits complete original ZWJ bytes")
-    write_json(session.output / "unicode-rendering-limitations.json", {
-        "full_visual_acceptance": False,
-        "combining_cell_preserved": True,
-        "zwj_cluster_in_single_cell": any(c["char"] == "👩🏽\u200d💻" for c in cells),
-        "dec_2027_grapheme_mode_requested": b"\x1b[?2027h" in session.traffic("READ"),
-        "observation": "Native PNG rejects combining cells. Raw ZWJ bytes survive, but backend cells split the emoji and app cursor positioning overlaps it. SVG conversion cannot repair cell state.",
-    })
     session.key("Ctrl+Home")
     click_word(session, "□")
     session.key("Ctrl+s")
@@ -267,20 +252,20 @@ def workspace(session):
     target = outline_target(session, heading, cells)[1]
     session.call("mouse", "click", target["x"], target["y"])
     heading_line = source.splitlines().index("## " + heading) + 1
-    session.check(f"Ln {heading_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, heading_line),
                   "Outline pointer jumps to the exact source heading")
     session.capture("02-outline-navigation")
     session.key("F9")
     session.key("End")
     session.key("Enter")
-    session.check(f"Ln {heading_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, heading_line),
                   "Sidebar is also keyboard accessible")
 
     session.key("Ctrl+l")
     session.call("type", "3")
     session.capture("03-go-to-line")
     session.key("Enter")
-    session.check("Ln 3, Col 1" in session.state()["text"], "Go to line uses source lines")
+    session.check(caret_at(session, 3), "Go to line uses source lines")
 
     def command(query):
         session.key("Ctrl+e")
@@ -454,8 +439,9 @@ def chrome(session):
             headings = list(find_cells(cells, title))
             session.check(bool(headings), "First document heading is visible: " + label)
             body = max(headings, key=lambda chunk: chunk[0]["x"])
-            session.check(body[0]["y"] == int(header),
-                          "Document begins on the first row, or just below a shared header: " + label,
+            # A blank row parts the header from the text where there is room.
+            session.check(body[0]["y"] == (0 if not header else 2 if state["rows"] >= 16 else 1),
+                          "Document begins on the first row, or below a shared header: " + label,
                           header=header, body_row=body[0]["y"])
         session.check(any(private_use(c["char"]) for c in cells) == nerd,
                       "Nerd icons are opt-in and plain mode emits no private-use glyphs: " + label,
@@ -467,15 +453,11 @@ def chrome(session):
             ratios = [contrast_ratio(c["fg"], c["bg"]) for c in chunk]
             if all(ratio > 0 for ratio in ratios):
                 session.check(min(ratios) >= 3, f"Readable explicit {part} colors: {label}", minimum_contrast=min(ratios))
-        if state["cols"] >= 80:
-            positions = list(find_cells(cells, "Ln "))
-            session.check(len(positions) == 1 and positions[0][0]["y"] == footer_y,
-                          "Cursor position remains visible in the status line: " + label)
-            session.check(footer.count("markdown") == 1 and len(re.findall(r"\b\d+ words\b", footer)) == 1,
-                          "Footer file type and word count each appear only once: " + label, footer=footer)
-            session.check("help" in footer, "The status line names its way to help: " + label, footer=footer)
-            backgrounds = {(c["bg"], c.get("inverse")) for c in footer_cells}
-            session.check(len(backgrounds) == 1, "The status line is one flat bar: " + label)
+        session.check(re.fullmatch(re.escape(name) + r"(?: ●)?\s+\d+:\d+", footer.rstrip()),
+                      "The bottom line holds the name and the position, nothing else: " + label, footer=footer)
+        page = {(c["bg"], c.get("inverse")) for c in cells if (c["x"], c["y"]) == (state["cols"] - 1, 3)}
+        backgrounds = {(c["bg"], c.get("inverse")) for c in footer_cells}
+        session.check(backgrounds == page, "The bottom line sits on the page itself: " + label)
         return state, cells
 
     session.key("Ctrl+Home")
@@ -497,7 +479,7 @@ def chrome(session):
     session.key("Down")
     session.key("Enter")
     alpha_line = source.splitlines().index("## Section Alpha") + 1
-    session.check(f"Ln {alpha_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, alpha_line),
                   "Outline Home/Down selects the second heading with no document entries ahead of it")
     saved_exact("Keyboard outline navigation preserves every source byte")
     session.key("F9")
@@ -509,7 +491,7 @@ def chrome(session):
     session.call("mouse", "click", target["x"], target["y"])
     session.settle()
     final_line = source.splitlines().index("## Final Section") + 1
-    session.check(f"Ln {final_line}, Col 1" in session.state()["text"],
+    session.check(caret_at(session, final_line),
                   "Outline pointer jumps to the exact offscreen source heading")
     session.capture("03-outline-pointer-focus")
     saved_exact("Pointer outline navigation preserves exact source")
@@ -521,8 +503,6 @@ def chrome(session):
     session.key("Ctrl+Shift+Right")
     session.check(selection_visible(before, session.cells()), "Document selection is visible before theme changes")
     catalog = ROOT / "third_party/iterm2-themes/palettes.json"
-    if not catalog.exists():
-        catalog = Path(__file__).with_name("palettes.json")
     palettes = {theme["name"]: theme for theme in json.loads(catalog.read_text())["themes"]}
     for index, theme in enumerate(["Sage Dark", "Sage Light", "Dracula", "Catppuccin Latte", "Nord"]):
         session.key("Ctrl+e")
@@ -631,8 +611,6 @@ def reliability(session):
 
 def themes(session):
     catalog = ROOT / "third_party/iterm2-themes/palettes.json"
-    if not catalog.exists():
-        catalog = Path(__file__).with_name("palettes.json")
     data = json.loads(catalog.read_text())
     palettes = {theme["name"]: theme for theme in data["themes"]}
     names = ["Catppuccin Mocha", "Catppuccin Latte", "Dracula", "Nord", "Gruvbox Dark", "TokyoNight", "iTerm2 Solarized Light"]
@@ -698,9 +676,8 @@ def workflows(session):
         session.key("Enter")
 
     def position(line, column=1):
-        text = session.state()["text"]
-        session.check(f"Ln {line}, Col {column}" in text,
-                      f"Source caret is at line {line}, column {column}", text=text)
+        session.check(caret_at(session, line, column),
+                      f"Source caret is at line {line}, column {column}", text=session.state()["text"])
 
     def save(expected, message):
         session.key("Ctrl+s")
@@ -833,7 +810,7 @@ def workflows(session):
 
     # Source mode gives line selection an unambiguous physical-row boundary.
     session.key("Ctrl+r")
-    session.check("markdown source" in session.state()["text"], "Line workflows run in source mode")
+    session.check(re.search(r"(?m)^ *\d+ +Bravo", session.state()["text"]), "Line workflows run in source mode")
 
     def edited_lines(operation, selected):
         start, end = 3, 5 if selected else 4  # Bravo; optionally Charlie, excluding Delta.
@@ -912,8 +889,8 @@ def rendering(session):
     session.key("Ctrl+End")
     _, cells = session.capture("01-rendered-120x40")
     text = session.state()["text"]
-    for glyph in ["╭", "┼", "╰", "▎", "▌"]:
-        session.check(any(c["char"] == glyph for c in cells), f"Rendered frame draws {glyph}")
+    session.check(any(c["char"] == "▎" for c in cells), "Quotes and callouts stand beside a rail")
+    session.check(not any(c["char"] in "╭╮╰╯┼├┤" for c in cells), "Nothing on the page is boxed")
     for literal in ["[x]", "[!NOTE]", "```", "| :---", "**bold**", "`code`", "badge.svg", "![", "]("]:
         session.check(literal not in text, f"Rendered frame conceals {literal}")
     code = next(find_cells(cells, "code"))
@@ -926,7 +903,10 @@ def rendering(session):
     session.check(all(c["italic"] and not c["underline"] for c in diagram),
                   "An image shows its alt text, not as a link")
     header = next(find_cells(cells, "Name"))
-    session.check(all(c["bold"] for c in header), "Table header is bold")
+    session.check(all(c["bold"] or c["dim"] for c in header), "Table header stands apart from its rows")
+    column_rules = re.compile(r"─+(?:\s+─+)+")  # One per column, unlike a thematic break.
+    session.check(column_rules.fullmatch(row_of(cells, header[0]["y"] + 1).split("│")[-1].strip()),
+                  "A rule runs under each column of the table header")
     count = next(find_cells(cells, "Count"))
     number = next(chunk for chunk in find_cells(cells, "42") if chunk[0]["y"] > count[0]["y"])
     session.check(number[-1]["x"] == count[-1]["x"], "Right-aligned column ends under its header")
@@ -934,23 +914,11 @@ def rendering(session):
     page = next(find_cells(cells, "Plain"))[0]["bg"]
     beside = [c for c in cells if c["y"] == tab[0]["y"] and tab[-1]["x"] < c["x"] <= tab[-1]["x"] + 6]
     flat = bool(beside) and all(c["bg"] != page for c in beside)
-    session.check(flat or "─" in row_of(cells, tab[0]["y"]),
-                  "Code surface opens with a labelled flat edge, or a rule without a surface color")
-    if not flat:
-        # Rules have no surface to pad: the label, the code, and both rules
-        # share the code's column, and the two rules end together.
-        def rule(y):
-            return [c["x"] for c in cells if c["y"] == y and c["char"] == "─" and c["x"] >= tab[0]["x"]]
-        opening = rule(tab[0]["y"])
-        closing_row = min(c["y"] for c in cells
-                          if c["y"] > tab[0]["y"] and c["char"] == "─" and c["x"] >= tab[0]["x"])
-        closing = rule(closing_row)
-        before = [c for c in cells if c["y"] == closing_row and c["x"] < tab[0]["x"] and c["char"] == "─"]
-        code = next(find_cells(cells, "fn main"))
-        session.check(min(closing) == tab[0]["x"] == code[0]["x"] and not before,
-                      "Ruled code edges and their label start at the code's column",
-                      label=tab[0]["x"], code=code[0]["x"], closing=min(closing))
-        session.check(max(closing) == max(opening), "Ruled code edges end at the same column")
+    code = next(find_cells(cells, "fn main"))
+    rail = {c["char"] for c in cells if c["x"] == code[0]["x"] - 1 and tab[0]["y"] <= c["y"] <= code[0]["y"]}
+    session.check(flat or rail == {"│"}, "Code sits on a surface, or beside a rail without a surface color")
+    session.check(tab[0]["x"] == code[0]["x"], "The label starts at the code's column",
+                  label=tab[0]["x"], code=code[0]["x"])
     session.check(not any(c["char"] in "▄▀" for c in cells), "Code surfaces have no half-block bars")
     keyword = next(find_cells(cells, "fn"))
     name = next(find_cells(cells, "main"))
@@ -963,8 +931,7 @@ def rendering(session):
     session.check(all(c["bold"] for c in title), "Alert marker becomes a bold title")
     # The outline repeats the title on the same row; take the document's.
     heading = max(find_cells(cells, "Rendering acceptance"), key=lambda chunk: chunk[0]["x"])
-    mark = [c for c in cells if c["y"] == heading[0]["y"] and c["x"] == heading[0]["x"] - 2]
-    session.check(mark and mark[0]["char"] == "▌", "Top heading carries a margin mark")
+    session.check(heading[0]["x"] == prose["x"], "Headings start where the text starts")
     session.check(any(set(row.strip()) == {"─"} for row in document_rows(cells)),
                   "Thematic break draws a rule")
     saved_exact("Rendering never changes saved source")
@@ -972,15 +939,15 @@ def rendering(session):
     click_word(session, "apples")
     _, cells = session.capture("02-table-disclosed")
     session.check("| apples | 42 |" in session.state()["text"], "Clicking a table cell reveals its source")
-    session.check(not any(c["char"] == "╭" for c in cells), "Disclosed table draws no grid")
+    session.check(not any(column_rules.fullmatch(row.strip()) for row in document_rows(cells)),
+                  "Disclosed table draws no rule")
 
     session.key("Ctrl+r")
     _, cells = session.capture("03-source-view")
     text = session.state()["text"]
     session.check("# Rendering acceptance" in text and "```rust" in text, "Source view shows exact Markdown")
-    session.check(any(row.strip().startswith("1 # Rendering") for row in document_rows(cells)),
+    session.check(any(re.match(r" *1 +# Rendering", row) for row in document_rows(cells)),
                   "Source view numbers its lines")
-    session.check("markdown source" in text, "Status line names source view")
     session.key("Ctrl+r")
     session.call("resize", 80, 24)
     session.key("Ctrl+End")
@@ -989,80 +956,76 @@ def rendering(session):
     session.check(not any(c["png_error"] for c in session.captures), "Rendering captures export as PNGs")
 
 
+SUITES = {  # name: (scenario, fixture, size, text that shows it has opened)
+    "captures": (captures, "screenshots.md", (80, 24), "Terminal acceptance"),
+    "protocol": (protocol, "screenshots.md", (80, 24), "Terminal acceptance"),
+    "unicode": (unicode_and_edits, "acceptance.md", (80, 24), "Terminal acceptance"),
+    "workspace": (workspace, "writing.md", (160, 45), "A calmer place to write"),
+    "themes": (themes, "writing.md", (160, 45), "A calmer place to write"),
+    "reliability": (reliability, "writing.md", (160, 45), "A calmer place to write"),
+    "chrome": (chrome, "chrome.md", (160, 45), "Chrome acceptance"),
+    "workflows": (workflows, "workflows.md", (160, 45), "Workflow acceptance"),
+    "rendering": (rendering, "rendering.md", (120, 40), "Rendering acceptance"),
+}
+
+
+def leave(session):
+    """Quit normally. Every suite leaves only clean tabs behind, so nothing
+    is asked."""
+    session.key("Escape")
+    session.key("Ctrl+q")
+    for _ in range(50):
+        if b"\x1b[?1049l" in session.traffic("READ"):
+            break
+        time.sleep(0.1)
+    output = session.traffic("READ")
+    session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),
+                  "Graceful exit pops keyboard enhancement once before leaving alternate screen")
+
+
+def run(suite, args):
+    scenario, fixture, size, title = SUITES[suite]
+    app_args = ["--theme", args.theme] + (["--icons", args.icons] if args.icons else [])
+    output, error = args.output / suite, None
+    try:
+        with Session(args.tool, args.binary, output, Path(__file__).with_name(fixture), args.palette,
+                     size=size, app_args=app_args, font=args.font) as session:
+            try:
+                session.call("expect", "text", title, "--timeout", 3000)
+                scenario(session)
+                leave(session)
+            except Exception:
+                with contextlib.suppress(Exception):  # The first error is the one to report.
+                    session.capture("failure")
+                raise
+    except Exception as failure:
+        error = f"{type(failure).__name__}: {failure}"
+    write_json(output / "result.json", {"passed": error is None, "error": error})
+    print(f"FAIL {suite}: {error}" if error else f"PASS {suite}", flush=True)
+    return error is None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--tool", required=True)
-    parser.add_argument("--binary", required=True)
-    parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--keyboard", choices=["baseline", "enhanced"], default="enhanced")
-    parser.add_argument("--suite", choices=["all", "captures", "protocol", "unicode", "workspace", "themes", "reliability", "chrome", "workflows", "rendering"], default="all")
-    parser.add_argument("--palette", choices=["dark", "light"], default="dark")
-    parser.add_argument("--theme", choices=["dark", "light", "terminal"],
-                        help="Editor theme; omitted for compatibility with older binaries")
-    parser.add_argument("--icons", choices=["plain", "nerd"], help="Editor icon mode; omitted for older binaries")
-    parser.add_argument("--font", default="JetBrains Mono", help="Preferred tui-test recording font family")
+    parser.add_argument("suites", nargs="*", metavar="suite", help="any of: " + ", ".join(SUITES))
+    parser.add_argument("--tool", help="tui-test to use instead of the pinned one")
+    parser.add_argument("--binary", default=BINARY, type=Path)
+    parser.add_argument("--output", type=Path, help="a new folder; default target/visual/<time>")
+    parser.add_argument("--palette", choices=PALETTES, default="dark", help="the terminal's colors")
+    parser.add_argument("--theme", choices=["dark", "light", "terminal"], help="pica's theme; follows --palette")
+    parser.add_argument("--icons", choices=["plain", "nerd"])
+    parser.add_argument("--font", default="JetBrains Mono")
     args = parser.parse_args()
-    args.output.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(__file__, args.output / "scenario.py")
-    shutil.copyfile(HELPER, args.output / "session.py")
-    for fixture in ["acceptance.md", "screenshots.md", "writing.md", "chrome.md", "workflows.md", "rendering.md"]:
-        shutil.copyfile(Path(__file__).with_name(fixture), args.output / fixture)
-    shutil.copyfile(ROOT / "third_party/iterm2-themes/palettes.json" if (ROOT / "third_party/iterm2-themes/palettes.json").exists() else Path(__file__).with_name("palettes.json"), args.output / "palettes.json")
-    write_json(args.output / "invocation.json", vars(args) | {"output": str(args.output.resolve())})
-    suites = ["captures", "protocol", "unicode", "workspace", "themes", "reliability", "chrome", "workflows", "rendering"] if args.suite == "all" else [args.suite]
-    for suite in suites:
-        fixture = {"unicode": "acceptance.md", "workspace": "writing.md", "themes": "writing.md", "reliability": "writing.md", "chrome": "chrome.md", "workflows": "workflows.md", "rendering": "rendering.md"}.get(suite, "screenshots.md")
-        app_args = ["--theme", args.theme] if args.theme else []
-        if args.icons:
-            app_args.extend(["--icons", args.icons])
-        session = Session(args.tool, args.binary, args.output / suite,
-                          Path(__file__).with_name(fixture), args.palette,
-                          size=(120, 40) if suite == "rendering" else (160, 45) if suite in ("workspace", "themes", "reliability", "chrome", "workflows") else (80, 24), app_args=app_args, font=args.font)
-        try:
-            session.start()
-            title = "Workflow acceptance" if suite == "workflows" else "Chrome acceptance" if suite == "chrome" else "Rendering acceptance" if suite == "rendering" else "A calmer place to write" if suite in ("workspace", "themes", "reliability") else "Terminal acceptance"
-            session.call("expect", "text", title, "--timeout", 3000)
-            if suite == "captures":
-                captures(session)
-            elif suite == "protocol":
-                protocol(session, args.keyboard)
-            elif suite == "workspace":
-                workspace(session)
-            elif suite == "themes":
-                themes(session)
-            elif suite == "reliability":
-                reliability(session)
-            elif suite == "chrome":
-                chrome(session)
-            elif suite == "workflows":
-                workflows(session)
-            elif suite == "rendering":
-                rendering(session)
-            else:
-                unicode_and_edits(session)
-            session.key("Escape")
-            # Every suite leaves only clean tabs behind, so nothing is asked.
-            session.key("Ctrl+q")
-            for _ in range(50):
-                if b"\x1b[?1049l" in session.traffic("READ"):
-                    break
-                time.sleep(0.1)
-            output = session.traffic("READ")
-            if args.keyboard == "enhanced":
-                session.check(output.count(b"\x1b[<1u") == 1 and output.index(b"\x1b[<1u") < output.index(b"\x1b[?1049l"),
-                              "Graceful exit pops keyboard enhancement once before leaving alternate screen")
-            write_json(session.output / "result.json", {
-                "assertions_passed": True, "suite": suite,
-                "full_renderer_acceptance": False,
-                "png_failures": [c["name"] for c in session.captures if c["png_error"]],
-                "scope": "Simplified visual fixture and protocol/source checks; Unicode rendering limits remain.",
-            })
-            print(f"PASS {suite} assertions (renderer limitations remain): {session.output}", flush=True)
-        except Exception as error:
-            write_json(session.output / "result.json", {"passed": False, "error": str(error), "suite": suite})
-            raise
-        finally:
-            session.close()
+    unknown = set(args.suites) - set(SUITES)
+    if unknown:
+        parser.error("no such suite: " + ", ".join(sorted(unknown)))
+    args.theme = args.theme or args.palette
+    args.output = (args.output or ROOT / "target/visual" / time.strftime("%Y%m%d-%H%M%S")).resolve()
+    args.output.mkdir(parents=True)
+    exit_on_signals()
+    results = [run(suite, args) for suite in args.suites or SUITES]
+    print(args.output)
+    sys.exit(not all(results))
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ impl IconSet {
     pub fn task(self, checked: bool) -> &'static str {
         match (self, checked) {
             (Self::Plain, false) => "□",
-            (Self::Plain, true) => "▣",
+            (Self::Plain, true) => "✓",
             (Self::Nerd, false) => "\u{f0131}",
             (Self::Nerd, true) => "\u{f0c52}",
         }

@@ -107,14 +107,14 @@ fn the_readers_place_survives_a_reload() {
     let caret = app.document.selection().head;
     assert_eq!(&source[app.document.line_range(caret)], "line 120");
     let (top, on_screen) = (app.top, caret_row(&app));
-    let first_row = row(&mut app, 1);
+    let first_row = row(&mut app, 2);
     assert!(top.line > 100 && on_screen > 0, "{top:?}");
 
     // A log that grows at its end: nothing on screen moves.
     write_settled(&path, format!("{source}{}", lines(200..230)));
     assert!(app.check_external_change());
     assert_eq!(app.document.line_count(), 231);
-    assert_eq!(row(&mut app, 1), first_row);
+    assert_eq!(row(&mut app, 2), first_row);
     assert_eq!(app.document.selection().head, caret);
     assert_eq!((app.top, caret_row(&app)), (top, on_screen));
 
@@ -136,7 +136,7 @@ fn the_readers_place_survives_a_reload() {
         let (number, text) = row.trim_start().split_once("  ").unwrap();
         (number.parse::<usize>().unwrap(), text.to_owned())
     };
-    let (was, now) = (numbered(&first_row), numbered(&row(&mut app, 1)));
+    let (was, now) = (numbered(&first_row), numbered(&row(&mut app, 2)));
     assert_eq!((was.0 + 3, &was.1), (now.0, &now.1));
     assert!(was.1.starts_with("line 1"), "{was:?}");
 
@@ -144,7 +144,7 @@ fn the_readers_place_survives_a_reload() {
     write_settled(&path, &source);
     assert!(app.check_external_change());
     assert_eq!(app.document.selection().head, caret);
-    assert_eq!(row(&mut app, 1), first_row);
+    assert_eq!(row(&mut app, 2), first_row);
     assert_eq!((app.top, caret_row(&app)), (top, on_screen));
 
     // The caret's own line rewritten: it stays on that line.
@@ -155,7 +155,7 @@ fn the_readers_place_survives_a_reload() {
     assert!(app.check_external_change());
     let head = app.document.selection().head;
     assert_eq!(app.document.line_index(head), 120);
-    assert_eq!(row(&mut app, 1), first_row);
+    assert_eq!(row(&mut app, 2), first_row);
     assert_eq!(caret_row(&app), on_screen);
 
     // A view wheeled away from the caret stays where it was put.
@@ -167,16 +167,16 @@ fn the_readers_place_survives_a_reload() {
             modifiers: KeyModifiers::NONE,
         }));
     }
-    let wheeled = row(&mut app, 1);
+    let wheeled = row(&mut app, 2);
     assert_ne!(wheeled, first_row);
     write_settled(&path, format!("{source}appended\n"));
     assert!(app.check_external_change());
-    assert_eq!(row(&mut app, 1), wheeled);
+    assert_eq!(row(&mut app, 2), wheeled);
     assert_eq!(app.document.line_index(app.document.selection().head), 120);
     // Changed above and below the view at once, the view and the caret
     // still stay with their lines.
     press(&mut app, KeyCode::Up);
-    let wheeled = row(&mut app, 1);
+    let wheeled = row(&mut app, 2);
     let on_screen = caret_row(&app);
     let both = format!("a new first line\n{source}")
         .replace("line 190\n", "line one-ninety\n")
@@ -185,7 +185,7 @@ fn the_readers_place_survives_a_reload() {
     assert!(app.check_external_change());
     let head = app.document.selection().head;
     assert_eq!(&both[app.document.line_range(head)], "line 119");
-    assert_eq!(numbered(&row(&mut app, 1)).1, numbered(&wheeled).1);
+    assert_eq!(numbered(&row(&mut app, 2)).1, numbered(&wheeled).1);
     assert_eq!(caret_row(&app), on_screen);
     // Every reload was one undo step.
     for _ in 0..6 {
@@ -473,7 +473,7 @@ fn a_file_just_emptied_is_given_a_second_to_be_filled_again() {
         press(&mut app, KeyCode::Down);
     }
     // Where the reader is: the caret, its row on screen, and the first row.
-    let first_row = row(&mut app, 1);
+    let first_row = row(&mut app, 2);
     let place = (app.document.selection().head, caret_row(&app), app.top);
     assert!(
         app.top.line > 0 && first_row.contains("line "),
@@ -495,7 +495,7 @@ fn a_file_just_emptied_is_given_a_second_to_be_filled_again() {
     write_aged(&path, &filled, moment);
     assert!(app.check_external_change());
     assert_eq!(app.document.text(), filled);
-    assert_eq!(row(&mut app, 1), first_row);
+    assert_eq!(row(&mut app, 2), first_row);
     assert_eq!(
         (app.document.selection().head, caret_row(&app), app.top),
         place
