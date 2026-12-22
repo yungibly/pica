@@ -21,6 +21,7 @@ use std::{
         Arc,
         atomic::{AtomicU8, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 const RAW: u8 = 1;
@@ -175,13 +176,29 @@ fn edit(app: &mut App, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) ->
         // With `use-dev-tty`, a closed terminal ends this wait. Crossterm's
         // default reader would try to read it forever. A wait of zero reads
         // nothing at all.
-        if event::poll(std::time::Duration::from_millis(200))? {
+        if event::poll(Duration::from_millis(200))? {
             app.handle_event(event::read()?);
             redraw = true;
         }
-        redraw |= app.tick();
+        if closing::closing() {
+            catch_up(app);
+        } else {
+            redraw |= app.tick();
+        }
     }
     Ok(())
+}
+
+/// What was typed before the window closed still counts, if it is here.
+fn catch_up(app: &mut App) {
+    let end = Instant::now() + Duration::from_millis(50);
+    while !app.should_exit
+        && Instant::now() < end
+        && event::poll(Duration::from_millis(1)).unwrap_or(false)
+        && let Ok(event) = event::read()
+    {
+        app.handle_event(event);
+    }
 }
 
 #[cfg(all(test, unix))]

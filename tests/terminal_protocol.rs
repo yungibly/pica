@@ -850,6 +850,21 @@ fn abandon(state: &Path, untitled: bool, text: &str, ending: Ending) -> PathBuf 
     file
 }
 
+/// A hangup, and what was typed right before it, arrive together.
+#[test]
+fn what_was_typed_just_before_the_window_closed_is_kept() {
+    let state = tempfile::tempdir().unwrap();
+    let mut session = Session::start_with_state("disk\n", Some(state.path()));
+    let typed = "last words ";
+    session.send(typed.as_bytes());
+    // SAFETY: the pre-exec setsid gives this session its own group.
+    unsafe { libc::kill(-(session.child.id() as i32), libc::SIGTERM) };
+    session.left_in_order(b"PICA_EXIT=143");
+    let records = records(state.path());
+    assert_eq!(records.len(), 1);
+    assert_eq!(count(&records[0], b"last words disk"), 1);
+}
+
 #[test]
 fn a_closed_window_keeps_edits_to_files_and_drops_untitled_text() {
     for ending in [

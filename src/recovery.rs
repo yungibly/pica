@@ -152,7 +152,9 @@ pub struct Store {
     session_handle: File,
     lock: Option<Lock>,
     /// The session folder itself is known to be on disk.
-    settled: bool,
+    anchored: bool,
+    /// Records go into place at once, and to disk with `settle`.
+    hurried: bool,
     owned: HashMap<u64, Owned>,
     sequence: u64,
 }
@@ -197,7 +199,8 @@ impl Store {
             session_name,
             session_handle,
             lock: Some(Lock(lock)),
-            settled: false,
+            anchored: false,
+            hurried: false,
             owned: HashMap::new(),
             sequence: 0,
         })
@@ -219,14 +222,8 @@ impl Store {
             ));
         }
         let bytes = encode(tab_id, generation, snapshot)?;
-        if !self.settled {
-            // A slow disk must not hold up every start for a folder that most
-            // sessions never use, so this waits for the first record.
-            if let Some(lock) = &self.lock {
-                lock.sync_all()?;
-            }
-            sync_directory(&self.root_handle)?;
-            self.settled = true;
+        if !self.hurried {
+            self.anchor()?;
         }
         let target = self.session.join(record_name(tab_id, generation));
         let mut temporary = tempfile::Builder::new()
@@ -234,7 +231,9 @@ impl Store {
             .tempfile_in(&self.session)?;
         private_permissions(temporary.as_file())?;
         temporary.write_all(&bytes)?;
-        temporary.as_file().sync_all()?;
+        if !self.hurried {
+            temporary.as_file().sync_all()?;
+        }
         self.check_owned_session()?;
         let published = temporary
             .persist_noclobber(&target)
@@ -247,12 +246,14 @@ impl Store {
         if !same_file(&published.metadata()?, &visible.metadata()?) {
             return Err(invalid("Published recovery file identity changed"));
         }
-        published.sync_all()?;
-        if let Err(error) = sync_directory(&self.session_handle) {
-            // Do not retire the old generation if publication could not be synced.
-            // If cleanup also fails, discovery can still validate both generations.
-            let _ = fs::remove_file(&target);
-            return Err(error);
+        if !self.hurried {
+            published.sync_all()?;
+            if let Err(error) = sync_directory(&self.session_handle) {
+                // Do not retire the old generation if publication could not be synced.
+                // If cleanup also fails, discovery can still validate both generations.
+                let _ = fs::remove_file(&target);
+                return Err(error);
+            }
         }
         self.sequence = self.sequence.saturating_add(1);
         let previous = self.owned.insert(
@@ -263,7 +264,9 @@ impl Store {
                 sequence: self.sequence,
             },
         );
-        if let Some(previous) = previous {
+        if let Some(previous) = previous
+            && !self.hurried
+        {
             // Cleanup is after the durability commit point. Failure only retains
             // another valid generation, which discovery groups by stable tab ID.
             if read_record(&previous.path, MAX_RECORD_BYTES).is_ok() {
@@ -295,8 +298,55 @@ impl Store {
         for path in paths {
             fs::remove_file(path)?;
         }
-        sync_directory(&self.session_handle)?;
+        if !self.hurried {
+            sync_directory(&self.session_handle)?;
+        }
         self.owned.remove(&tab_id);
+        Ok(())
+    }
+
+    /// This process may be ended at any moment. A record that is in place
+    /// outlives that, also while the disk has yet to confirm it, so from here
+    /// on nothing waits for the disk before `settle`. Older generations stay
+    /// until then, for a power cut in between.
+    pub fn hurry(&mut self) {
+        self.hurried = true;
+    }
+
+    /// Have the disk confirm what was kept in a hurry, then let go of the
+    /// older generations.
+    pub fn settle(&mut self) -> io::Result<()> {
+        self.hurried = false;
+        self.anchor()?;
+        for record in self.owned.values() {
+            open_private_file(&record.path, false)?.sync_all()?;
+        }
+        sync_directory(&self.session_handle)?;
+        for entry in session_entries(&self.session)? {
+            let path = self.session.join(&entry);
+            if parse_record_name(&entry).is_some_and(|(tab, generation)| {
+                self.owned
+                    .get(&tab)
+                    .is_some_and(|owned| generation < owned.generation)
+            }) && read_record(&path, MAX_RECORD_BYTES).is_ok()
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// Have the disk confirm the session folder. A slow disk must not hold up
+    /// every start for a folder that most sessions never use, so this waits
+    /// for the first record.
+    fn anchor(&mut self) -> io::Result<()> {
+        if !self.anchored {
+            if let Some(lock) = &self.lock {
+                lock.sync_all()?;
+            }
+            sync_directory(&self.root_handle)?;
+            self.anchored = true;
+        }
         Ok(())
     }
 
@@ -1304,6 +1354,45 @@ mod tests {
         assert!(other.discard(&kept[0]).is_err());
         store.discard(&kept[0]).unwrap();
         assert!(!session.exists());
+    }
+
+    #[test]
+    fn records_kept_in_a_hurry_outlive_the_process_and_settle_to_one_each() {
+        for settled in [false, true] {
+            let directory = state();
+            let mut store = Store::open(directory.path()).unwrap();
+            store.checkpoint(1, &snapshot("one")).unwrap();
+            store.checkpoint(2, &snapshot("two")).unwrap();
+            store.hurry();
+            store.checkpoint(1, &snapshot("one more")).unwrap();
+            store.checkpoint(1, &snapshot("one more time")).unwrap();
+            store.checkpoint(3, &snapshot("three")).unwrap();
+            store.remove(2).unwrap();
+            if settled {
+                store.settle().unwrap();
+            }
+            let session = store.session.clone();
+            drop(store);
+            let files = session_entries(&session).unwrap().len();
+            assert_eq!(files, if settled { 3 } else { 5 });
+            let mut store = Store::open(directory.path()).unwrap();
+            let found = store.find(|_| true);
+            let mut texts: Vec<_> = found.iter().map(|kept| &kept.snapshot.source).collect();
+            texts.sort();
+            assert_eq!(texts, ["one more time", "three"]);
+            for kept in &found {
+                store.discard(kept).unwrap();
+            }
+            assert!(!session.exists());
+        }
+        // With nothing left to keep, leaving takes the folder along.
+        let directory = state();
+        let mut store = Store::open(directory.path()).unwrap();
+        store.checkpoint(1, &snapshot("one")).unwrap();
+        store.hurry();
+        store.checkpoint(1, &snapshot("one more")).unwrap();
+        store.finish_clean().unwrap();
+        assert!(!store.session.exists());
     }
 
     #[cfg(unix)]

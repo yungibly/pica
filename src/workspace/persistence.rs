@@ -358,9 +358,11 @@ impl Workspace {
         let Some(mut state) = self.persistence.take() else {
             return Ok(());
         };
-        if state.store.is_none() {
+        let Some(store) = &mut state.store else {
             return Ok(());
-        }
+        };
+        // The terminal may end pica before a slow disk has answered.
+        store.hurry();
         let mut result = Ok(());
         let mut kept = HashSet::new();
         for (index, tab) in self.tabs.iter().enumerate() {
@@ -392,10 +394,12 @@ impl Workspace {
                 result = Err(error);
             }
         }
-        if kept.is_empty()
-            && let Some(store) = &mut state.store
-        {
-            store.finish_clean()?;
+        if let Some(store) = &mut state.store {
+            if kept.is_empty() {
+                store.finish_clean()?;
+            } else {
+                store.settle()?;
+            }
         }
         result
     }

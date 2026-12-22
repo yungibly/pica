@@ -22,14 +22,20 @@ mod imp {
     static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
     /// Runs inside whatever the signal interrupted, so it may only touch the
-    /// atomic and call `alarm`, which is safe there.
+    /// atomic and call `alarm` and `raise`, which are safe there.
     extern "C" fn note(signal: libc::c_int) {
         if SIGNAL
             .compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
-            // SAFETY: alarm is async-signal-safe and has no preconditions.
-            unsafe { libc::alarm(PATIENCE) };
+            // The wait for input goes on after a signal, except for one that
+            // may mean a new window size. Some terminals kill what has not
+            // left within a moment, so there is no time to sit it out.
+            // SAFETY: both are async-signal-safe and have no preconditions.
+            unsafe {
+                libc::alarm(PATIENCE);
+                libc::raise(libc::SIGWINCH);
+            }
         }
     }
 
