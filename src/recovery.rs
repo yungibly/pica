@@ -1,17 +1,22 @@
-//! Private crash recovery. Original document paths are metadata, never write targets.
+//! Private storage for unsaved work. Original document paths are metadata,
+//! never write targets.
 //!
-//! A Store owns one locked session. Discovery leases abandoned sessions until all
-//! their Candidates are dropped. Snapshot generations are published and synced
+//! A Store owns one locked session. Looking through what earlier sessions left
+//! leases each of them until all their Candidates are dropped, so drop those as
+//! soon as the user has answered. Snapshot generations are published and synced
 //! before older generations are retired, so failed updates retain the last good
 //! checkpoint. Drop deliberately preserves snapshots; use finish_clean explicitly.
+//!
+//! What cannot be read, or was not put there by pica, is left alone.
 use pica::Selection;
 use std::{
     collections::{BTreeMap, HashMap},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, SystemTime},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -20,11 +25,25 @@ const MAX_PATH_BYTES: usize = 64 * 1024;
 const MAX_LABEL_BYTES: usize = 4096;
 const MAX_RECORD_BYTES: usize = MAX_SOURCE_BYTES + MAX_PATH_BYTES + MAX_LABEL_BYTES + 128;
 const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
-const MAX_SESSIONS: usize = 128;
+/// Names read from the state folder, and how many of the newest are opened.
+const MAX_NAMES: usize = 4096;
+const MAX_SESSIONS: usize = 256;
 const MAX_RECORDS: usize = 64;
 const MAX_ENTRIES: usize = 256;
+/// Everything in a record before its source, at most.
+const MAX_HEADER_BYTES: usize = MAX_RECORD_BYTES - MAX_SOURCE_BYTES;
 const MAGIC: &[u8; 8] = b"MLREC001";
+/// The same, and a note of what the file on disk held.
+const MAGIC_WITH_BASELINE: &[u8; 8] = b"MLREC002";
 const LOCK_NAME: &str = "session.lock";
+/// A checkpoint that was still being written.
+const PARTIAL: &str = ".checkpoint-";
+
+/// How long text that never had a file is kept after a crash.
+const UNTITLED_KEPT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// A session folder without records may be one that another pica is just
+/// setting up, until it is this old.
+const SETTING_UP: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
@@ -34,18 +53,67 @@ pub struct Snapshot {
     pub live: bool,
     pub markdown: bool,
     pub label: String,
+    pub baseline: Baseline,
+}
+
+/// What a file on disk held when the edits to it began.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Baseline {
+    /// Not noted: text without a file, and everything pica 0.4 kept.
+    #[default]
+    Unknown,
+    /// There was no file yet.
+    Missing,
+    Text {
+        length: u64,
+        checksum: u32,
+    },
+}
+
+impl Baseline {
+    /// The mark of a file that holds `text`, or of one that is not there.
+    pub fn of(text: Option<&[u8]>) -> Self {
+        match text {
+            None => Self::Missing,
+            Some(text) => Self::Text {
+                length: text.len() as u64,
+                checksum: crc32(text),
+            },
+        }
+    }
+}
+
+/// A lock that is held, and let go of by name. Closing the file is not enough
+/// while a program that is just being started still has a copy of it.
+struct Lock(File);
+
+impl std::ops::Deref for Lock {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 struct Lease {
     directory: PathBuf,
     directory_handle: File,
-    lock: File,
+    lock: Lock,
 }
 
 pub struct Candidate {
-    /// Stable across checkpoint generations: session ID / tab ID.
-    pub id: String,
     pub snapshot: Snapshot,
+    /// When the text was last changed.
+    pub time: SystemTime,
+    /// The user has been told about it, or passed it over for a newer copy,
+    /// so it is not brought up again.
+    pub seen: bool,
+    tab: u64,
     lease: Arc<Lease>,
     records: Vec<(PathBuf, u32)>,
     issuer: String,
@@ -55,14 +123,19 @@ pub struct Candidate {
 
 struct DiscoveredTab {
     generation: u64,
+    time: SystemTime,
     snapshot: Snapshot,
     records: Vec<(PathBuf, u32)>,
 }
 
 #[derive(Default)]
-pub struct Listing {
-    pub candidates: Vec<Candidate>,
-    pub diagnostics: Vec<String>,
+struct Listing {
+    /// Newest first.
+    candidates: Vec<Candidate>,
+    /// What was left alone, and why. Nobody needs to hear about it, but tests
+    /// check that nothing is passed over by accident.
+    #[cfg_attr(not(test), allow(dead_code))]
+    diagnostics: Vec<String>,
 }
 
 struct Owned {
@@ -77,7 +150,11 @@ pub struct Store {
     session: PathBuf,
     session_name: String,
     session_handle: File,
-    lock: Option<File>,
+    lock: Option<Lock>,
+    /// The session folder itself is known to be on disk.
+    anchored: bool,
+    /// Records go into place at once, and to disk with `settle`.
+    hurried: bool,
     owned: HashMap<u64, Owned>,
     sequence: u64,
 }
@@ -113,9 +190,6 @@ impl Store {
         let session_handle = open_private_directory(temporary.path())?;
         let lock = create_private(&temporary.path().join(LOCK_NAME))?;
         lock.try_lock().map_err(lock_error)?;
-        lock.sync_all()?;
-        sync_directory(&session_handle)?;
-        sync_directory(&root_handle)?;
         let session = temporary.keep();
         let session_name = session.file_name().unwrap().to_string_lossy().into_owned();
         Ok(Self {
@@ -124,7 +198,9 @@ impl Store {
             session,
             session_name,
             session_handle,
-            lock: Some(lock),
+            lock: Some(Lock(lock)),
+            anchored: false,
+            hurried: false,
             owned: HashMap::new(),
             sequence: 0,
         })
@@ -146,13 +222,18 @@ impl Store {
             ));
         }
         let bytes = encode(tab_id, generation, snapshot)?;
+        if !self.hurried {
+            self.anchor()?;
+        }
         let target = self.session.join(record_name(tab_id, generation));
         let mut temporary = tempfile::Builder::new()
-            .prefix(".checkpoint-")
+            .prefix(PARTIAL)
             .tempfile_in(&self.session)?;
         private_permissions(temporary.as_file())?;
         temporary.write_all(&bytes)?;
-        temporary.as_file().sync_all()?;
+        if !self.hurried {
+            temporary.as_file().sync_all()?;
+        }
         self.check_owned_session()?;
         let published = temporary
             .persist_noclobber(&target)
@@ -165,12 +246,14 @@ impl Store {
         if !same_file(&published.metadata()?, &visible.metadata()?) {
             return Err(invalid("Published recovery file identity changed"));
         }
-        published.sync_all()?;
-        if let Err(error) = sync_directory(&self.session_handle) {
-            // Do not retire the old generation if publication could not be synced.
-            // If cleanup also fails, discovery can still validate both generations.
-            let _ = fs::remove_file(&target);
-            return Err(error);
+        if !self.hurried {
+            published.sync_all()?;
+            if let Err(error) = sync_directory(&self.session_handle) {
+                // Do not retire the old generation if publication could not be synced.
+                // If cleanup also fails, discovery can still validate both generations.
+                let _ = fs::remove_file(&target);
+                return Err(error);
+            }
         }
         self.sequence = self.sequence.saturating_add(1);
         let previous = self.owned.insert(
@@ -181,7 +264,9 @@ impl Store {
                 sequence: self.sequence,
             },
         );
-        if let Some(previous) = previous {
+        if let Some(previous) = previous
+            && !self.hurried
+        {
             // Cleanup is after the durability commit point. Failure only retains
             // another valid generation, which discovery groups by stable tab ID.
             if read_record(&previous.path, MAX_RECORD_BYTES).is_ok() {
@@ -213,49 +298,142 @@ impl Store {
         for path in paths {
             fs::remove_file(path)?;
         }
-        sync_directory(&self.session_handle)?;
+        if !self.hurried {
+            sync_directory(&self.session_handle)?;
+        }
         self.owned.remove(&tab_id);
         Ok(())
     }
 
-    /// Returns bounded snapshots plus human-readable diagnostics for retained data.
-    /// Keep Candidates alive while presenting a recovery choice: each holds a lock
-    /// preventing another process from offering or consuming the same session.
-    pub fn list_abandoned(&self) -> io::Result<Listing> {
-        self.check_owned_session()?;
-        let mut listing = Listing::default();
-        let mut scanned = 0;
-        let mut remaining = MAX_SCAN_BYTES;
-        for (index, entry) in fs::read_dir(&self.root)?.enumerate() {
-            if index >= MAX_SESSIONS {
-                listing.diagnostics.push(format!("Recovery scan stopped after {MAX_SESSIONS} state entries; remaining entries were retained."));
-                break;
+    /// This process may be ended at any moment. A record that is in place
+    /// outlives that, also while the disk has yet to confirm it, so from here
+    /// on nothing waits for the disk before `settle`. Older generations stay
+    /// until then, for a power cut in between.
+    pub fn hurry(&mut self) {
+        self.hurried = true;
+    }
+
+    /// Have the disk confirm what was kept in a hurry, then let go of the
+    /// older generations.
+    pub fn settle(&mut self) -> io::Result<()> {
+        self.hurried = false;
+        self.anchor()?;
+        for record in self.owned.values() {
+            open_private_file(&record.path, false)?.sync_all()?;
+        }
+        sync_directory(&self.session_handle)?;
+        for entry in session_entries(&self.session)? {
+            let path = self.session.join(&entry);
+            if parse_record_name(&entry).is_some_and(|(tab, generation)| {
+                self.owned
+                    .get(&tab)
+                    .is_some_and(|owned| generation < owned.generation)
+            }) && read_record(&path, MAX_RECORD_BYTES).is_ok()
+            {
+                let _ = fs::remove_file(path);
             }
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    listing.diagnostics.push(error.to_string());
-                    continue;
-                }
+        }
+        Ok(())
+    }
+
+    /// Have the disk confirm the session folder. A slow disk must not hold up
+    /// every start for a folder that most sessions never use, so this waits
+    /// for the first record.
+    fn anchor(&mut self) -> io::Result<()> {
+        if !self.anchored {
+            if let Some(lock) = &self.lock {
+                lock.sync_all()?;
+            }
+            sync_directory(&self.root_handle)?;
+            self.anchored = true;
+        }
+        Ok(())
+    }
+
+    /// Look over what earlier sessions left, once, at the start: folders with
+    /// nothing in them go, and so does untitled text after two weeks. Returns
+    /// whether there is untitled text the user has not been told about.
+    pub fn tidy(&mut self) -> io::Result<bool> {
+        let mut news = false;
+        for candidate in self.scan(|path| path.is_none())?.candidates {
+            let old = age(candidate.time) > UNTITLED_KEPT;
+            if old || candidate.snapshot.source.trim().is_empty() {
+                // One that cannot go now can go next time.
+                let _ = self.discard(&candidate);
+            } else {
+                news |= !candidate.seen;
+            }
+        }
+        for name in self.sessions(&mut vec![])? {
+            let directory = self.root.join(name);
+            let Ok(entries) = session_entries(&directory) else {
+                continue;
+            };
+            let settled = fs::symlink_metadata(&directory)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|time| age(time) > SETTING_UP);
+            if !settled || !entries.iter().all(|name| leftover(name)) {
+                continue;
+            }
+            if entries.is_empty() {
+                // Never got as far as a lock. This removes only an empty folder.
+                let _ = fs::remove_dir(&directory);
+            } else if let Ok(Some(lease)) = lease_session(directory) {
+                let _ = self.sweep(&lease);
+            }
+        }
+        Ok(news)
+    }
+
+    /// What earlier sessions kept for the paths `wanted` accepts, newest
+    /// first; text without a file has none. Sessions of a running pica, and
+    /// ones another pica is asking about, are not touched.
+    pub fn find(&self, wanted: impl Fn(Option<&Path>) -> bool) -> Vec<Candidate> {
+        self.scan(wanted).unwrap_or_default().candidates
+    }
+
+    /// The sessions other than this one, most recently used first.
+    fn sessions(&self, diagnostics: &mut Vec<String>) -> io::Result<Vec<String>> {
+        let mut found = vec![];
+        for entry in fs::read_dir(&self.root)?.take(MAX_NAMES) {
+            let Ok(entry) = entry else {
+                continue;
             };
             let name = entry.file_name();
             let Some(name) = name.to_str().filter(|name| valid_session_name(name)) else {
-                listing.diagnostics.push(format!(
+                diagnostics.push(format!(
                     "Unrecognized recovery entry retained: {}",
                     entry.path().display()
                 ));
                 continue;
             };
-            if name == self.session_name {
-                continue;
+            if name != self.session_name {
+                let time = entry.metadata().and_then(|metadata| metadata.modified());
+                found.push((time.ok(), name.to_owned()));
             }
-            let lease = match lease_session(entry.path()) {
+        }
+        found.sort_by(|a, b| b.cmp(a));
+        found.truncate(MAX_SESSIONS);
+        Ok(found.into_iter().map(|(_, name)| name).collect())
+    }
+
+    /// Every bounded, valid snapshot that is wanted. Keep the Candidates while
+    /// a choice is shown: each holds a lock preventing another process from
+    /// offering or consuming the same session.
+    fn scan(&self, wanted: impl Fn(Option<&Path>) -> bool) -> io::Result<Listing> {
+        self.check_owned_session()?;
+        let mut listing = Listing::default();
+        let mut scanned = 0;
+        let mut remaining = MAX_SCAN_BYTES;
+        for name in self.sessions(&mut listing.diagnostics)? {
+            let directory = self.root.join(&name);
+            let lease = match lease_session(directory.clone()) {
                 Ok(Some(lease)) => Arc::new(lease),
                 Ok(None) => continue, // Another live editor or recovery dialog owns it.
                 Err(error) => {
                     listing
                         .diagnostics
-                        .push(format!("{}: {error}", entry.path().display()));
+                        .push(format!("{}: {error}", directory.display()));
                     continue;
                 }
             };
@@ -269,31 +447,37 @@ impl Store {
                 }
             };
             let mut groups = BTreeMap::<u64, DiscoveredTab>::new();
-            for filename in entries {
-                if filename == LOCK_NAME {
-                    continue;
-                }
-                let Some((tab, generation)) = parse_record_name(&filename) else {
+            for filename in entries.iter().filter(|name| !leftover(name)) {
+                let path = lease.directory.join(filename);
+                let Some((tab, generation)) = parse_record_name(filename) else {
                     listing.diagnostics.push(format!(
                         "Unrecognized recovery record retained: {}",
-                        lease.directory.join(filename).display()
+                        path.display()
                     ));
                     continue;
                 };
+                match peek_path(&path) {
+                    Ok(original) if !wanted(original.as_deref()) => continue,
+                    Ok(_) => {}
+                    Err(error) => {
+                        listing
+                            .diagnostics
+                            .push(format!("{}: {error}", path.display()));
+                        continue;
+                    }
+                }
                 if scanned >= MAX_RECORDS || remaining == 0 {
-                    listing.diagnostics.push(
-                        "Recovery scan limit reached; additional records were retained.".into(),
-                    );
                     break;
                 }
                 scanned += 1;
-                let path = lease.directory.join(filename);
-                let max = remaining.min(MAX_RECORD_BYTES);
-                let bytes = match read_bounded(&path, max) {
-                    Ok(bytes) => {
-                        remaining -= bytes.len();
-                        bytes
-                    }
+                let read = read_bounded(&path, remaining.min(MAX_RECORD_BYTES)).and_then(|bytes| {
+                    remaining -= bytes.len();
+                    let snapshot = decode(&bytes, tab, generation)?;
+                    let time = fs::symlink_metadata(&path)?.modified()?;
+                    Ok((crc32(&bytes), snapshot, time))
+                });
+                let (fingerprint, snapshot, time) = match read {
+                    Ok(read) => read,
                     Err(error) => {
                         listing
                             .diagnostics
@@ -301,21 +485,12 @@ impl Store {
                         continue;
                     }
                 };
-                let snapshot = match decode(&bytes, tab, generation) {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => {
-                        listing
-                            .diagnostics
-                            .push(format!("{}: {error}", path.display()));
-                        continue;
-                    }
-                };
-                let fingerprint = crc32(&bytes);
                 match groups.get_mut(&tab) {
                     Some(group) => {
                         if generation > group.generation {
                             group.generation = generation;
                             group.snapshot = snapshot;
+                            group.time = time;
                         }
                         group.records.push((path, fingerprint));
                     }
@@ -325,6 +500,7 @@ impl Store {
                             DiscoveredTab {
                                 generation,
                                 snapshot,
+                                time,
                                 records: vec![(path, fingerprint)],
                             },
                         );
@@ -337,8 +513,12 @@ impl Store {
                     crc32(group.snapshot.source.as_bytes()),
                 );
                 listing.candidates.push(Candidate {
-                    id: format!("{name}/{tab:016x}"),
                     snapshot: group.snapshot,
+                    time: group.time,
+                    seen: entries
+                        .iter()
+                        .any(|name| parse_mark_name(name) == Some(tab)),
+                    tab,
                     lease: lease.clone(),
                     records: group.records,
                     issuer: self.session_name.clone(),
@@ -353,16 +533,31 @@ impl Store {
                 break;
             }
         }
+        listing
+            .candidates
+            .sort_by_key(|candidate| std::cmp::Reverse(candidate.time));
         Ok(listing)
+    }
+
+    /// Do not bring `candidate` up again. It stays where it is.
+    pub fn mark_seen(&self, candidate: &Candidate) -> io::Result<()> {
+        self.check_issued(candidate)?;
+        match create_private(&candidate.lease.directory.join(mark_name(candidate.tab))) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+            _ => sync_directory(&candidate.lease.directory_handle),
+        }
+    }
+
+    /// Remove what the user chose not to keep.
+    pub fn discard(&mut self, candidate: &Candidate) -> io::Result<()> {
+        self.check_issued(candidate)?;
+        self.retire(candidate)
     }
 
     /// Consume only after this Store durably checkpointed the restored source.
     /// original_path/label may change when the UI restores as a new unsaved tab.
     pub fn consume(&mut self, candidate: &Candidate) -> io::Result<()> {
-        self.check_owned_session()?;
-        if candidate.issuer != self.session_name {
-            return Err(invalid("Recovery candidate belongs to another store"));
-        }
+        self.check_issued(candidate)?;
         if (
             candidate.snapshot.source.len(),
             crc32(candidate.snapshot.source.as_bytes()),
@@ -388,6 +583,14 @@ impl Store {
                 "Checkpoint the restored buffer before consuming recovery data",
             ));
         }
+        self.retire(candidate)
+    }
+
+    fn check_issued(&self, candidate: &Candidate) -> io::Result<()> {
+        self.check_owned_session()?;
+        if candidate.issuer != self.session_name {
+            return Err(invalid("Recovery candidate belongs to another store"));
+        }
         verify_directory(
             &candidate.lease.directory,
             &candidate.lease.directory_handle,
@@ -395,9 +598,12 @@ impl Store {
         verify_lock_path(
             &candidate.lease.directory.join(LOCK_NAME),
             &candidate.lease.lock,
-        )?;
+        )
+    }
+
+    fn retire(&self, candidate: &Candidate) -> io::Result<()> {
         // Verify every file before removing any of them. A changed or corrupt
-        // record remains on disk; the UI can report the failure without data loss.
+        // record remains on disk.
         for (path, expected) in &candidate.records {
             let bytes = read_bounded(path, MAX_RECORD_BYTES)?;
             if crc32(&bytes) != *expected {
@@ -408,20 +614,35 @@ impl Store {
             fs::remove_file(path)?;
         }
         sync_directory(&candidate.lease.directory_handle)?;
-        // Never remove unknown/corrupt records. Empty sessions can be retired.
-        if session_entries(&candidate.lease.directory)?
-            .iter()
-            .all(|name| name == LOCK_NAME)
-        {
-            fs::remove_file(candidate.lease.directory.join(LOCK_NAME))?;
-            fs::remove_dir(&candidate.lease.directory)?;
-            sync_directory(&self.root_handle)?;
+        self.sweep(&candidate.lease)
+    }
+
+    /// Remove a session's folder once no record is left in it. Unknown and
+    /// corrupt records count as records.
+    fn sweep(&self, lease: &Lease) -> io::Result<()> {
+        let entries = session_entries(&lease.directory)?;
+        if !entries.iter().all(|name| leftover(name)) {
+            return Ok(());
         }
-        Ok(())
+        // The lock goes last, so a folder is never left without one.
+        for name in entries.iter().filter(|name| *name != LOCK_NAME) {
+            fs::remove_file(lease.directory.join(name))?;
+        }
+        fs::remove_file(lease.directory.join(LOCK_NAME))?;
+        // Not synced: a folder that a power cut brings back is empty, and goes
+        // again next time.
+        fs::remove_dir(&lease.directory)
     }
 
     /// Explicit orderly cleanup; Drop always keeps recovery data.
     pub fn finish_clean(&mut self) -> io::Result<()> {
+        if fs::symlink_metadata(&self.session)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            // Someone cleared the state folder; there is nothing left to do.
+            self.lock = None;
+            return Ok(());
+        }
         self.check_owned_session()?;
         for entry in session_entries(&self.session)? {
             if entry == LOCK_NAME {
@@ -452,7 +673,6 @@ impl Store {
         }
         fs::remove_file(self.session.join(LOCK_NAME))?;
         fs::remove_dir(&self.session)?;
-        sync_directory(&self.root_handle)?;
         self.lock = None;
         Ok(())
     }
@@ -478,7 +698,7 @@ fn valid_session_name(name: &str) -> bool {
 fn record_name(tab: u64, generation: u64) -> String {
     format!("tab-{tab:016x}-{generation:016x}.snapshot")
 }
-fn parse_record_name(name: &OsString) -> Option<(u64, u64)> {
+fn parse_record_name(name: &OsStr) -> Option<(u64, u64)> {
     let value = name
         .to_str()?
         .strip_prefix("tab-")?
@@ -491,6 +711,25 @@ fn parse_record_name(name: &OsString) -> Option<(u64, u64)> {
         u64::from_str_radix(tab, 16).ok()?,
         u64::from_str_radix(generation, 16).ok()?,
     ))
+}
+fn mark_name(tab: u64) -> String {
+    format!("tab-{tab:016x}.seen")
+}
+fn parse_mark_name(name: &OsStr) -> Option<u64> {
+    let tab = name.to_str()?.strip_prefix("tab-")?.strip_suffix(".seen")?;
+    (tab.len() == 16)
+        .then(|| u64::from_str_radix(tab, 16).ok())
+        .flatten()
+}
+/// Whether a file in a session folder holds no text of its own.
+fn leftover(name: &OsStr) -> bool {
+    name == LOCK_NAME
+        || parse_mark_name(name).is_some()
+        || name.to_str().is_some_and(|name| name.starts_with(PARTIAL))
+}
+/// Zero for a time that has yet to come, as after a clock was set back.
+fn age(time: SystemTime) -> Duration {
+    time.elapsed().unwrap_or_default()
 }
 fn session_entries(directory: &Path) -> io::Result<Vec<OsString>> {
     let mut entries = Vec::new();
@@ -516,7 +755,7 @@ fn lease_session(directory: PathBuf) -> io::Result<Option<Lease>> {
     Ok(Some(Lease {
         directory,
         directory_handle,
-        lock,
+        lock: Lock(lock),
     }))
 }
 fn lock_error(error: TryLockError) -> io::Error {
@@ -660,13 +899,10 @@ fn read_bounded(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 fn read_record(path: &Path, max: usize) -> io::Result<Snapshot> {
-    let (tab, generation) = parse_record_name(
-        &path
-            .file_name()
-            .ok_or_else(|| invalid("Missing recovery filename"))?
-            .to_owned(),
-    )
-    .ok_or_else(|| invalid("Invalid recovery filename"))?;
+    let (tab, generation) = path
+        .file_name()
+        .and_then(parse_record_name)
+        .ok_or_else(|| invalid("Invalid recovery filename"))?;
     decode(&read_bounded(path, max)?, tab, generation)
 }
 
@@ -674,7 +910,7 @@ fn encode(tab: u64, generation: u64, snapshot: &Snapshot) -> io::Result<Vec<u8>>
     validate_snapshot(snapshot)?;
     let (path_kind, path) = encode_path(snapshot.original_path.as_deref())?;
     let mut payload =
-        Vec::with_capacity(48 + snapshot.label.len() + path.len() + snapshot.source.len());
+        Vec::with_capacity(64 + snapshot.label.len() + path.len() + snapshot.source.len());
     for value in [
         tab,
         generation,
@@ -688,29 +924,50 @@ fn encode(tab: u64, generation: u64, snapshot: &Snapshot) -> io::Result<Vec<u8>>
     payload.extend_from_slice(&(snapshot.label.len() as u32).to_le_bytes());
     payload.extend_from_slice(&(path.len() as u32).to_le_bytes());
     payload.extend_from_slice(&(snapshot.source.len() as u64).to_le_bytes());
+    let baseline = match snapshot.baseline {
+        Baseline::Unknown => None,
+        Baseline::Missing => Some((1u8, 0, 0)),
+        Baseline::Text { length, checksum } => Some((2, length, checksum)),
+    };
+    if let Some((kind, length, checksum)) = baseline {
+        payload.push(kind);
+        payload.extend_from_slice(&length.to_le_bytes());
+        payload.extend_from_slice(&checksum.to_le_bytes());
+    }
     payload.extend_from_slice(snapshot.label.as_bytes());
     payload.extend_from_slice(&path);
     payload.extend_from_slice(snapshot.source.as_bytes());
     let mut bytes = Vec::with_capacity(20 + payload.len());
-    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(match baseline {
+        None => MAGIC,
+        Some(_) => MAGIC_WITH_BASELINE,
+    });
     bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     bytes.extend_from_slice(&crc32(&payload).to_le_bytes());
     bytes.extend_from_slice(&payload);
     Ok(bytes)
 }
-fn decode(bytes: &[u8], tab: u64, generation: u64) -> io::Result<Snapshot> {
-    let mut input = Reader(bytes);
-    if input.take(8)? != MAGIC {
-        return Err(invalid("Unknown recovery format/version; retained"));
+/// What comes before the source, read alike for a whole record and a peek.
+struct Header {
+    tab: u64,
+    generation: u64,
+    selection: Selection,
+    flags: u8,
+    label: String,
+    path: Option<PathBuf>,
+    source_length: usize,
+    baseline: Baseline,
+}
+/// Whether a record that starts with `magic` notes its file's baseline.
+fn notes_baseline(magic: &[u8]) -> io::Result<bool> {
+    match magic {
+        magic if magic == MAGIC => Ok(false),
+        magic if magic == MAGIC_WITH_BASELINE => Ok(true),
+        _ => Err(invalid("Unknown recovery format/version; retained")),
     }
-    let length = input.u64()?;
-    let checksum = input.u32()?;
-    if length != input.0.len() as u64 || checksum != crc32(input.0) {
-        return Err(invalid("Truncated or corrupt recovery checksum; retained"));
-    }
-    if input.u64()? != tab || input.u64()? != generation {
-        return Err(invalid("Recovery record identity mismatch; retained"));
-    }
+}
+fn read_header(input: &mut Reader, with_baseline: bool) -> io::Result<Header> {
+    let (tab, generation) = (input.u64()?, input.u64()?);
     let anchor = usize::try_from(input.u64()?).map_err(|_| invalid("Selection offset overflow"))?;
     let head = usize::try_from(input.u64()?).map_err(|_| invalid("Selection offset overflow"))?;
     let flags = input.take(1)?[0];
@@ -728,11 +985,54 @@ fn decode(bytes: &[u8], tab: u64, generation: u64) -> io::Result<Snapshot> {
     {
         return Err(invalid("Recovery field exceeds size limit"));
     }
+    let baseline = if with_baseline {
+        match (input.take(1)?[0], input.u64()?, input.u32()?) {
+            (1, 0, 0) => Baseline::Missing,
+            (2, length, checksum) => Baseline::Text { length, checksum },
+            _ => return Err(invalid("Invalid recovery baseline")),
+        }
+    } else {
+        Baseline::Unknown
+    };
     let label = std::str::from_utf8(input.take(label_length)?)
         .map_err(|_| invalid("Recovery label is not UTF-8"))?
         .to_owned();
-    let original_path = decode_path(kind, input.take(path_length)?)?;
-    let source = std::str::from_utf8(input.take(source_length)?)
+    Ok(Header {
+        tab,
+        generation,
+        selection: Selection { anchor, head },
+        flags,
+        label,
+        path: decode_path(kind, input.take(path_length)?)?,
+        source_length,
+        baseline,
+    })
+}
+/// The path a record says its text belongs to. The checksum covers the whole
+/// record, so this only decides whether to read it, and `decode` has the word.
+fn peek_path(path: &Path) -> io::Result<Option<PathBuf>> {
+    let mut bytes = Vec::new();
+    open_private_file(path, false)?
+        .take(MAX_HEADER_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    let mut input = Reader(&bytes);
+    let with_baseline = notes_baseline(input.take(8)?)?;
+    input.take(12)?; // Length and checksum.
+    Ok(read_header(&mut input, with_baseline)?.path)
+}
+fn decode(bytes: &[u8], tab: u64, generation: u64) -> io::Result<Snapshot> {
+    let mut input = Reader(bytes);
+    let with_baseline = notes_baseline(input.take(8)?)?;
+    let length = input.u64()?;
+    let checksum = input.u32()?;
+    if length != input.0.len() as u64 || checksum != crc32(input.0) {
+        return Err(invalid("Truncated or corrupt recovery checksum; retained"));
+    }
+    let header = read_header(&mut input, with_baseline)?;
+    if (header.tab, header.generation) != (tab, generation) {
+        return Err(invalid("Recovery record identity mismatch; retained"));
+    }
+    let source = std::str::from_utf8(input.take(header.source_length)?)
         .map_err(|_| invalid("Recovery source is not UTF-8"))?
         .to_owned();
     if !input.0.is_empty() {
@@ -740,11 +1040,12 @@ fn decode(bytes: &[u8], tab: u64, generation: u64) -> io::Result<Snapshot> {
     }
     let snapshot = Snapshot {
         source,
-        original_path,
-        selection: Selection { anchor, head },
-        live: flags & 1 != 0,
-        markdown: flags & 2 != 0,
-        label,
+        original_path: header.path,
+        selection: header.selection,
+        live: header.flags & 1 != 0,
+        markdown: header.flags & 2 != 0,
+        label: header.label,
+        baseline: header.baseline,
     };
     validate_snapshot(&snapshot)?;
     Ok(snapshot)
@@ -871,6 +1172,7 @@ mod tests {
             live: true,
             markdown: true,
             label: "Recovered draft.md".into(),
+            baseline: Baseline::Unknown,
         }
     }
     fn state() -> tempfile::TempDir {
@@ -907,9 +1209,211 @@ mod tests {
             live: true,
             markdown: true,
             label: "Legacy".into(),
+            baseline: Baseline::Unknown,
         };
         assert_eq!(decode(RECORD, 7, 2).unwrap(), expected);
         assert_eq!(encode(7, 2, &expected).unwrap(), RECORD);
+    }
+
+    #[test]
+    fn a_record_for_a_file_notes_its_baseline_in_the_newer_format() {
+        // Frozen MLREC002 record: tab 1, generation 1, path "/n", a file that
+        // held "hello". It was put together apart from the encoder.
+        const RECORD: &[u8] = &[
+            0x4d, 0x4c, 0x52, 0x45, 0x43, 0x30, 0x30, 0x32, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x48, 0x2f, 0xad, 0x13, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x00,
+            0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x02, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x86, 0xa6, 0x10, 0x36, 0x6e,
+            0x2f, 0x6e, 0x68, 0x69,
+        ];
+        let mut expected = snapshot("hi");
+        expected.selection.anchor = 2;
+        expected.markdown = false;
+        expected.label = "n".into();
+        expected.original_path = Some("/n".into());
+        expected.baseline = Baseline::of(Some(b"hello"));
+        #[cfg(unix)]
+        assert_eq!(encode(1, 1, &expected).unwrap(), RECORD);
+        assert_eq!(decode(RECORD, 1, 1).unwrap(), expected);
+        // A file that was not there yet has no length or checksum.
+        expected.baseline = Baseline::of(None);
+        let mut missing = encode(1, 1, &expected).unwrap();
+        assert_eq!(decode(&missing, 1, 1).unwrap(), expected);
+        missing[71] = 1;
+        let crc = crc32(&missing[20..]);
+        missing[16..20].copy_from_slice(&crc.to_le_bytes());
+        assert!(decode(&missing, 1, 1).is_err());
+    }
+
+    /// Make everything in `directory` `age` old, itself included.
+    #[cfg(unix)]
+    fn grow_old(directory: &Path, age: Duration) {
+        let then = SystemTime::now() - age;
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(then))
+                .unwrap();
+        }
+        let directory = File::open(directory).unwrap();
+        directory.set_modified(then).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tidying_removes_empty_folders_but_never_one_in_use_or_one_with_records() {
+        let directory = state();
+        let hour = Duration::from_secs(3600);
+        let folder = |name: &str| {
+            use std::os::unix::fs::DirBuilderExt;
+            let path = directory.path().join(name);
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            path
+        };
+        let bare = folder("session-bare");
+        // A crash while a checkpoint was being written, after a mark.
+        let partial = folder("session-partial");
+        create_private(&partial.join(LOCK_NAME)).unwrap();
+        create_private(&partial.join(mark_name(3))).unwrap();
+        write_record(&partial.join(".checkpoint-x1y2"), b"MLREC0");
+        let corrupt = folder("session-corrupt");
+        create_private(&corrupt.join(LOCK_NAME)).unwrap();
+        write_record(&corrupt.join(record_name(1, 1)), b"MLREC001 cut");
+        let foreign = folder("session-foreign");
+        create_private(&foreign.join(LOCK_NAME)).unwrap();
+        write_record(&foreign.join("notes"), b"not pica's");
+        let elsewhere = folder("backup");
+        for path in [&bare, &partial, &corrupt, &foreign, &elsewhere] {
+            grow_old(path, hour);
+        }
+        let running = Store::open(directory.path()).unwrap();
+        grow_old(&running.session, hour);
+        // Another pica that has made its folder and not yet its lock.
+        let starting = folder("session-starting");
+        let mut store = Store::open(directory.path()).unwrap();
+        assert!(!store.tidy().unwrap());
+        assert!(!bare.exists() && !partial.exists());
+        for path in [&corrupt, &foreign, &elsewhere, &running.session, &starting] {
+            assert!(path.exists(), "{path:?}");
+        }
+        assert_eq!(fs::read(foreign.join("notes")).unwrap(), b"not pica's");
+        assert!(corrupt.join(record_name(1, 1)).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untitled_text_goes_after_two_weeks_and_edits_to_files_never_do() {
+        let directory = state();
+        let mut writer = Store::open(directory.path()).unwrap();
+        let mut named = snapshot("edits");
+        named.original_path = Some("/somewhere/notes.md".into());
+        writer.checkpoint(1, &snapshot("scrap")).unwrap();
+        writer.checkpoint(2, &named).unwrap();
+        writer.checkpoint(3, &snapshot(" \n\n")).unwrap();
+        let session = writer.session.clone();
+        drop(writer);
+        let mut store = Store::open(directory.path()).unwrap();
+        let texts = |store: &Store| {
+            let mut texts: Vec<_> = store
+                .find(|_| true)
+                .into_iter()
+                .map(|kept| (kept.snapshot.source, kept.seen))
+                .collect();
+            texts.sort();
+            texts
+        };
+        // Blank text is not worth a word. The rest is news until it is marked.
+        assert!(store.tidy().unwrap());
+        assert!(store.tidy().unwrap());
+        let edits = ("edits".to_owned(), false);
+        assert_eq!(texts(&store), [edits.clone(), ("scrap".to_owned(), false)]);
+        for kept in store.find(|path| path.is_none()) {
+            store.mark_seen(&kept).unwrap();
+            store.mark_seen(&kept).unwrap();
+        }
+        assert!(!store.tidy().unwrap());
+        assert_eq!(texts(&store), [edits.clone(), ("scrap".to_owned(), true)]);
+        let days = |days: u64| Duration::from_secs(days * 24 * 3600);
+        grow_old(&session, days(13));
+        store.tidy().unwrap();
+        assert_eq!(texts(&store).len(), 2);
+        grow_old(&session, days(15));
+        store.tidy().unwrap();
+        assert_eq!(texts(&store), std::slice::from_ref(&edits));
+        grow_old(&session, days(1500));
+        store.tidy().unwrap();
+        assert_eq!(texts(&store), [edits]);
+        // Discarding the last record takes the folder and its marks along,
+        // and only the store that found it may do so.
+        let kept = store.find(|_| true);
+        let mut other = Store::open(directory.path()).unwrap();
+        assert!(other.discard(&kept[0]).is_err());
+        store.discard(&kept[0]).unwrap();
+        assert!(!session.exists());
+    }
+
+    #[test]
+    fn records_kept_in_a_hurry_outlive_the_process_and_settle_to_one_each() {
+        for settled in [false, true] {
+            let directory = state();
+            let mut store = Store::open(directory.path()).unwrap();
+            store.checkpoint(1, &snapshot("one")).unwrap();
+            store.checkpoint(2, &snapshot("two")).unwrap();
+            store.hurry();
+            store.checkpoint(1, &snapshot("one more")).unwrap();
+            store.checkpoint(1, &snapshot("one more time")).unwrap();
+            store.checkpoint(3, &snapshot("three")).unwrap();
+            store.remove(2).unwrap();
+            if settled {
+                store.settle().unwrap();
+            }
+            let session = store.session.clone();
+            drop(store);
+            let files = session_entries(&session).unwrap().len();
+            assert_eq!(files, if settled { 3 } else { 5 });
+            let mut store = Store::open(directory.path()).unwrap();
+            let found = store.find(|_| true);
+            let mut texts: Vec<_> = found.iter().map(|kept| &kept.snapshot.source).collect();
+            texts.sort();
+            assert_eq!(texts, ["one more time", "three"]);
+            for kept in &found {
+                store.discard(kept).unwrap();
+            }
+            assert!(!session.exists());
+        }
+        // With nothing left to keep, leaving takes the folder along.
+        let directory = state();
+        let mut store = Store::open(directory.path()).unwrap();
+        store.checkpoint(1, &snapshot("one")).unwrap();
+        store.hurry();
+        store.checkpoint(1, &snapshot("one more")).unwrap();
+        store.finish_clean().unwrap();
+        assert!(!store.session.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_let_go_of_even_while_a_copy_of_its_lock_is_open() {
+        let directory = state();
+        let mut store = Store::open(directory.path()).unwrap();
+        store.checkpoint(1, &snapshot("kept")).unwrap();
+        // What a child process holds between its start and its own program.
+        let copy = store.lock.as_ref().unwrap().try_clone().unwrap();
+        let reader = Store::open(directory.path()).unwrap();
+        assert_eq!(reader.scan(|_| true).unwrap().candidates.len(), 0);
+        drop(store);
+        let listing = reader.scan(|_| true).unwrap();
+        assert_eq!(listing.candidates.len(), 1);
+        let leased = listing.candidates[0].lease.lock.try_clone().unwrap();
+        let other = Store::open(directory.path()).unwrap();
+        assert_eq!(other.scan(|_| true).unwrap().candidates.len(), 0);
+        drop(listing);
+        assert_eq!(other.scan(|_| true).unwrap().candidates.len(), 1);
+        drop((copy, leased));
     }
 
     #[test]
@@ -928,13 +1432,14 @@ mod tests {
         writer.checkpoint(41, &named).unwrap();
         writer.checkpoint(42, &snapshot("")).unwrap();
         let reader = Store::open(&root).unwrap();
-        assert!(reader.list_abandoned().unwrap().candidates.is_empty());
+        assert!(reader.scan(|_| true).unwrap().candidates.is_empty());
         drop(writer);
-        let listing = reader.list_abandoned().unwrap();
+        let mut listing = reader.scan(|_| true).unwrap();
         assert!(listing.diagnostics.is_empty(), "{:?}", listing.diagnostics);
         assert_eq!(listing.candidates.len(), 2);
+        listing.candidates.sort_by_key(|candidate| candidate.tab);
         assert_eq!(listing.candidates[0].snapshot, named);
-        assert!(listing.candidates[0].id.ends_with("0000000000000029"));
+        assert_eq!(listing.candidates[0].tab, 41);
         assert_eq!(listing.candidates[1].snapshot.source, "");
         assert_eq!(fs::read(original).unwrap(), b"original");
     }
@@ -946,13 +1451,13 @@ mod tests {
         writer.checkpoint(1, &snapshot("draft")).unwrap();
         let first = Store::open(directory.path()).unwrap();
         let second = Store::open(directory.path()).unwrap();
-        assert!(first.list_abandoned().unwrap().candidates.is_empty());
+        assert!(first.scan(|_| true).unwrap().candidates.is_empty());
         drop(writer);
-        let lease = first.list_abandoned().unwrap();
+        let lease = first.scan(|_| true).unwrap();
         assert_eq!(lease.candidates.len(), 1);
-        assert!(second.list_abandoned().unwrap().candidates.is_empty());
+        assert!(second.scan(|_| true).unwrap().candidates.is_empty());
         drop(lease);
-        assert_eq!(second.list_abandoned().unwrap().candidates.len(), 1);
+        assert_eq!(second.scan(|_| true).unwrap().candidates.len(), 1);
     }
 
     #[test]
@@ -965,7 +1470,7 @@ mod tests {
         drop(writer);
         let mut reader = Store::open(directory.path()).unwrap();
         reader.checkpoint(9, &original).unwrap(); // Too early to prove a restoration.
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         let candidate = &listing.candidates[0];
         assert!(reader.consume(candidate).is_err());
         assert!(old.exists());
@@ -981,7 +1486,7 @@ mod tests {
         drop(reader);
         assert!(
             other
-                .list_abandoned()
+                .scan(|_| true)
                 .unwrap()
                 .candidates
                 .iter()
@@ -1015,7 +1520,7 @@ mod tests {
         drop(store);
         let listing = Store::open(directory.path())
             .unwrap()
-            .list_abandoned()
+            .scan(|_| true)
             .unwrap();
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(listing.candidates[0].snapshot.source, "new");
@@ -1042,7 +1547,7 @@ mod tests {
         file.set_len(MAX_RECORD_BYTES as u64 + 1).unwrap();
         drop(store);
         let mut reader = Store::open(directory.path()).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(listing.candidates[0].snapshot.source, "good");
         assert_eq!(listing.diagnostics.len(), 4);
@@ -1102,7 +1607,7 @@ mod tests {
         assert!(first.checkpoint(2, &snapshot("closed")).is_err());
         drop(other);
         let reader = Store::open(directory.path()).unwrap();
-        assert_eq!(reader.list_abandoned().unwrap().candidates.len(), 1);
+        assert_eq!(reader.scan(|_| true).unwrap().candidates.len(), 1);
     }
 
     #[test]
@@ -1139,7 +1644,7 @@ mod tests {
         writer.checkpoint(1, &snapshot("old")).unwrap();
         drop(writer);
         let mut reader = Store::open(directory.path()).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         let candidate = &listing.candidates[0];
         reader.checkpoint(1, &candidate.snapshot).unwrap();
         let path = &candidate.records[0].0;
@@ -1158,7 +1663,7 @@ mod tests {
         let session = writer.session.clone();
         drop(writer);
         let reader = Store::open(directory.path()).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         assert_eq!(listing.candidates.len(), MAX_RECORDS);
         assert!(!listing.diagnostics.is_empty());
         assert_eq!(session_entries(&session).unwrap().len(), MAX_RECORDS + 3);
@@ -1197,7 +1702,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
         drop(store);
         let reader = Store::open(&root).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(listing.candidates[0].snapshot, snap);
         assert_eq!(listing.diagnostics.len(), 3);
@@ -1223,7 +1728,7 @@ mod tests {
         drop(writer);
         fs::set_permissions(&record, fs::Permissions::from_mode(0o0)).unwrap();
         let reader = Store::open(directory.path()).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         if unsafe { libc::geteuid() } != 0 {
             assert!(listing.candidates.is_empty());
             assert_eq!(listing.diagnostics.len(), 1);
@@ -1234,7 +1739,7 @@ mod tests {
         let saved = directory.path().join("moved");
         fs::rename(&session, &saved).unwrap();
         symlink(&saved, &session).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         assert!(listing.candidates.is_empty());
         assert!(!listing.diagnostics.is_empty());
         assert!(saved.exists());
@@ -1295,10 +1800,10 @@ mod tests {
         }
         assert!(ready.exists(), "child failed to checkpoint");
         let reader = Store::open(&root).unwrap();
-        assert!(reader.list_abandoned().unwrap().candidates.is_empty());
+        assert!(reader.scan(|_| true).unwrap().candidates.is_empty());
         child.0.kill().unwrap();
         child.0.wait().unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(
             listing.candidates[0].snapshot.source,
@@ -1313,7 +1818,7 @@ mod tests {
         writer.checkpoint(1, &large).unwrap();
         drop(writer);
         let mut reader = Store::open(directory.path()).unwrap();
-        let mut listing = reader.list_abandoned().unwrap();
+        let mut listing = reader.scan(|_| true).unwrap();
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(listing.candidates[0].snapshot, large);
         let original = listing.candidates[0].records[0].0.clone();
@@ -1336,7 +1841,7 @@ mod tests {
         assert!(writer.owned[&1].path.exists());
         drop(writer);
         let reader = Store::open(directory.path()).unwrap();
-        let listing = reader.list_abandoned().unwrap();
+        let listing = reader.scan(|_| true).unwrap();
         assert_eq!(listing.candidates.len(), 1);
         assert_eq!(listing.candidates[0].snapshot.source, "second");
         assert_eq!(listing.diagnostics.len(), 1);
