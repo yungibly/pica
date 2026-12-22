@@ -225,7 +225,7 @@ struct Cell {
     /// The best of `here` and of matching it earlier, less the gap since.
     best: i32,
     /// Letters skipped since the match `best` counts.
-    skipped: usize,
+    skipped: u32,
     /// Whether `here` runs on from the letter before.
     joined: bool,
 }
@@ -233,7 +233,7 @@ struct Cell {
 impl Cell {
     /// `best`, had one more letter been skipped.
     fn waited(self) -> i32 {
-        self.best + GAP.get(self.skipped).copied().unwrap_or(0)
+        self.best + GAP.get(self.skipped as usize).copied().unwrap_or(0)
     }
 }
 
@@ -275,9 +275,14 @@ fn align(
         skipped: 0,
         joined: false,
     };
-    cells.clear();
-    cells.resize(width * word.len(), empty);
+    // Going back over the places needs every row, a score only the last one.
+    let rows = if places.is_some() { word.len() } else { 2 };
+    let line = |row: usize| (row % rows) * width;
+    if cells.len() < rows * width {
+        cells.resize(rows * width, empty);
+    }
     for (row, wanted) in word.iter().enumerate() {
+        let (this, above) = (line(row), line(row + rows - 1));
         for column in row..width {
             let at = first + column;
             let mut cell = empty;
@@ -286,12 +291,12 @@ fn align(
                 cell.here = LETTER + 2 * bonus[at];
                 cell.run = bonus[at].max(RUN);
             } else if letters[at] == *wanted {
-                let above = cells[(row - 1) * width + column - 1];
-                let run = above.run.max(bonus[at]);
-                let joined = above.here + LETTER + run;
+                let before = cells[above + column - 1];
+                let run = before.run.max(bonus[at]);
+                let joined = before.here + LETTER + run;
                 let mut parted = NEVER;
-                if column >= 2 {
-                    let earlier = cells[(row - 1) * width + column - 2];
+                if column > row {
+                    let earlier = cells[above + column - 2];
                     parted = earlier.waited() + LETTER + bonus[at];
                 }
                 cell.joined = joined >= parted;
@@ -302,7 +307,7 @@ fn align(
                 };
             }
             if column > row {
-                let left = cells[row * width + column - 1];
+                let left = cells[this + column - 1];
                 cell.best = left.waited();
                 cell.skipped = left.skipped + 1;
             }
@@ -310,11 +315,11 @@ fn align(
                 cell.best = cell.here;
                 cell.skipped = 0;
             }
-            cells[row * width + column] = cell;
+            cells[this + column] = cell;
         }
     }
-    let bottom = (word.len() - 1) * width;
-    let (mut column, score) = (0..width)
+    let bottom = line(word.len() - 1);
+    let (mut column, score) = (word.len() - 1..width)
         .map(|column| (column, cells[bottom + column].here))
         .max_by_key(|(column, score)| (*score, std::cmp::Reverse(*column)))?;
     if score < NEVER / 2 {

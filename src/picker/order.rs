@@ -20,10 +20,10 @@ pub fn plain(a: &File, b: &File) -> Ordering {
 }
 
 fn compare(a: &str, b: &str) -> Ordering {
-    a.bytes()
-        .map(|byte| byte.to_ascii_lowercase())
-        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
-        .then_with(|| a.cmp(b))
+    let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a.as_bytes()[same..], &b.as_bytes()[same..]);
+    let fold = |byte: &u8| byte.to_ascii_lowercase();
+    a.iter().map(fold).cmp(b.iter().map(fold)).then(a.cmp(b))
 }
 
 /// All of `plain`, with the files that stand out moved to the front.

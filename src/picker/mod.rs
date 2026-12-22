@@ -23,7 +23,7 @@ use crate::{
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use folder::Folder;
-use listing::Listing;
+use listing::{Listing, Making};
 use pica::{Document, Selection};
 use rank::Query;
 use ratatui::layout::Rect;
@@ -37,6 +37,8 @@ use unicode_segmentation::UnicodeSegmentation;
 /// How long opening the picker may wait for its files. Most projects are
 /// listed whole by then, and nobody notices a wait this short.
 const FIRST: Duration = Duration::from_millis(25);
+/// The same when there is a list from last time to show instead.
+const AGAIN: Duration = Duration::from_millis(10);
 /// How long Enter waits for a list that has begun to arrive to settle.
 const SETTLE: Duration = Duration::from_millis(150);
 /// A longer query is a mistake.
@@ -88,8 +90,7 @@ impl Memory {
         if picker.mode == Mode::Text && !picker.query.text().is_empty() {
             self.text = picker.query.text().to_owned();
         }
-        let newer = picker.newer.filter(Listing::complete);
-        self.known = newer.or(Some(picker.listing).filter(Listing::complete));
+        self.known = Some(picker.listing).filter(Listing::complete);
     }
 }
 
@@ -111,7 +112,7 @@ pub struct Picker {
     position: Option<(usize, usize)>,
     listing: Listing,
     /// The list being made anew while the last one is shown.
-    newer: Option<Listing>,
+    newer: Option<Making>,
     /// The file in front of the user.
     current: Option<PathBuf>,
     /// The folder `./` means.
@@ -154,15 +155,20 @@ impl Picker {
         memory: &mut Memory,
     ) -> Self {
         let opened = memory.history.below(&root, listing::now() / 1000);
-        let mut newer = Listing::start(root.clone(), opened.clone());
-        newer.wait(FIRST);
         let known = memory.known.take().filter(|known| known.root == root);
-        let (listing, newer) = match known {
-            Some(mut known) if !newer.complete() => {
-                known.reopened(opened);
-                (known, Some(newer))
+        let (listing, newer) = if let Some(mut known) = known {
+            let mut newer = Listing::whole(root, opened.clone());
+            match newer.done(AGAIN) {
+                Some(listing) => (listing, None),
+                None => {
+                    known.reopened(opened);
+                    (known, Some(newer))
+                }
             }
-            _ => (newer, None),
+        } else {
+            let mut listing = Listing::start(root, opened);
+            listing.wait(FIRST);
+            (listing, None)
         };
         let mut query = Document::new(match mode {
             Mode::Files => String::new(),
@@ -558,10 +564,11 @@ impl Picker {
     pub fn tick(&mut self) -> bool {
         let mut news = false;
         if let Some(newer) = &mut self.newer {
-            newer.tick();
-            if newer.complete() {
-                self.replace_listing();
+            if let Some(listing) = newer.done(Duration::ZERO) {
+                self.replace_listing(listing);
                 news = true;
+            } else if newer.failed() {
+                self.newer = None;
             }
         } else if self.listing.tick() {
             news = true;
@@ -592,11 +599,9 @@ impl Picker {
         self.preview.tick() | news
     }
 
-    /// Everything is in the newer list: show that one from now on.
-    fn replace_listing(&mut self) {
-        let Some(newer) = self.newer.take() else {
-            return;
-        };
+    /// Show this newer list from now on.
+    fn replace_listing(&mut self, newer: Listing) {
+        self.newer = None;
         let old = std::mem::replace(&mut self.listing, newer);
         self.text.forget_files();
         if self.mode == Mode::Text {

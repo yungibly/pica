@@ -337,15 +337,16 @@ fn the_list_from_last_time_shows_at_once_and_the_new_one_keeps_the_choice() {
     let mut memory = Memory::default();
     let bench = open(&dir, Mode::Files, &mut memory);
     memory.keep(bench.picker);
-    let known = memory.known.as_ref().unwrap();
+    let known = memory.known.take().unwrap();
     assert_eq!((known.files.len(), known.complete()), (4, true));
     put(dir.path(), "a/first.md", "", 9999);
     fs::remove_file(dir.path().join("README.md")).unwrap();
     // As if the disk were slow: the old list, with a new one on its way.
     let mut bench = open(&dir, Mode::Files, &mut memory);
     let root = root(&dir);
-    let old = Listing::start(root.clone(), Default::default());
-    bench.picker.newer = Some(old);
+    bench.picker.listing = known;
+    bench.picker.search();
+    bench.picker.newer = Some(Listing::whole(root, Default::default()));
     bench.key(KeyCode::Down);
     bench.key(KeyCode::Down);
     let chosen = bench.picker.target().unwrap().0;

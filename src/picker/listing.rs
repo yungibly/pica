@@ -7,8 +7,15 @@ use super::{
     rank::{self, Query, Signal},
 };
 use std::{
+    cmp::Ordering as Order,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -32,6 +39,33 @@ pub struct Listing {
     walk: Option<Walk>,
     cut: bool,
     next: Instant,
+}
+
+/// A list on its way. Dropping this gives it up.
+pub struct Making {
+    receiver: Option<mpsc::Receiver<Listing>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Making {
+    /// The whole list, if it is there within `time`.
+    pub fn done(&mut self, time: Duration) -> Option<Listing> {
+        let received = self.receiver.as_ref()?.recv_timeout(time);
+        if matches!(received, Err(mpsc::RecvTimeoutError::Disconnected)) {
+            self.receiver = None;
+        }
+        received.ok()
+    }
+
+    pub fn failed(&self) -> bool {
+        self.receiver.is_none()
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 pub fn now() -> i64 {
@@ -96,6 +130,31 @@ impl Listing {
         news || finished
     }
 
+    /// Make the whole list on a thread of its own.
+    pub fn whole(root: PathBuf, opened: HashMap<PathBuf, f64>) -> Making {
+        let (sender, receiver) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let started = thread::Builder::new()
+            .name("pica-listing".into())
+            .spawn(move || {
+                let mut listing = Self::start(root, opened);
+                while let Some(walk) = &listing.walk
+                    && !walk.wait(Duration::from_millis(100))
+                {
+                    if stopped.load(Ordering::Relaxed) {
+                        return;
+                    }
+                }
+                listing.tick();
+                let _ = sender.send(listing);
+            });
+        Making {
+            receiver: started.is_ok().then_some(receiver),
+            stop,
+        }
+    }
+
     /// Wait up to `time` for all of it.
     pub fn wait(&mut self, time: Duration) -> bool {
         if let Some(walk) = &self.walk {
@@ -112,23 +171,8 @@ impl Listing {
         let files = &self.files;
         let order = |a: &u32, b: &u32| order::plain(&files[*a as usize], &files[*b as usize]);
         let mut new: Vec<u32> = (old..files.len() as u32).collect();
-        new.sort_unstable_by(order);
-        if self.plain.is_empty() {
-            self.plain = new;
-        } else if !new.is_empty() {
-            let mut merged = Vec::with_capacity(files.len());
-            let (mut old, mut new) = (self.plain.iter().peekable(), new.iter().peekable());
-            while let (Some(a), Some(b)) = (old.peek(), new.peek()) {
-                let first = if order(a, b).is_le() {
-                    &mut old
-                } else {
-                    &mut new
-                };
-                merged.extend(first.next());
-            }
-            merged.extend(old.chain(new));
-            self.plain = merged;
-        }
+        sort(&mut new, &order);
+        self.plain = merge(&self.plain, &new, &order);
         self.position = vec![0; self.files.len()];
         for (position, file) in self.plain.iter().enumerate() {
             self.position[*file as usize] = position as u32;
@@ -197,4 +241,41 @@ impl Listing {
         order::yield_first(&mut found, current);
         found
     }
+}
+
+/// Sort on a few threads: a hundred thousand paths take one a while.
+fn sort(files: &mut Vec<u32>, order: &(impl Fn(&u32, &u32) -> Order + Sync)) {
+    const SHARE: usize = 4_000;
+    let threads = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(8);
+    let share = files.len().div_ceil(threads).max(SHARE);
+    thread::scope(|scope| {
+        for part in files.chunks_mut(share) {
+            if part.len() < SHARE {
+                part.sort_unstable_by(order);
+            } else {
+                scope.spawn(move || part.sort_unstable_by(order));
+            }
+        }
+    });
+    let mut parts: Vec<Vec<u32>> = files.chunks(share).map(<[u32]>::to_vec).collect();
+    while parts.len() > 1 {
+        parts = parts
+            .chunks(2)
+            .map(|pair| merge(&pair[0], pair.get(1).map_or(&[], Vec::as_slice), order))
+            .collect();
+    }
+    *files = parts.pop().unwrap_or_default();
+}
+
+fn merge(a: &[u32], b: &[u32], order: &impl Fn(&u32, &u32) -> Order) -> Vec<u32> {
+    let mut merged = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
+        let first = if order(x, y).is_le() { &mut a } else { &mut b };
+        merged.extend(first.next());
+    }
+    merged.extend(a.chain(b));
+    merged
 }

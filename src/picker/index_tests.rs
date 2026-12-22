@@ -214,10 +214,8 @@ fn a_name_that_is_not_utf8_keeps_its_bytes() {
 fn a_huge_folder_is_cut_short_and_keeps_what_is_near_and_what_was_opened() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    for folder in 0..20 {
-        for file in 0..20 {
-            put(root, &format!("d{folder}/sub/deep/{file}.txt"), "x");
-        }
+    for folder in 0..200 {
+        put(root, &format!("d{folder}/sub/deep/{folder}.txt"), "x");
     }
     put(root, "top.txt", "x");
     put(root, "z/y/x/w/v/mine.txt", "x");
@@ -227,8 +225,8 @@ fn a_huge_folder_is_cut_short_and_keeps_what_is_near_and_what_was_opened() {
     assert_eq!(files.len(), 50);
     let has = |name: &str| files.iter().any(|file| file.name() == name);
     assert!(has("top.txt") && has("mine.txt"));
-    let (files, cut) = walk(root, 402, &[]);
-    assert_eq!((files.len(), cut), (402, false));
+    let (files, cut) = walk(root, 202, &[]);
+    assert_eq!((files.len(), cut), (202, false));
 }
 
 #[test]

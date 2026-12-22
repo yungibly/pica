@@ -27,14 +27,21 @@ fn a_tree() {
     );
     let position: Vec<u32> = (0..files.len() as u32).collect();
     for ask in std::env::var("PICA_ASK").unwrap_or_default().split(',') {
-        let start = Instant::now();
         let query = rank::Query::new(ask);
         if query.is_empty() {
             continue;
         }
-        let found = rank::rank(&files, &query, |_| rank::Signal::default(), &position);
-        let took = start.elapsed();
-        println!("{ask:?}: {} in {took:?}", found.len());
+        let mut found = vec![];
+        let mut times: Vec<Duration> = (0..9)
+            .map(|_| {
+                let start = Instant::now();
+                found = rank::rank(&files, &query, |_| rank::Signal::default(), &position);
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        let (best, middle) = (times[0], times[4]);
+        println!("{ask:?}: {} in {best:?}, usually {middle:?}", found.len());
         for index in found.iter().take(6) {
             println!(
                 "    {}",
