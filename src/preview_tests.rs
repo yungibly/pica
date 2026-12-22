@@ -221,12 +221,16 @@ fn a_match_beyond_the_edge_is_brought_into_view() {
     let shown = screen(&mut preview, 40, 3);
     // Only that line gives way; the ones around it stay readable.
     assert_eq!(shown[0], "   1  fn main() {");
-    assert_eq!(shown[1], "   2  …b ab ab ab needle cd cd cd cd cd");
+    assert_eq!(shown[1], "   2  …ab ab ab needle cd cd cd cd cd cd");
     assert_eq!(shown[2], "   3  }");
     // The whole match shows even when only its end was cut off.
     let path = folder.file("b.rs", format!("{}needle\n", "x".repeat(30)));
     preview.show(&path, Some(1), "needle");
-    assert_eq!(screen(&mut preview, 40, 1)[0], "   1  …xxxxxxxxxxxneedle");
+    // Nothing follows it, so the text before it fills the row.
+    assert_eq!(
+        screen(&mut preview, 40, 1)[0],
+        format!("   1  …{}needle", "x".repeat(27))
+    );
     let path = folder.file("c.rs", format!("{}needle\n", "x".repeat(28)));
     preview.show(&path, Some(1), "needle");
     assert_eq!(
