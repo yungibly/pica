@@ -84,6 +84,52 @@ fn cleanup_is_ordered_and_claimed_once() {
 }
 
 #[test]
+fn the_screen_goes_back_before_raw_mode_does() {
+    let state = TerminalState::default();
+    let mut output = Vec::new();
+    state.enter(&mut output, || Ok(())).unwrap();
+    state.leave(&mut output);
+    assert_eq!(count(&output, LEAVE), 1);
+    let restored = Cell::new(0);
+    state.restore(&mut output, || {
+        restored.set(restored.get() + 1);
+        Ok(())
+    });
+    assert_eq!(count(&output, LEAVE), 1);
+    assert_eq!(count(&output, POP), 1);
+    assert_eq!(restored.get(), 1);
+}
+
+#[test]
+fn what_follows_the_last_answer_is_left_for_the_shell() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("input");
+    let soon = || Instant::now() + Duration::from_millis(500);
+    for (input, left) in [
+        ("\x1b]11;rgb:16/18/1d\x07\x1b[?62;22c\x1b[0nls\r", "ls\r"),
+        // What the terminal is may have been asked before.
+        ("\x1b[?62;22c\x1b[0nn", "n"),
+        // Cut answers, a key, and a report that is not the one.
+        ("1;rgb:16\x07\x1b[A\x1b[n\x1b[?2004;1$y\x1b\x1b[0n", ""),
+        // It never says: everything has been read.
+        ("\x1b]11;rgb:16/18/1d\x07\x1b[?0n", ""),
+    ] {
+        std::fs::write(&path, input).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        until_well(&file, soon()).unwrap();
+        let mut rest = String::new();
+        io::Read::read_to_string(&mut file, &mut rest).unwrap();
+        assert_eq!(rest, left, "{input:?}");
+    }
+    // A silent terminal is not waited for forever.
+    let (reader, _writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    let reader = std::fs::File::from(std::os::fd::OwnedFd::from(reader));
+    let start = Instant::now();
+    until_well(&reader, start + Duration::from_millis(30)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn failed_raw_mode_does_not_restore_unacquired_modes() {
     let state = TerminalState::default();
     let mut output = Vec::new();

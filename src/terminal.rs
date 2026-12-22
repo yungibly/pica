@@ -1,6 +1,6 @@
 use crate::{
     closing,
-    terminal_colors::{Colors, truecolor},
+    terminal_colors::{Colors, Tally, truecolor},
     theme,
     workspace::Workspace as App,
 };
@@ -79,11 +79,13 @@ impl TerminalState {
         Ok(())
     }
 
-    fn restore(&self, output: &mut impl Write, disable_raw: impl FnOnce() -> io::Result<()>) {
+    /// Give the screen back, and every mode but the raw one, so that what the
+    /// terminal still sends is neither echoed nor handed to anyone.
+    fn leave(&self, output: &mut impl Write) {
         // The panic hook runs before unwinding drops the guard. Claim cleanup
         // once, including on initialization errors, so a second pop cannot
         // touch the main screen's independent keyboard stack.
-        let modes = self.0.swap(0, Ordering::SeqCst);
+        let modes = self.0.fetch_and(RAW, Ordering::SeqCst);
         if modes & PASTE != 0 {
             let _ = execute!(output, DisableBracketedPaste);
         }
@@ -97,7 +99,11 @@ impl TerminalState {
             let _ = execute!(output, LeaveAlternateScreen);
             let _ = execute!(output, Show);
         }
-        if modes & RAW != 0 {
+    }
+
+    fn restore(&self, output: &mut impl Write, disable_raw: impl FnOnce() -> io::Result<()>) {
+        self.leave(output);
+        if self.0.swap(0, Ordering::SeqCst) & RAW != 0 {
             let _ = disable_raw();
         }
     }
@@ -147,6 +153,10 @@ impl Drop for TerminalGuard {
 /// behind; a closed window keeps the unsaved edits to files, and only those.
 /// Returns whether the user quit.
 pub fn run(app: &mut App) -> io::Result<bool> {
+    // Crossterm would answer NO_COLOR by sending every change of color as a
+    // reset of all attributes, and selected text would look like any other.
+    crossterm::style::force_color_output(true);
+    theme::set_colorless(env("NO_COLOR").is_some_and(|value| !value.is_empty()));
     let guard = TerminalGuard::new();
     let mut output = io::stdout();
     guard.state.enter(&mut output, enable_raw_mode)?;
@@ -155,12 +165,13 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     let result = edit(app, &mut terminal, &mut colors);
     if app.should_exit {
         let finished = app.finish_state();
-        // Answers still on their way would land in the shell.
-        while let Some(wait) = colors.farewell(Instant::now())
-            && matches!(event::poll(wait), Ok(true))
-            && let Ok(event) = event::read()
-        {
-            colors.take(event, Instant::now());
+        if colors.expected(Instant::now()) {
+            // Those answers would land in the shell. The screen goes back
+            // first, so that quitting looks as quick as it always is.
+            drop(terminal);
+            guard.state.leave(&mut io::stdout());
+            #[cfg(unix)]
+            let _ = hear_out(&mut io::stdout());
         }
         finished?;
         return Ok(true);
@@ -177,6 +188,131 @@ pub fn run(app: &mut App) -> io::Result<bool> {
     }
 }
 
+/// Where Crossterm reads keys.
+#[cfg(unix)]
+fn keys() -> io::Result<std::fs::File> {
+    use std::{fs::File, io::IsTerminal, os::fd::AsFd};
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        Ok(File::from(stdin.as_fd().try_clone_to_owned()?))
+    } else {
+        File::open("/dev/tty")
+    }
+}
+
+/// Waits for input, and notices the answer that Crossterm keeps to itself.
+#[derive(Default)]
+struct Input {
+    #[cfg(unix)]
+    keys: Option<std::fs::File>,
+    tally: Tally,
+    /// Crossterm holds events it has already read.
+    more: bool,
+}
+
+impl Input {
+    fn new() -> Self {
+        Self {
+            #[cfg(unix)]
+            keys: keys().ok(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether there is an event to read, after waiting for at most `most`.
+    fn poll(&mut self, colors: &mut Colors, most: Duration) -> io::Result<bool> {
+        #[cfg(unix)]
+        if let Some(keys) = &self.keys
+            && colors.expected(Instant::now())
+        {
+            use std::os::fd::AsRawFd;
+            const MOMENT: Duration = Duration::from_millis(1);
+            // Crossterm would sit out its wait although that answer came, so
+            // the wait is here. It does not end for a new window size, and
+            // is kept short for that.
+            const STEP: Duration = Duration::from_millis(50);
+            let keys = keys.as_raw_fd();
+            let ready = self.more || closing::readable(keys, most.min(STEP));
+            let mut before = closing::unread(keys);
+            if ready && !self.more {
+                // What comes between the count and the reading would be
+                // missed, and answers come close together.
+                for _ in 0..10 {
+                    std::thread::sleep(MOMENT);
+                    let settled = before == closing::unread(keys);
+                    before = closing::unread(keys);
+                    if settled {
+                        break;
+                    }
+                }
+            }
+            // With nothing there, this only asks for a new window size.
+            self.more = event::poll(if ready { MOMENT } else { MOMENT / 10 })?;
+            self.tally
+                .taken(before.saturating_sub(closing::unread(keys)));
+            // When the machine is busy, Crossterm's time can be up before it
+            // looks at what it has. So it is asked twice.
+            if ready && !self.more {
+                self.more = event::poll(MOMENT)?;
+                if !self.more && self.tally.kept() {
+                    colors.named();
+                }
+            }
+            return Ok(self.more);
+        }
+        self.tally = Tally::default();
+        self.more = event::poll(most)?;
+        Ok(self.more)
+    }
+
+    /// The next event, without what belongs to an answer.
+    fn read(&mut self, colors: &mut Colors) -> io::Result<Vec<event::Event>> {
+        let event = event::read()?;
+        let events = colors.take(event.clone(), Instant::now());
+        self.tally.handed(&event, !events.is_empty());
+        Ok(events)
+    }
+}
+
+/// How long to stay for a terminal that does not even say that it is well.
+#[cfg(unix)]
+const FAREWELL: Duration = Duration::from_secs(1);
+
+/// Read and drop what the terminal still has to answer. It answers in order,
+/// and nearly every terminal answers the question how it is, so once it has,
+/// the rest is in. That has not been asked before, so unlike what the
+/// terminal is, its answer cannot be an earlier one.
+#[cfg(unix)]
+fn hear_out(output: &mut impl Write) -> io::Result<()> {
+    let input = keys()?;
+    output.write_all(b"\x1b[5n")?;
+    output.flush()?;
+    until_well(&input, Instant::now() + FAREWELL)
+}
+
+/// Read up to the end of an answer like `ESC [ 0 n`, and stop right there:
+/// what follows was typed for the shell.
+#[cfg(unix)]
+fn until_well(mut input: &std::fs::File, end: Instant) -> io::Result<()> {
+    use std::{io::Read, os::fd::AsRawFd};
+    const OPENING: &[u8] = b"\x1b[";
+    let mut matched = 0;
+    let mut byte = [0];
+    while closing::readable(
+        input.as_raw_fd(),
+        end.saturating_duration_since(Instant::now()),
+    ) && input.read(&mut byte)? == 1
+    {
+        matched = match byte[0] {
+            b'n' if matched > OPENING.len() => return Ok(()),
+            b'0'..=b'9' if matched >= OPENING.len() => matched + 1,
+            next if OPENING.get(matched) == Some(&next) => matched + 1,
+            next => usize::from(next == OPENING[0]),
+        };
+    }
+    Ok(())
+}
+
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -187,6 +323,9 @@ fn edit(
     colors: &mut Colors,
 ) -> io::Result<()> {
     let mut redraw = true;
+    let mut input = Input::new();
+    let mut awaited = !theme::colorless() && colors.awaited(Instant::now());
+    theme::set_awaited(awaited);
     while !app.should_exit && !closing::closing() {
         if redraw {
             // Present each frame atomically where the terminal supports it.
@@ -196,6 +335,7 @@ fn edit(
         }
         // The first frame is out before anything is asked.
         if theme::current_theme() == theme::Theme::Terminal
+            && !theme::colorless()
             && let Some(question) = colors.question(redraw, Instant::now())
         {
             let output = terminal.backend_mut();
@@ -207,8 +347,8 @@ fn edit(
         // default reader would try to read it forever. A wait of zero reads
         // nothing at all, and `patience` never asks for one.
         let patience = colors.patience(app.patience(), Instant::now());
-        let events = if event::poll(patience)? {
-            colors.take(event::read()?, Instant::now())
+        let events = if input.poll(colors, patience)? {
+            input.read(colors)?
         } else {
             colors.expire(Instant::now())
         };
@@ -220,6 +360,10 @@ fn edit(
         }
         if let Some(report) = colors.report() {
             redraw |= theme::set_reported(Some(report), truecolor(env));
+        }
+        if awaited && !colors.awaited(Instant::now()) {
+            awaited = false;
+            redraw |= theme::set_awaited(false);
         }
         if closing::closing() {
             break;
