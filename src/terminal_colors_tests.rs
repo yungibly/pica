@@ -153,6 +153,23 @@ fn an_answer_may_come_byte_by_byte() {
 }
 
 #[test]
+fn the_page_is_held_back_from_colors_for_half_a_second_at_most() {
+    let mut colors = Colors::new(|name| (name == "TERM").then(|| "xterm-256color".into()));
+    let start = Instant::now();
+    let after = |millis| start + Duration::from_millis(millis);
+    assert!(colors.awaited(start), "it is about to ask");
+    colors.question(false, start);
+    assert!(colors.awaited(after(499)));
+    assert!(!colors.awaited(after(500)));
+    feed(&mut colors, "\x1b]11;rgb:1616/1818/1d1d\x07", after(400));
+    assert!(colors.awaited(after(800)), "the rest is on its way");
+    feed(&mut colors, "\x1b]10;rgb:d5d5/d9d9/e0e0\x07", after(810));
+    assert!(!colors.awaited(after(811)));
+    let deaf = Colors::new(|name| (name == "TERM").then(|| "linux".into()));
+    assert!(!deaf.awaited(start));
+}
+
+#[test]
 fn the_esc_key_waits_only_while_an_answer_may_come() {
     let start = Instant::now();
     let escape = events("\x1b");

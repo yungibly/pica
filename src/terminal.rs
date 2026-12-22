@@ -242,6 +242,8 @@ fn edit(
     colors: &mut Colors,
 ) -> io::Result<()> {
     let mut redraw = true;
+    let mut awaited = !theme::colorless() && colors.awaited(Instant::now());
+    theme::set_awaited(awaited);
     while !app.should_exit && !closing::closing() {
         if redraw {
             // Present each frame atomically where the terminal supports it.
@@ -276,6 +278,10 @@ fn edit(
         }
         if let Some(report) = colors.report() {
             redraw |= theme::set_reported(Some(report), truecolor(env));
+        }
+        if awaited && !colors.awaited(Instant::now()) {
+            awaited = false;
+            redraw |= theme::set_awaited(false);
         }
         if closing::closing() {
             break;

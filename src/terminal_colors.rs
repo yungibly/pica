@@ -37,6 +37,9 @@ const GAP: Duration = Duration::from_secs(1);
 /// An answer is expected for this long after the question or the answer
 /// before it. A later one is still recognized, but nothing waits for it.
 const SOON: Duration = Duration::from_secs(2);
+/// How long the page does without colors before the plain ones take their
+/// place, in case the terminal never answers.
+const AWAIT: Duration = Duration::from_millis(500);
 /// Ask again when input follows this much later: the terminal may have
 /// changed between its light and dark colors in the meantime.
 const AGAIN: Duration = Duration::from_secs(60);
@@ -184,6 +187,15 @@ impl Colors {
         self.deadline()
             .map_or(most, |at| at.saturating_duration_since(now).min(most))
             .max(Duration::from_millis(1))
+    }
+
+    /// Whether to hold the page back from colors that would soon be replaced.
+    pub fn awaited(&self, now: Instant) -> bool {
+        self.allowed
+            && self.asked.is_none_or(|asked| {
+                let last = self.heard.unwrap_or(asked);
+                self.waiting && now.saturating_duration_since(last) < AWAIT
+            })
     }
 
     /// Whether answers may still be on their way.

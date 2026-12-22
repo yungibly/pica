@@ -409,6 +409,25 @@ fn colors_are_asked_for_after_the_first_frame_and_never_waited_for() {
 }
 
 #[test]
+fn the_first_frame_has_no_colors_that_the_answer_would_replace() {
+    // Magenta is what headings are when a terminal does not answer.
+    const PLAIN: &[u8] = b"38;5;5";
+    let mut session = Session::start("# Title\n\ntext\n");
+    session.until("question", |s| count(&s.transcript, b"\x1b]10;?\x07") == 1);
+    assert_eq!(count(&session.transcript, PLAIN), 0);
+    session.send(COLORS);
+    session.until("a heading in the terminal's blue", |s| {
+        count(&s.transcript, b"38;5;4") > 0
+    });
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(count(&session.transcript, PLAIN), 0);
+    session.finish();
+    let mut session = Session::start("# Title\n\ntext\n");
+    session.until("plain colors", |s| count(&s.transcript, PLAIN) > 0);
+    session.finish();
+}
+
+#[test]
 fn no_color_leaves_every_other_attribute_alone() {
     let mut session = Session::start_with("# Title\n\ntext\n", None, |command| {
         over_ssh(command);

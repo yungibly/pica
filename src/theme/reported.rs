@@ -27,6 +27,61 @@ thread_local! {
     /// Counts the changes, so that a view can tell it was styled before one.
     static CHANGES: Cell<u32> = const { Cell::new(0) };
     static COLORLESS: Cell<bool> = const { Cell::new(false) };
+    static AWAITED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Stands for the surface under code until the terminal's colors are in, so
+/// that text breaks into rows as it will then. Never sent to the terminal.
+const UNKNOWN_SURFACE: Color = Color::Black;
+
+/// Draw with weight alone while the terminal's colors are on their way, so
+/// that they join a page that otherwise stays as it is, instead of taking the
+/// place of others. Returns whether anything looks different.
+pub fn set_awaited(on: bool) -> bool {
+    if AWAITED.replace(on) == on || is_known() {
+        return false;
+    }
+    CHANGES.set(CHANGES.get().wrapping_add(1));
+    current_theme() == Theme::Terminal
+}
+
+/// The palette without a report.
+pub(super) fn unreported() -> Palette {
+    use Color::Reset;
+    let plain = terminal_palette();
+    if !AWAITED.get() {
+        return plain;
+    }
+    Palette {
+        accent: Reset,
+        heading: Reset,
+        link: Reset,
+        code: Reset,
+        code_background: UNKNOWN_SURFACE,
+        matched: Reset,
+        recent: Reset,
+        list_marker: Reset,
+        unsaved: Reset,
+        callouts: [Reset; 5],
+        syntax: Syntax {
+            comment: plain.syntax.comment,
+            keyword: Reset,
+            types: Reset,
+            function: Reset,
+            string: Reset,
+            escape: Reset,
+            constant: Reset,
+            operator: Reset,
+            punctuation: Reset,
+            special: Reset,
+            property: Reset,
+            tag: Reset,
+            variable: Reset,
+            inserted: Reset,
+            deleted: Reset,
+        },
+        ..plain
+    }
 }
 
 /// Draw the terminal theme without colors, as `NO_COLOR` asks. A theme the
@@ -150,6 +205,9 @@ pub fn settle(buffer: &mut Buffer) {
     }
     let Some(reported) = REPORTED.get() else {
         for cell in &mut buffer.content {
+            if cell.bg == UNKNOWN_SURFACE {
+                cell.bg = Color::Reset;
+            }
             if cell.fg == Color::DarkGray {
                 // Bold with it would be lost on the next bold cell, since one
                 // code ends both.
@@ -395,6 +453,44 @@ mod tests {
         // Not 116, a turquoise about as light as it.
         assert_eq!(nearest(selection, true, &report), Color::Indexed(152));
         assert_eq!(cube(152), Color::Rgb(0xaf, 0xd7, 0xd7));
+    }
+
+    #[test]
+    fn colors_join_a_page_that_stays_as_it_is() {
+        set_theme(Theme::Terminal);
+        let source = "# Title\n\nWords and `code` and [a link](x), `more` of it.\n";
+        let draw = || {
+            let mut app = crate::workspace::Workspace::open(None).unwrap();
+            app.handle_event(crossterm::event::Event::Paste(source.into()));
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(24, 12)).unwrap();
+            terminal
+                .draw(|frame| {
+                    app.draw(frame);
+                })
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let text = |buffer: &Buffer| -> String {
+            buffer.content.iter().map(|cell| cell.symbol()).collect()
+        };
+        assert!(set_awaited(true));
+        assert!(!set_awaited(true));
+        let before = draw();
+        for cell in &before.content {
+            assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+        }
+        assert!(set_reported(Some(report(&BUILTINS[0])), true));
+        // The report already says it all.
+        assert!(!set_awaited(false));
+        let after = draw();
+        set_reported(None, true);
+        assert_eq!(text(&before), text(&after));
+        assert!(after.content.iter().any(|cell| cell.fg != Color::Reset));
+        // A terminal that keeps its colors to itself gets the plain ones.
+        set_awaited(true);
+        assert!(set_awaited(false));
+        assert_eq!(Theme::Terminal.palette().heading, Color::Magenta);
     }
 
     #[test]
