@@ -366,7 +366,7 @@ impl Text {
         }
         Some(Self {
             starts,
-            wrap: language.is_none_or(|language| language.name() == "Markdown"),
+            wrap: language.is_none_or(Language::is_prose),
             highlighter,
             colors: (0..0, Vec::new()),
             source,
