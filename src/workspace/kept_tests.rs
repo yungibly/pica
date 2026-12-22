@@ -370,6 +370,28 @@ fn typing_ahead_never_answers_the_question_or_reaches_the_document() {
 }
 
 #[test]
+fn enter_restores_but_not_the_enter_that_opened_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("draft.md");
+    fs::write(&file, "disk\n").unwrap();
+    crash(dir.path(), Some(&file), "unsaved ");
+    let mut app = start(dir.path(), &[&file]);
+    assert!(screen(&mut app).contains("R Restore ⏎   D Discard   Esc Later"));
+    // Still down from the shell, and the question has been up for a while.
+    app.read_offer();
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.offer.is_some());
+    // Pressed anew, it is an answer, and types nothing when held.
+    app.beat();
+    app.read_offer();
+    for _ in 0..3 {
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    }
+    assert!(app.offer.is_none());
+    assert_eq!(app.editor().document.text(), "unsaved disk\n");
+}
+
+#[test]
 fn untitled_text_from_a_crash_is_mentioned_once_and_waits_under_the_palette() {
     let dir = tempfile::tempdir().unwrap();
     crash(dir.path(), None, "\n  shopping list\nmilk\n");
@@ -572,6 +594,38 @@ fn a_closed_window_keeps_files_only_with_their_very_last_edits() {
     answer(&mut app, 'r');
     assert_eq!(app.editor().document.text(), "new ");
     assert!(!new.exists());
+}
+
+#[test]
+fn edits_discarded_on_the_way_out_stay_discarded_when_the_window_closes() {
+    for cancelled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first.md", "second.md"].map(|name| dir.path().join(name));
+        for file in [&first, &second] {
+            fs::write(file, "disk\n").unwrap();
+        }
+        let mut app = start(dir.path(), &[&first, &second]);
+        for tab in &mut app.tabs {
+            tab.editor.document.insert("unsaved ");
+        }
+        checkpoint(&mut app);
+        app.request(Intent::Quit);
+        draw(&mut app, 80, 24);
+        plain(&mut app, 'n');
+        assert_eq!((app.active, app.should_exit), (1, false));
+        if cancelled {
+            draw(&mut app, 80, 24);
+            key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        }
+        app.close_window().unwrap();
+        drop(app);
+        assert_eq!(
+            start(dir.path(), &[&first]).offer.is_some(),
+            cancelled,
+            "a cancelled quit takes the choice back"
+        );
+        assert!(start(dir.path(), &[&second]).offer.is_some());
+    }
 }
 
 #[test]

@@ -507,6 +507,7 @@ impl Palette {
         self.ready = self.line_mode || available > 0;
         if let Some(error) = self.error.filter(|_| self.line_mode) {
             frame.render_widget(
+                // Nothing failed that needs red: the field is still there.
                 Paragraph::new(clipped(error, field.width as usize)).style(ui::surface()),
                 Rect::new(field.x, rect.y + 3, field.width, 1),
             );

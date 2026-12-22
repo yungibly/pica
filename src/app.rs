@@ -6,7 +6,7 @@ use crate::{
     projection::{Affinity, Fill, FillKind, Parsed, Projection, Resume, Window, safe_text},
     search::{
         Action as SearchAction, Button as SearchButton, FieldDrag, FieldGlyph, FieldMap, Focus,
-        Geometry as SearchGeometry, Search, contains,
+        Geometry as SearchGeometry, Replaced, Search, contains,
     },
 };
 use crossterm::event::{
@@ -15,7 +15,7 @@ use crossterm::event::{
 use pica::{BlockKind, Document, InlineStyle, MarkdownSnapshot, Selection, editing::Indent};
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
@@ -123,6 +123,18 @@ struct Click {
     count: u8,
 }
 
+/// A drag that has left the text over one of its edges. The terminal reports
+/// nothing while the pointer rests there, so the view moves on by the clock,
+/// faster the longer it is held.
+struct Pull {
+    pointer: MouseEvent,
+    at: std::time::Instant,
+    steps: usize,
+}
+
+/// How often a drag held past an edge moves the view on.
+pub(crate) const PULL_STEP: std::time::Duration = std::time::Duration::from_millis(40);
+
 thread_local! {
     /// The indentation chosen for every file, or `None` to follow each file.
     static INDENT: Cell<Option<Indent>> = const { Cell::new(None) };
@@ -221,6 +233,25 @@ struct Anchor {
     row: usize,
 }
 
+fn reload_body() -> [Line<'static>; 2] {
+    [
+        "Replace local edits with disk text?".into(),
+        Line::from(Span::styled(
+            "Undo can restore your local edits.",
+            ui::muted(),
+        )),
+    ]
+}
+
+/// The answers when a reload would replace unsaved edits, and when quitting
+/// would lose them.
+const RELOAD_KEYS: ui::Keys = &[("Y", "Reload"), ("N", "Keep editing ⏎")];
+const QUIT_KEYS: ui::Keys = &[
+    ("Y", "Save and quit ⏎"),
+    ("N", "Discard"),
+    ("Esc", "Keep editing"),
+];
+
 #[derive(Debug, PartialEq, Eq)]
 enum Overlay {
     None,
@@ -302,6 +333,8 @@ pub struct App {
     /// The latest left press on the text, for telling a double or triple
     /// click from separate ones.
     last_click: Option<Click>,
+    /// A drag held past an edge of the text, which goes on by itself.
+    pull: Option<Pull>,
     /// What a double or triple click selected, and whether by word or line;
     /// a drag from it extends by the same unit.
     click_unit: Option<(u8, std::ops::Range<usize>)>,
@@ -399,7 +432,7 @@ impl App {
 
     /// What the file held when the document last agreed with it, or `None`
     /// without a file on disk.
-    pub(crate) fn disk_text(&self) -> Option<&[u8]> {
+    pub(crate) fn disk_text(&self) -> Option<&std::sync::Arc<[u8]>> {
         self.file.as_ref().and_then(FileState::baseline)
     }
 
@@ -662,6 +695,17 @@ impl App {
         self.search = Search::default();
     }
 
+    /// What was last looked for here, for the next document to go on with.
+    pub(crate) fn last_query(&self) -> &str {
+        &self.last_query
+    }
+
+    pub(crate) fn set_last_query(&mut self, query: &str) {
+        if !query.is_empty() {
+            self.last_query = query.to_owned();
+        }
+    }
+
     /// Ask something, or for a path, in front of the text and of Find.
     fn open_dialog(&mut self, dialog: Overlay) {
         if let Overlay::Search { replace } = self.overlay {
@@ -843,6 +887,7 @@ impl App {
             indent_unit: Cell::new(None),
             detected_indent: Cell::new(None),
             last_click: None,
+            pull: None,
             click_unit: None,
             should_exit: false,
             message: String::new(),
@@ -874,9 +919,18 @@ impl App {
         let typing = self.overlay == Overlay::None
             && !self.help
             && matches!(&event, Event::Key(key)
-                if key.kind != KeyEventKind::Release && keys::typed(key).is_some());
+                if key.kind != KeyEventKind::Release && keys::edits_one(key));
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             self.document.break_undo_group();
+        }
+        // A drag goes on past an edge until anything else happens.
+        match &event {
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(pull) = &mut self.pull {
+                    pull.pointer = *mouse;
+                }
+            }
+            _ => self.pull = None,
         }
         // Only an uninterrupted run of Ctrl+K presses collects lines.
         let passive = match &event {
@@ -1750,21 +1804,37 @@ impl App {
                 self.affinity = Affinity::Downstream;
                 self.preferred_column = None;
             }
-            KeyCode::Up => self.vertical(-1, shift),
-            KeyCode::Down => self.vertical(1, shift),
+            KeyCode::Up => self.one_row(false, shift),
+            KeyCode::Down => self.one_row(true, shift),
             KeyCode::PageUp => self.page(false, shift),
             KeyCode::PageDown => self.page(true, shift),
             KeyCode::Home => {
-                // Smart Home works on source lines: first non-blank, then
-                // column zero, alternating.
-                let head = self.document.selection().head;
-                self.move_to(pica::editing::smart_home(self.document.text(), head), shift);
+                // The start of the row, where a wrapped line has more than
+                // one; from there, and on a line's first row, the line's
+                // first non-blank and its column zero, alternating.
+                let (row, _) = self.prepare_caret();
+                let start = self.projection.row(row).start;
+                let (text, head) = (self.document.text(), self.document.selection().head);
+                let line = pica::editing::line_range(text, head);
+                let target = if start > line.start && head > start {
+                    start
+                } else {
+                    pica::editing::smart_home(text, head)
+                };
+                self.move_to(target, shift);
                 self.preferred_column = None;
             }
             KeyCode::End => {
                 let (row, _) = self.prepare_caret();
-                let row = self.projection.row(row);
-                self.move_to(row.end, shift);
+                let end = self.projection.row(row).end;
+                let head = self.document.selection().head;
+                // The end of the row, then of the line.
+                let target = if head != end {
+                    end
+                } else {
+                    pica::editing::line_range(self.document.text(), head).end
+                };
+                self.move_to(target, shift);
                 self.affinity = Affinity::Upstream;
                 self.preferred_column = None;
             }
@@ -2011,7 +2081,20 @@ impl App {
         });
     }
 
-    fn vertical(&mut self, delta: isize, extend: bool) {
+    /// Up and Down. From the first row Up goes to the start of the text, and
+    /// from the last Down goes to its end, so Shift with them takes in the
+    /// rest of the line.
+    fn one_row(&mut self, down: bool, extend: bool) {
+        if !self.vertical(if down { 1 } else { -1 }, extend) {
+            let end = if down { self.document.text().len() } else { 0 };
+            self.move_to(end, extend);
+            self.preferred_column = None;
+        }
+    }
+
+    /// Move by `delta` rows, keeping the column. Returns whether there was a
+    /// row to go to.
+    fn vertical(&mut self, delta: isize, extend: bool) -> bool {
         // Lay out the rows the move crosses beyond the viewport.
         let (row, _) = self.prepare_caret();
         let target = row as isize - self.scroll as isize + delta;
@@ -2029,6 +2112,7 @@ impl App {
         if target_row >= self.scroll && target_row < self.scroll + self.viewport.height as usize {
             self.anchor_screen_row = Some(target_row - self.scroll);
         }
+        target_row != row
     }
 
     /// PageUp and PageDown move the caret a screen of rows and the view
@@ -2142,21 +2226,36 @@ impl App {
             if !contains(self.editor_area, event.column, event.row) {
                 return;
             }
+            // With the button down as well, the rows it has yet to reach
+            // still have to be laid out.
+            let dragging = std::mem::take(&mut self.dragging);
             self.scroll_rows(event.kind == MouseEventKind::ScrollUp, 3);
+            self.dragging = dragging;
             return;
         }
-        let inside = event.column >= self.viewport.x
-            && event.column < self.viewport.right()
-            && event.row >= self.viewport.y
-            && event.row < self.viewport.bottom();
-        if !inside {
-            if event.kind == MouseEventKind::Up(MouseButton::Left) {
-                self.dragging = false;
-            }
+        let dragged = self.dragging
+            && matches!(
+                event.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            );
+        // A press on a line number is one at the start of its row, and one on
+        // the blank row above the bottom line is one on the last row.
+        let text = Rect {
+            x: self.editor_area.x,
+            width: self.viewport.right() - self.editor_area.x,
+            height: self.viewport.height + status::gap(self.editor_area.height),
+            ..self.viewport
+        };
+        if self.viewport.is_empty() || !dragged && !contains(text, event.column, event.row) {
             return;
         }
-        let row = usize::from(event.row - self.viewport.y) + self.scroll;
-        let col = usize::from(event.column - self.viewport.x) + self.side();
+        // A drag reaches the nearest cell of the text from anywhere.
+        let x = event
+            .column
+            .clamp(self.viewport.x, self.viewport.right() - 1);
+        let y = event.row.clamp(self.viewport.y, self.viewport.bottom() - 1);
+        let row = usize::from(y - self.viewport.y) + self.scroll;
+        let col = usize::from(x - self.viewport.x) + self.side();
         let hit = self.projection.hit(row, col);
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -2249,6 +2348,12 @@ impl App {
                 if event.kind == MouseEventKind::Up(MouseButton::Left) {
                     self.dragging = false;
                     self.follow_cursor = true;
+                } else if self.edges_past(&event) != (None, None) && self.pull.is_none() {
+                    self.pull = Some(Pull {
+                        pointer: event,
+                        at: std::time::Instant::now(),
+                        steps: 0,
+                    });
                 }
                 self.anchor_screen_row = self
                     .click_unit
@@ -2257,6 +2362,68 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The edges of the text a dragged pointer is past: down or up, and right
+    /// or left where the view scrolls sideways. The window's own first row
+    /// stands for what is above it, unless the drag began there.
+    fn edges_past(&self, pointer: &MouseEvent) -> (Option<bool>, Option<bool>) {
+        let first = self.viewport.y;
+        let began = self.last_click.as_ref().map(|click| click.cell.1);
+        let vertical = if pointer.row >= self.viewport.bottom() {
+            Some(true)
+        } else if pointer.row < first || pointer.row == 0 && began != Some(0) {
+            Some(false)
+        } else {
+            None
+        };
+        let sideways = if !self.unwrapped() {
+            None
+        } else if pointer.column >= self.viewport.right() {
+            Some(true)
+        } else if pointer.column < self.viewport.x {
+            Some(false)
+        } else {
+            None
+        };
+        (vertical, sideways)
+    }
+
+    /// Whether a drag is held past an edge, and wants `pull_on` soon.
+    pub(crate) fn pulling(&self) -> bool {
+        self.pull.is_some()
+    }
+
+    /// Move the view on for a drag held past an edge, and select as far as
+    /// the pointer. Returns whether anything moved.
+    pub(crate) fn pull_on(&mut self, now: std::time::Instant) -> bool {
+        let Some(mut pull) = self
+            .pull
+            .take_if(|pull| now.saturating_duration_since(pull.at) >= PULL_STEP)
+        else {
+            return false;
+        };
+        let (down, right) = self.edges_past(&pull.pointer);
+        if !self.dragging || (down, right) == (None, None) {
+            return false;
+        }
+        let place = |app: &Self| (app.top, app.scroll, app.side, app.document.selection());
+        let before = place(self);
+        // The rows hold still under a drag, but here new ones come in.
+        self.dragging = false;
+        if let Some(down) = down {
+            self.scroll_rows(!down, 1 + (pull.steps / 12).min(7));
+        }
+        if let Some(right) = right {
+            self.scroll_sideways(right);
+        }
+        self.dragging = true;
+        pull.at = now;
+        pull.steps += 1;
+        let pointer = pull.pointer;
+        self.pull = Some(pull);
+        self.mouse(pointer);
+        place(self) != before
     }
 
     /// The word (a double click) or whole line (a triple click) at `offset`.
@@ -2304,7 +2471,7 @@ impl App {
 
     fn copy(&mut self, cut: bool) {
         if !self.document.selection().is_empty() {
-            let copied = self.clipboard.copy(self.document.selected_text());
+            let copied = self.clipboard.copy(self.document.copied_text());
             self.inform(copied.notice(if cut { "Cut" } else { "Copied" }));
             if cut {
                 self.document.insert("");
@@ -2319,9 +2486,13 @@ impl App {
     fn open_search(&mut self, replace: bool) {
         self.finish_gesture();
         self.search.origin = self.document.selection().range().start;
+        self.search.replaced = Replaced::default();
+        if self.search.query.text().is_empty() {
+            self.search.query = Document::new(self.last_query.clone());
+        }
         if !self.document.selection().is_empty() {
             self.search.query.select_all();
-            self.search.query.insert(self.document.selected_text());
+            self.search.query.insert(self.document.copied_text());
         }
         self.search.query.select_all();
         self.search.focus = Focus::Query;
@@ -2333,6 +2504,14 @@ impl App {
         self.search.refresh(&self.document);
         if let Some((index, wrapped)) = self.search.near(self.search.origin) {
             self.select_match(index, wrapped);
+        } else if !self.document.selection().is_empty() {
+            // What an earlier query found is not selected for this one.
+            let origin = Selection::caret(self.search.origin);
+            if self.document.set_selection(origin).is_ok() {
+                self.follow_cursor = true;
+                self.anchor_screen_row = None;
+                self.preferred_column = None;
+            }
         }
     }
 
@@ -2357,6 +2536,8 @@ impl App {
         self.search.refresh(&self.document);
         if let Some((index, wrapped)) = self.search.next(self.document.selection(), backwards) {
             self.select_match(index, wrapped);
+            // A longer query goes on from here.
+            self.search.origin = self.search.matches[index].start;
         }
     }
 
@@ -2369,6 +2550,7 @@ impl App {
         if let Some(input) = self.search.input_mut() {
             input.insert(&text);
         }
+        self.search.replaced = Replaced::default();
         if self.search.focus == Focus::Query {
             self.update_query();
         }
@@ -2390,16 +2572,65 @@ impl App {
         };
         let range = self.search.matches[index].clone();
         let next = range.start + self.search.replacement.text().len();
+        let revision = self.document.revision();
         let replaced = self
             .document
             .replace_range(range, self.search.replacement.text());
         if replaced.is_ok() {
+            if self.document.revision() != revision {
+                self.note_replaced();
+            }
             self.search.refresh(&self.document);
+            self.search.origin = next;
             if let Some((index, wrapped)) = self.search.near(next) {
                 self.select_match(index, wrapped);
             }
             self.follow_cursor = true;
         }
+    }
+
+    /// Remember the replacement just made, for Ctrl+Z in Find.
+    fn note_replaced(&mut self) {
+        let before = std::mem::take(&mut self.search.replaced);
+        // One made before anything else changed the text cannot be stepped to.
+        let follows = before.revision + 1 == self.document.revision();
+        self.search.replaced = Replaced {
+            done: 1 + if follows { before.done } else { 0 },
+            undone: 0,
+            revision: self.document.revision(),
+        };
+    }
+
+    /// Ctrl+Z and Ctrl+Y in Find: take back a replacement made there, or make
+    /// it again. Returns false when there is none, for the field to answer.
+    fn step_replaced(&mut self, redo: bool) -> bool {
+        let mut steps = self.search.replaced;
+        if steps.revision != self.document.revision() {
+            return false;
+        }
+        let (from, to) = if redo {
+            (&mut steps.undone, &mut steps.done)
+        } else {
+            (&mut steps.done, &mut steps.undone)
+        };
+        if *from == 0 {
+            return false;
+        }
+        *from -= 1;
+        *to += 1;
+        let stepped = if redo {
+            self.document.redo()
+        } else {
+            self.document.undo()
+        };
+        steps.revision = self.document.revision();
+        self.search.replaced = steps;
+        self.search.refresh(&self.document);
+        self.search.origin = self.document.selection().range().start;
+        self.follow_cursor = true;
+        self.anchor_screen_row = None;
+        self.preferred_column = None;
+        stepped
     }
 
     /// Switch Find between ignoring and matching letter case, for every
@@ -2420,6 +2651,9 @@ impl App {
             crate::search::match_case(),
         );
         let identical = count > 0 && self.document.revision() == revision;
+        if self.document.revision() != revision {
+            self.note_replaced();
+        }
         self.search.refresh(&self.document);
         self.follow_cursor = true;
         self.inform(if count == 0 {
@@ -2494,6 +2728,13 @@ impl App {
                 self.find_next(shift);
                 return;
             }
+            KeyCode::Char('z' | 'Z' | 'y')
+                if control
+                    && !key.modifiers.contains(KeyModifiers::ALT)
+                    && self.step_replaced(shift || key.code == KeyCode::Char('y')) =>
+            {
+                return;
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 self.search
                     .cycle(replace, shift || key.code == KeyCode::BackTab);
@@ -2526,16 +2767,18 @@ impl App {
         let mut notice = None;
         match keys::edit_field(input, &key, &mut self.clipboard) {
             Field::Typed(text) => {
-                input.insert(&text);
+                input.type_text(&text);
             }
             // This looks for the pasted query itself.
             Field::Pasted(text) => return self.insert_search_text(&text),
             Field::Done(said) => notice = said,
             Field::Other => {}
         }
-        let changed = before != input.revision();
-        if changed && self.search.focus == Focus::Query {
-            self.update_query();
+        if before != input.revision() {
+            self.search.replaced = Replaced::default();
+            if self.search.focus == Focus::Query {
+                self.update_query();
+            }
         }
         if let Some(notice) = notice {
             self.inform(notice);
@@ -2578,6 +2821,13 @@ impl App {
         }
         self.field_drag = None;
         if !contains(self.search_geometry.panel, event.column, event.row) {
+            // Back to the text, where it was clicked. F3 still finds more.
+            if contains(self.editor_area, event.column, event.row)
+                && event.row < self.viewport.bottom()
+            {
+                self.overlay = Overlay::None;
+                self.mouse(event);
+            }
             return;
         }
         if let Some(button) = self
@@ -2665,33 +2915,33 @@ impl App {
             return;
         }
         if self.overlay == Overlay::Reload {
-            if key.kind == KeyEventKind::Press
-                && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-            {
-                match key.code {
-                    KeyCode::Char('n' | 'N') => {
-                        self.close_dialog();
-                        self.reload_prompt_visible.set(false);
-                    }
-                    KeyCode::Char('y' | 'Y') if self.reload_prompt_visible.get() => {
-                        self.reload_from_disk()
-                    }
-                    _ => {}
+            match ui::answer(&key, RELOAD_KEYS) {
+                Some('n') => {
+                    self.close_dialog();
+                    self.reload_prompt_visible.set(false);
                 }
+                Some('y') if self.reload_prompt_visible.get() => self.reload_from_disk(),
+                _ => {}
             }
             return;
         }
-        // Like every question, only a plain press answers: never a repeat a
-        // terminal reports as one, nor a chord.
-        if self.overlay == Overlay::Quit
-            && key.kind == KeyEventKind::Press
-            && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
-        {
-            match key.code {
-                KeyCode::Char('y' | 'Y') => self.save(true),
-                KeyCode::Char('n' | 'N') => self.should_exit = true,
+        if self.overlay == Overlay::Quit {
+            match ui::answer(&key, QUIT_KEYS) {
+                Some('y') => self.save(true),
+                Some('n') => self.should_exit = true,
                 _ => {}
             }
+        }
+    }
+
+    /// The key that a click at `at` stands for, when it is on one of the keys
+    /// of the dialog in front.
+    pub(crate) fn dialog_key_at(&self, area: Rect, at: Position) -> Option<KeyCode> {
+        match self.overlay {
+            _ if self.help => None,
+            Overlay::Reload => ui::answer_at(area, &reload_body(), RELOAD_KEYS, 60, at),
+            Overlay::SaveAs { .. } => self.save_as_key_at(area, at),
+            Overlay::None | Overlay::Quit | Overlay::Search { .. } => None,
         }
     }
 
@@ -3371,35 +3621,18 @@ impl App {
 
     pub(crate) fn draw_overlay(&self, frame: &mut Frame) {
         self.reload_prompt_visible.set(false);
-        let text = |line: &'static str| Line::from(line);
         match &self.overlay {
             Overlay::None | Overlay::Search { .. } => {}
             Overlay::Reload => {
-                let shown = ui::dialog(
-                    frame,
-                    "Reload from disk",
-                    &[
-                        text("Replace local edits with disk text?"),
-                        Line::from(Span::styled(
-                            "Undo can restore your local edits.",
-                            ui::muted(),
-                        )),
-                    ],
-                    &[("Y", "Reload"), ("N", "Keep editing")],
-                    60,
-                );
+                let shown = ui::dialog(frame, "Reload from disk", &reload_body(), RELOAD_KEYS, 60);
                 self.reload_prompt_visible.set(shown);
             }
             Overlay::Quit => {
                 ui::dialog(
                     frame,
                     "Unsaved changes",
-                    &[text("Save before quitting?")],
-                    &[
-                        ("Y", "Save and quit"),
-                        ("N", "Discard"),
-                        ("Esc", "Keep editing"),
-                    ],
+                    &["Save before quitting?".into()],
+                    QUIT_KEYS,
                     64,
                 );
             }
@@ -6552,8 +6785,12 @@ mod tests {
             doc_y,
             KeyModifiers::NONE,
         );
+        // A click in the text goes there, and Find closes.
         assert_eq!(app.document.text(), "cat cat");
-        assert_eq!(app.document.selection(), selected);
+        assert_eq!(app.document.selection(), Selection::caret(0));
+        assert_eq!(app.overlay, Overlay::None);
+        key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
         app.handle_event(Event::Resize(80, 4));
         pointer(
             &mut app,
@@ -6959,5 +7196,11 @@ mod tests {
 }
 
 #[cfg(test)]
+#[path = "app_find_tests.rs"]
+mod find_tests;
+#[cfg(test)]
 #[path = "app_keys_tests.rs"]
 mod key_tests;
+#[cfg(test)]
+#[path = "app_mouse_tests.rs"]
+mod mouse_tests;

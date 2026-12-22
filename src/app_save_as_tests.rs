@@ -177,10 +177,10 @@ fn saving_over_an_existing_file_asks_first_and_replaces_only_on_y() {
     let text = screen(&mut app, 100, 24);
     assert!(text.contains("Replace file?"), "{text}");
     assert!(text.contains("other.md already exists."), "{text}");
-    assert!(text.contains(" Y Replace   N Choose another name   Esc Cancel"));
+    assert!(text.contains(" Y Replace   N Choose another name ⏎   Esc Cancel"));
     // Nothing but a plain, deliberate Y replaces it.
     for (code, modifiers) in [
-        (KeyCode::Enter, KeyModifiers::NONE),
+        (KeyCode::Enter, KeyModifiers::SHIFT),
         (KeyCode::Char('x'), KeyModifiers::NONE),
         (KeyCode::Char('y'), KeyModifiers::CONTROL),
         (KeyCode::Char('y'), KeyModifiers::ALT),
@@ -201,14 +201,17 @@ fn saving_over_an_existing_file_asks_first_and_replaces_only_on_y() {
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(fs::read_to_string(&other).unwrap(), "what was there\n");
     assert!(app.saving_as() && app.document.is_dirty());
-    // N goes back to the name.
-    screen(&mut app, 100, 24);
-    press(&mut app, KeyCode::Char('n'));
-    assert!(app.saving_as());
-    assert_eq!(field(&app), other.display().to_string());
-    assert!(!screen(&mut app, 100, 24).contains("Replace file?"));
+    // N goes back to the name, and so does Enter, which loses nothing.
+    for back in [KeyCode::Char('n'), KeyCode::Enter] {
+        screen(&mut app, 100, 24);
+        press(&mut app, back);
+        assert!(app.saving_as());
+        assert_eq!(field(&app), other.display().to_string());
+        assert!(!screen(&mut app, 100, 24).contains("Replace file?"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "what was there\n");
+        press(&mut app, KeyCode::Enter);
+    }
     // Y, seen and plain, replaces it and keeps the file's permissions.
-    press(&mut app, KeyCode::Enter);
     screen(&mut app, 100, 24);
     key(&mut app, KeyCode::Char('Y'), KeyModifiers::SHIFT);
     assert_eq!(fs::read_to_string(&other).unwrap(), "my text\n");
@@ -384,7 +387,7 @@ fn save_as_onto_its_own_file_saves_and_asks_only_when_the_disk_version_changed()
 }
 
 #[test]
-fn a_missing_folder_is_offered_and_created_only_on_y() {
+fn a_missing_folder_is_offered_and_created_only_on_an_answer() {
     let dir = scratch();
     let target = dir.path().join("notes/2026/new.md");
     let mut app = saving("draft\r\n", &target);
@@ -394,7 +397,7 @@ fn a_missing_folder_is_offered_and_created_only_on_y() {
     assert!(text.contains("Create folder?"), "{text}");
     assert!(text.contains("notes/2026 does not exist."), "{text}");
     assert!(text.contains("Create it and save new.md there?"), "{text}");
-    assert!(text.contains(" Y Create and save   N Choose another name"));
+    assert!(text.contains(" Y Create and save ⏎   N Choose another name"));
     assert_plain(&text);
     press(&mut app, KeyCode::Char('n'));
     assert!(!dir.path().join("notes").exists());

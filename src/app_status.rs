@@ -44,6 +44,11 @@ impl App {
         let head = self.document.selection().head;
         let line = self.document.line_index(head);
         let before = &text[self.document.line_start(line)..head];
+        // A byte order mark is not a character of the first line.
+        let before = match line {
+            0 => before.strip_prefix('\u{feff}').unwrap_or(before),
+            _ => before,
+        };
         // Within a line, each ASCII byte is a grapheme of its own.
         let column = if before.is_ascii() {
             before.len()

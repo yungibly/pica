@@ -1,14 +1,17 @@
 //! Workspace policy for preferences and crash checkpoints. No original file is written here.
 use super::{Tab, Workspace};
 use crate::{
-    recovery::{Baseline, Snapshot, Store},
+    file_io::explain,
+    keeper::{Draft, Keeper, Outcome},
+    recovery::{Baseline, Candidate, Snapshot},
     settings::Settings,
     theme::Theme,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io,
     path::{Path, PathBuf},
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 
@@ -31,32 +34,94 @@ impl Stamp {
 
 pub(super) struct Persistence {
     pub settings: Option<Settings>,
-    pub store: Option<Store>,
+    pub keeper: Option<Keeper>,
+    /// Whether a crash left untitled text, once the keeper has looked.
+    tidied: Option<Receiver<io::Result<bool>>>,
     /// There is untitled text from a crash that nobody has been told about.
     pub news: bool,
-    checkpoints: HashMap<usize, Stamp>,
-    last_error: Option<String>,
+    /// Nothing can be kept, and nobody has been told yet.
+    pub notice: Option<String>,
+    /// The tabs with a copy, and what it holds, or will as soon as the keeper
+    /// gets to it. `None` where it is out of date and has to be made again.
+    copies: HashMap<usize, Option<Stamp>>,
+    /// The tabs whose text cannot be kept, and why.
+    failing: HashMap<usize, String>,
 }
 
 impl Persistence {
-    /// Checkpoint `tab` as it is now.
-    pub fn keep(&mut self, tab: &Tab) -> io::Result<()> {
-        let store = self
-            .store
-            .as_mut()
-            .ok_or_else(|| io::Error::other("nothing is kept in this session"))?;
-        store.checkpoint(tab.number as u64, &snapshot(tab))?;
-        self.checkpoints.insert(tab.number, Stamp::of(tab));
-        Ok(())
+    /// Have a copy made of `tab` as it is now.
+    fn keep(&mut self, tab: &Tab) {
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(tab.number as u64, draft(tab));
+            self.copies.insert(tab.number, Some(Stamp::of(tab)));
+        }
     }
 
-    /// Drop the checkpoint of tab `number`: saved, undone or discarded.
-    fn forget(&mut self, number: usize) -> io::Result<()> {
-        if let Some(store) = &mut self.store {
-            store.remove(number as u64)?;
+    /// The same, for a tab that now holds the text of `kept`, which goes once
+    /// the new copy is safe.
+    pub fn adopt(&mut self, tab: &Tab, kept: Candidate) {
+        if let Some(keeper) = &self.keeper {
+            keeper.adopt(tab.number as u64, draft(tab), kept);
+            self.copies.insert(tab.number, Some(Stamp::of(tab)));
         }
-        self.checkpoints.remove(&number);
-        Ok(())
+    }
+
+    /// Drop the copy of tab `number`: saved, undone or discarded.
+    fn forget(&mut self, number: usize) {
+        self.failing.remove(&number);
+        if self.copies.remove(&number).is_some()
+            && let Some(keeper) = &self.keeper
+        {
+            keeper.forget(number as u64);
+        }
+    }
+
+    /// Take in what has come of earlier requests. Returns what the user has to
+    /// know: each problem once.
+    fn hear(&mut self) -> Option<String> {
+        let mut problem = None;
+        for outcome in self.keeper.iter().flat_map(Keeper::outcomes) {
+            match outcome {
+                Outcome::Kept(tab) => {
+                    self.failing.remove(&(tab as usize));
+                }
+                Outcome::NotKept(tab, error) => {
+                    let Some(copy) = self.copies.get_mut(&(tab as usize)) else {
+                        continue;
+                    };
+                    *copy = None;
+                    let why = explain(&error);
+                    if self.failing.insert(tab as usize, why.clone()).as_ref() != Some(&why) {
+                        problem = Some(format!("Could not keep a copy of your edits · {why}"));
+                    }
+                }
+                Outcome::NotDiscarded(error) => {
+                    problem = Some(format!(
+                        "Could not remove a kept copy · {}",
+                        explain(&error)
+                    ));
+                }
+                Outcome::Lost => self.copies.values_mut().for_each(|copy| *copy = None),
+            }
+        }
+        problem
+    }
+
+    /// Whether the keeper has looked over what earlier sessions left.
+    pub fn has_tidied(&mut self) -> bool {
+        match self.tidied.as_ref().map(Receiver::try_recv) {
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return false,
+            Some(Ok(Ok(news))) => self.news = news,
+            Some(Ok(Err(error))) => {
+                self.notice = Some(format!(
+                    "Unsaved text will not survive a crash · {}",
+                    explain(&error)
+                ));
+            }
+            _ => {}
+        }
+        self.tidied = None;
+        true
     }
 }
 
@@ -135,34 +200,23 @@ impl Workspace {
             )),
         }
         self.enable_history(state);
-        let mut news = false;
-        let mut notice = None;
-        let store = match Store::open(state.join("recovery")) {
-            Ok(mut store) => {
-                news = store.tidy().unwrap_or(false);
-                Some(store)
-            }
-            Err(error) => {
-                notice = Some(format!("Unsaved text will not survive a crash: {error}"));
-                None
-            }
-        };
+        let keeper = Keeper::new(state.join("recovery"), !cfg!(test));
         self.persistence = Some(Persistence {
             settings,
-            store,
-            news,
-            checkpoints: HashMap::new(),
-            last_error: None,
+            tidied: Some(keeper.tidy()),
+            keeper: Some(keeper),
+            news: false,
+            notice: None,
+            copies: HashMap::new(),
+            failing: HashMap::new(),
         });
         if !warnings.is_empty() {
             self.editor_mut().news(warnings.join(" · "));
-        } else if let Some(notice) = notice {
-            self.editor_mut().inform(notice);
         }
     }
 
-    pub(super) fn store(&mut self) -> Option<&mut Store> {
-        self.persistence.as_mut()?.store.as_mut()
+    pub(super) fn keeper(&self) -> Option<&Keeper> {
+        self.persistence.as_ref()?.keeper.as_ref()
     }
 
     /// Save one setting for the next launch. The choice holds for this one
@@ -213,12 +267,8 @@ impl Workspace {
     }
 
     pub(super) fn clear_recovery(&mut self, number: usize) {
-        if let Some(state) = &mut self.persistence
-            && state.checkpoints.contains_key(&number)
-            && let Err(error) = state.forget(number)
-        {
-            self.editor_mut()
-                .inform(format!("Could not remove a kept copy: {error}"));
+        if let Some(state) = &mut self.persistence {
+            state.forget(number);
         }
     }
 
@@ -226,7 +276,10 @@ impl Workspace {
         // An outline change that typing held back waits for a pause, and a
         // message leaves once it has had its time.
         let idle = self.editor_mut().expire_message() | (self.sidebar.held && !self.typing());
-        let idle = self.tick_picker() | idle;
+        // A file may have been opened with no event, by work in the background,
+        // and what was kept for it may have been found since.
+        let idle = self.tick_picker() | self.offer_kept() | idle;
+        let idle = self.editor_mut().pull_on(Instant::now()) | idle;
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             return idle;
         }
@@ -235,113 +288,84 @@ impl Workspace {
         let Some(mut state) = self.persistence.take() else {
             return changed;
         };
-        let mut errors = Vec::new();
-        if state.store.is_some() {
+        if state
+            .keeper
+            .as_ref()
+            .is_some_and(|keeper| !keeper.is_behind())
+        {
             for tab in &self.tabs {
                 if tab.editor.document.is_dirty()
-                    && state.checkpoints.get(&tab.number) != Some(&Stamp::of(tab))
-                    && let Err(error) = state.keep(tab)
+                    && state.copies.get(&tab.number) != Some(&Some(Stamp::of(tab)))
                 {
-                    errors.push(format!("Could not keep a copy of your edits: {error}"));
-                }
-            }
-            let remove: Vec<_> = state
-                .checkpoints
-                .keys()
-                .copied()
-                .filter(|number| {
-                    !self
-                        .tabs
-                        .iter()
-                        .any(|tab| tab.number == *number && tab.editor.document.is_dirty())
-                })
-                .collect();
-            for number in remove {
-                match state.forget(number) {
-                    Ok(()) => {}
-                    Err(error) => errors.push(format!("Could not remove a kept copy: {error}")),
+                    state.keep(tab);
                 }
             }
         }
-        let error = (!errors.is_empty()).then(|| errors.join(" · "));
-        if error != state.last_error
-            && let Some(error) = &error
-        {
-            self.editor_mut().news(error);
+        let gone: Vec<_> = state
+            .copies
+            .keys()
+            .copied()
+            .filter(|number| {
+                !self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.number == *number && tab.editor.document.is_dirty())
+            })
+            .collect();
+        for number in gone {
+            state.forget(number);
+        }
+        if let Some(problem) = state.hear() {
+            self.editor_mut().news(problem);
             changed = true;
         }
-        state.last_error = error;
         self.persistence = Some(state);
-        // Also for a file opened by work in the background, with no event.
-        changed | self.offer_kept()
+        changed
     }
 
+    /// The user quit: every text was saved or discarded, so no copy stays.
     pub fn finish_state(&mut self) -> io::Result<()> {
-        if let Some(store) = self
+        match self
             .persistence
             .as_mut()
-            .and_then(|state| state.store.as_mut())
+            .and_then(|state| state.keeper.take())
         {
-            store.finish_clean()?;
+            Some(keeper) => keeper.quit(),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// The window closed with nobody left to ask. Unsaved edits to files are
     /// kept, because a dropped connection looks the same from here. Text that
-    /// was never given a file goes, as it does on quitting.
+    /// was never given a file goes, as it does on quitting, and so do edits
+    /// the user had just chosen to discard on the way out.
     pub fn close_window(&mut self) -> io::Result<()> {
-        let Some(mut state) = self.persistence.take() else {
+        let Some(keeper) = self
+            .persistence
+            .as_mut()
+            .and_then(|state| state.keeper.take())
+        else {
             return Ok(());
         };
-        let Some(store) = &mut state.store else {
-            return Ok(());
-        };
-        // The terminal may end pica before a slow disk has answered.
-        store.hurry();
-        let mut result = Ok(());
-        let mut kept = HashSet::new();
-        for (index, tab) in self.tabs.iter().enumerate() {
-            if !tab.editor.document.is_dirty() || tab.editor.path().is_none() {
-                continue;
-            }
-            kept.insert(tab.number);
-            if state.checkpoints.get(&tab.number) != Some(&Stamp::of(tab))
-                && let Err(error) = state.keep(tab)
-            {
-                result = Err(io::Error::new(
-                    error.kind(),
-                    format!(
-                        "the last edits to {} were not kept: {error}",
-                        self.name(index)
-                    ),
-                ));
-            }
-        }
-        // What is left belongs to closed tabs and to text without a file.
-        let gone: Vec<_> = state
-            .checkpoints
-            .keys()
-            .copied()
-            .filter(|number| !kept.contains(number))
+        let discarded = self.pending.take().map(|pending| pending.discarded);
+        let discarded = discarded.unwrap_or_default();
+        let edits = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.editor.document.is_dirty()
+                    && tab.editor.path().is_some()
+                    && !discarded.contains(&tab.number)
+            })
+            .map(|(index, tab)| (tab.number as u64, self.name(index), draft(tab)))
             .collect();
-        for number in gone {
-            if let Err(error) = state.forget(number) {
-                result = Err(error);
-            }
-        }
-        if let Some(store) = &mut state.store {
-            if kept.is_empty() {
-                store.finish_clean()?;
-            } else {
-                store.settle()?;
-            }
-        }
-        result
+        keeper.close(edits)
     }
 }
 
-fn snapshot(tab: &Tab) -> Snapshot {
+/// A tab's text on its way to the keeper, which does the slow part.
+fn draft(tab: &Tab) -> Draft {
     let editor = &tab.editor;
     // The file's real path, which stays true wherever pica starts next.
     let path = editor.path().map(|path| {
@@ -354,19 +378,19 @@ fn snapshot(tab: &Tab) -> Snapshot {
         Some(path) => path.to_string_lossy().into_owned(),
         None => super::untitled(tab.number),
     };
-    Snapshot {
-        source: editor.document.text().to_owned(),
-        baseline: match path {
-            Some(_) => Baseline::of(editor.disk_text()),
-            None => Baseline::Unknown,
+    Draft {
+        disk: path.is_some().then(|| editor.disk_text().cloned()),
+        snapshot: Snapshot {
+            source: editor.document.text().to_owned(),
+            baseline: Baseline::Unknown,
+            original_path: path,
+            selection: editor.document.selection(),
+            live: editor.live,
+            markdown: editor.is_markdown(),
+            label: crate::projection::safe_text(&label)
+                .chars()
+                .take(1024)
+                .collect(),
         },
-        original_path: path,
-        selection: editor.document.selection(),
-        live: editor.live,
-        markdown: editor.is_markdown(),
-        label: crate::projection::safe_text(&label)
-            .chars()
-            .take(1024)
-            .collect(),
     }
 }

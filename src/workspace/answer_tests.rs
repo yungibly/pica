@@ -37,6 +37,149 @@ fn hold(app: &mut Workspace, c: char, start: Instant, ms: u64) -> u64 {
     at - 30
 }
 
+/// The same for a key by its code, with nothing to hold it down.
+fn tap(app: &mut Workspace, code: KeyCode, start: Instant, ms: u64) {
+    let event = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    app.handle_event_at(event, || start + Duration::from_millis(ms));
+    draw(app);
+}
+
+/// Hold Enter from `start` plus `ms` as `hold` holds a letter.
+fn hold_enter(app: &mut Workspace, start: Instant, ms: u64) -> u64 {
+    tap(app, KeyCode::Enter, start, ms);
+    let mut at = ms + 500;
+    while at < ms + 2500 {
+        tap(app, KeyCode::Enter, start, at);
+        at += 30;
+    }
+    at - 30
+}
+
+/// Click the words `text` where they are on screen.
+fn click(app: &mut Workspace, text: &str, start: Instant, ms: u64) {
+    let shown = draw(app);
+    let (row, line) = shown
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(text))
+        .unwrap_or_else(|| panic!("{text:?} is not in {shown}"));
+    let column = line[..line.find(text).unwrap()].chars().count();
+    let event = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: column as u16,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    });
+    app.handle_event_at(event, || start + Duration::from_millis(ms));
+    draw(app);
+}
+
+/// Save As over one unsaved tab, asking about `path`.
+fn saving_to(path: &Path, start: Instant) -> Workspace {
+    let mut app = Workspace::open(None).unwrap();
+    app.handle_event(Event::Paste("mine".into()));
+    tap(&mut app, KeyCode::F(4), start, 0);
+    app.handle_event(Event::Paste(path.display().to_string()));
+    app
+}
+
+#[test]
+fn enter_takes_the_answer_that_loses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    // Closing with changes: save them, and close.
+    let file = dir.path().join("notes.md");
+    fs::write(&file, "base").unwrap();
+    let mut app = Workspace::open(Some(file.clone())).unwrap();
+    app.handle_event(Event::Paste("mine ".into()));
+    app.request(Intent::Close);
+    assert!(draw(&mut app).contains("Y Save ⏎   N Discard   Esc Cancel"));
+    tap(&mut app, KeyCode::Enter, start, 0);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine base");
+    assert!(app.should_exit);
+    // Reloading over edits: keep them.
+    let mut app = Workspace::open(Some(file.clone())).unwrap();
+    app.handle_event(Event::Paste("more ".into()));
+    fs::write(&file, "disk").unwrap();
+    app.run_command(Command::Reload);
+    assert!(draw(&mut app).contains("Y Reload   N Keep editing ⏎"));
+    tap(&mut app, KeyCode::Enter, start, 0);
+    assert!(!draw(&mut app).contains("Keep editing"));
+    assert_eq!(app.editor().document.text(), "more mine base");
+    // A folder that is not there yet: create it.
+    let new = dir.path().join("new").join("notes.md");
+    let mut app = saving_to(&new, start);
+    tap(&mut app, KeyCode::Enter, start, 100);
+    tap(&mut app, KeyCode::Enter, start, 2000);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "mine");
+    assert_eq!(app.editor().document.text(), "mine");
+}
+
+#[test]
+fn an_enter_held_from_the_step_before_answers_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    // From Save As, to a folder that does not exist yet.
+    let new = dir.path().join("new").join("notes.md");
+    let mut app = saving_to(&new, start);
+    let released = hold_enter(&mut app, start, 1000);
+    assert!(draw(&mut app).contains("Create folder?"));
+    assert!(!dir.path().join("new").exists());
+    // Pressed twice, as if to be sure, is no answer either. Once it is, the
+    // key goes on to type nothing.
+    tap(&mut app, KeyCode::Esc, start, released + 100);
+    let mut app = saving_to(&new, start);
+    tap(&mut app, KeyCode::Enter, start, 1000);
+    tap(&mut app, KeyCode::Enter, start, 1250);
+    assert!(draw(&mut app).contains("Create folder?"));
+    hold_enter(&mut app, start, 3000);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "mine");
+    assert_eq!(app.editor().document.text(), "mine");
+    // From the command list, to the question about each unsaved tab in turn.
+    let mut app = quitting();
+    tap(&mut app, KeyCode::Esc, start, 0);
+    app.open_palette(false);
+    app.handle_event(Event::Paste("quit".into()));
+    draw(&mut app);
+    hold_enter(&mut app, start, 1000);
+    assert!(app.pending.is_some() && !app.editor().saving_as());
+    assert_eq!(unsaved(&app), ["first", "second", "third"]);
+}
+
+#[test]
+fn answers_can_be_clicked_and_a_double_click_answers_once() {
+    let mut app = quitting();
+    let start = Instant::now();
+    // Beside the answers nothing happens.
+    click(&mut app, "Save changes before", start, 0);
+    assert!(app.pending.is_some());
+    click(&mut app, "Discard", start, 1000);
+    click(&mut app, "Discard", start, 1200);
+    assert_eq!(app.active, 1, "the second click is for the same question");
+    click(&mut app, "Cancel", start, 1300);
+    assert!(app.pending.is_none());
+    assert_eq!(unsaved(&app), ["first", "second", "third"]);
+    // Save As has its own keys, and questions of its own.
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("taken.md");
+    fs::write(&taken, "theirs").unwrap();
+    let mut app = saving_to(&taken, start);
+    click(&mut app, "save ·", start, 2000);
+    click(&mut app, "Choose another name", start, 4000);
+    assert_eq!(app.editor().pending_save_path(), Some(taken.clone()));
+    click(&mut app, "save ·", start, 6000);
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs");
+    click(&mut app, "Replace   ", start, 8000);
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "mine");
+    tap(&mut app, KeyCode::F(4), start, 9000);
+    // Beside its keys, on the edge they are drawn on, nothing happens.
+    click(&mut app, "· esc", start, 9050);
+    click(&mut app, "─ tab", start, 9060);
+    assert!(app.editor().saving_as());
+    click(&mut app, "cancel", start, 9100);
+    assert!(!app.editor().saving_as());
+}
+
 /// Three unsaved tabs, and "Quit pica (all tabs)" asking about the first.
 fn quitting() -> Workspace {
     let mut app = Workspace::open(None).unwrap();
