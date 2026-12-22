@@ -321,3 +321,53 @@ fn the_wheel_moves_through_the_command_list_and_a_click_beside_it_closes_it() {
     assert!(app.choice.is_none());
     assert_eq!(app.editor().document.selection(), caret);
 }
+
+#[test]
+fn the_last_search_goes_along_to_every_other_tab() {
+    let selected = |app: &Workspace| app.editor().document.selection().range();
+    let mut app = with_text("one cat");
+    ctrl(&mut app, 't');
+    app.handle_event(Event::Paste("a cat or two cats".into()));
+    key(&mut app, KeyCode::Home, NONE);
+    ctrl(&mut app, 'f');
+    typed(&mut app, "cat");
+    key(&mut app, KeyCode::Esc, NONE);
+    key(&mut app, KeyCode::F(8), NONE);
+    assert_eq!(app.active, 0);
+    key(&mut app, KeyCode::Home, NONE);
+    key(&mut app, KeyCode::F(3), NONE);
+    assert_eq!(selected(&app), 4..7);
+    // Find offers it too, and it is replaced by the first letter typed.
+    key(&mut app, KeyCode::End, NONE);
+    ctrl(&mut app, 't');
+    app.handle_event(Event::Paste("dog cat".into()));
+    ctrl(&mut app, 'f');
+    assert_eq!(app.editor().document.selected_text(), "cat");
+    typed(&mut app, "dog");
+    assert_eq!(app.editor().document.selected_text(), "dog");
+    // Closing the tab hands it back as well.
+    key(&mut app, KeyCode::Esc, NONE);
+    app.close_active();
+    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.editor().last_query(), "dog");
+}
+
+#[test]
+fn a_line_that_is_no_number_is_said_plainly_and_not_in_red() {
+    let mut app = with_text("one\ntwo\n");
+    ctrl(&mut app, 'g');
+    typed(&mut app, "x");
+    key(&mut app, KeyCode::Enter, NONE);
+    assert!(draw(&mut app).contains("Enter a line, or line:column"));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let red = crate::theme::palette().warning;
+    let buffer = terminal.backend().buffer();
+    assert!(buffer.content().iter().all(|cell| cell.fg != red));
+    // Correcting it takes the remark away.
+    key(&mut app, KeyCode::Backspace, NONE);
+    typed(&mut app, "2");
+    assert!(!draw(&mut app).contains("Enter a line"));
+    key(&mut app, KeyCode::Enter, NONE);
+    assert_eq!(app.editor().document.selection().range(), 4..4);
+}

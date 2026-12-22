@@ -4,10 +4,11 @@ use crate::{
     projection::safe_text,
     theme::{self, document_style},
 };
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use pica::Document;
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear},
@@ -213,6 +214,50 @@ pub fn highlights(label: &str, query: &str) -> Vec<bool> {
     marks
 }
 
+/// The keys of a dialog, each with what it does.
+pub type Keys<'a> = &'a [(&'a str, &'a str)];
+
+/// Ends the action that Enter takes as well as its own letter: the answer
+/// that loses nothing. It is drawn as the chosen one.
+const ENTER: &str = " ⏎";
+
+/// What `key` answers at a question with these `keys`, as a lowercase
+/// letter. Only a plain press answers: never a repeat a terminal reports as
+/// one, nor a chord. Enter takes the answer that is marked for it.
+pub fn answer(key: &KeyEvent, keys: Keys) -> Option<char> {
+    if key.kind != KeyEventKind::Press {
+        return None;
+    }
+    let letter = |pair: &(&str, &str)| match key_code(pair.0) {
+        KeyCode::Char(c) => Some(c),
+        _ => None,
+    };
+    match key.code {
+        KeyCode::Enter if key.modifiers.is_empty() => {
+            keys.iter().find(|pair| pair.1.ends_with(ENTER))
+        }
+        KeyCode::Char(c) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+            keys.iter()
+                .find(|pair| letter(pair) == Some(c.to_ascii_lowercase()))
+        }
+        _ => None,
+    }
+    .and_then(letter)
+}
+
+/// The key a dialog names, as it is pressed.
+fn key_code(name: &str) -> KeyCode {
+    match name {
+        "Esc" => KeyCode::Esc,
+        "Tab" => KeyCode::Tab,
+        "⏎" => KeyCode::Enter,
+        _ => name
+            .chars()
+            .next()
+            .map_or(KeyCode::Null, |c| KeyCode::Char(c.to_ascii_lowercase())),
+    }
+}
+
 /// The smallest window any dialog is drawn in. A question needs more than
 /// this where its text or its keys wrap: see `question_fits`.
 pub fn dialog_fits(area: Rect) -> bool {
@@ -224,13 +269,27 @@ pub fn dialog_fits(area: Rect) -> bool {
 struct Question<'a> {
     rect: Rect,
     body_rows: u16,
-    key_rows: Vec<&'a [(&'a str, &'a str)]>,
+    key_rows: Vec<Keys<'a>>,
+}
+
+impl Question<'_> {
+    /// Where each row of keys is drawn: the last rows inside the frame.
+    fn key_areas(&self) -> impl Iterator<Item = (Rect, Keys<'_>)> {
+        let first = self.rect.bottom() - 1 - self.key_rows.len() as u16;
+        self.key_rows.iter().enumerate().map(move |(row, pairs)| {
+            let y = first + row as u16;
+            (
+                Rect::new(self.rect.x + 2, y, self.rect.width - 4, 1),
+                *pairs,
+            )
+        })
+    }
 }
 
 fn question<'a>(
     area: Rect,
     body: &[Line],
-    keys_row: &'a [(&'a str, &'a str)],
+    keys_row: Keys<'a>,
     max_width: u16,
 ) -> Option<Question<'a>> {
     if !dialog_fits(area) {
@@ -261,7 +320,7 @@ fn question<'a>(
 /// wraps, and every key. `dialog` draws by the same rule, and a handler
 /// that takes an answer before the next draw asks it too, so a choice that
 /// is not on screen, or whose alternatives are not, is never accepted.
-pub fn question_fits(area: Rect, body: &[Line], keys_row: &[(&str, &str)], max_width: u16) -> bool {
+pub fn question_fits(area: Rect, body: &[Line], keys_row: Keys, max_width: u16) -> bool {
     question(area, body, keys_row, max_width).is_some()
 }
 
@@ -284,10 +343,7 @@ fn wrapped_rows(body: &[Line], width: u16) -> u16 {
 
 /// The keys in as many rows of `width` cells as they need, each row as
 /// `keys` draws it. `None` when a key is too wide for a row of its own.
-fn key_rows<'a>(
-    pairs: &'a [(&'a str, &'a str)],
-    width: usize,
-) -> Option<Vec<&'a [(&'a str, &'a str)]>> {
+fn key_rows<'a>(pairs: Keys<'a>, width: usize) -> Option<Vec<Keys<'a>>> {
     let mut rows = Vec::new();
     let (mut start, mut used) = (0, 0);
     for (index, (key, action)) in pairs.iter().enumerate() {
@@ -325,7 +381,7 @@ pub fn dialog(
     frame: &mut Frame,
     title: &str,
     body: &[Line],
-    keys_row: &[(&str, &str)],
+    keys_row: Keys,
     max_width: u16,
 ) -> bool {
     let Some(shape) = question(frame.area(), body, keys_row, max_width) else {
@@ -339,15 +395,24 @@ pub fn dialog(
             .style(surface()),
         Rect::new(inner.x + 1, inner.y + 1, inner.width - 2, shape.body_rows),
     );
-    let first = inner.bottom() - shape.key_rows.len() as u16;
-    for (row, pairs) in shape.key_rows.iter().enumerate() {
-        keys(
-            frame,
-            Rect::new(inner.x + 1, first + row as u16, inner.width - 2, 1),
-            pairs,
-        );
+    for (row, pairs) in shape.key_areas() {
+        keys(frame, row, pairs);
     }
     true
+}
+
+/// The key that a click at `at` stands for, when it is on one of the answers
+/// of a question drawn in `area`.
+pub fn answer_at(
+    area: Rect,
+    body: &[Line],
+    keys_row: Keys,
+    max_width: u16,
+    at: Position,
+) -> Option<KeyCode> {
+    question(area, body, keys_row, max_width)?
+        .key_areas()
+        .find_map(|(row, pairs)| key_at(row, pairs, at))
 }
 
 /// The frame and keys of a centered dialog whose body takes `rows` rows at
@@ -357,7 +422,7 @@ pub fn dialog_frame(
     frame: &mut Frame,
     title: &str,
     rows: impl FnOnce(usize) -> u16,
-    keys_row: &[(&str, &str)],
+    keys_row: Keys,
     max_width: u16,
 ) -> Option<Rect> {
     let area = frame.area();
@@ -396,20 +461,47 @@ fn key_width(key: &str, action: &str) -> usize {
     UnicodeWidthStr::width(key) + 1 + UnicodeWidthStr::width(action)
 }
 
-/// Keys in the accent color, each followed by its action, for dialogs.
-pub fn keys(frame: &mut Frame, row: Rect, pairs: &[(&str, &str)]) {
+/// The keys that fit in `row` and the cells each takes with its action.
+fn key_cells<'a>(row: Rect, pairs: Keys<'a>) -> impl Iterator<Item = (Rect, &'a str, &'a str)> {
     let mut x = row.x;
-    for (key, action) in pairs {
-        let needed = key_width(key, action);
-        if usize::from(row.right().saturating_sub(x)) < needed {
-            break;
+    pairs.iter().map_while(move |(key, action)| {
+        let needed = key_width(key, action) as u16;
+        if row.right().saturating_sub(x) < needed {
+            return None;
         }
-        let style = theme::accent().add_modifier(Modifier::BOLD);
+        let cells = Rect::new(x, row.y, needed, 1);
+        x += needed + KEY_GAP as u16;
+        Some((cells, *key, *action))
+    })
+}
+
+/// The key drawn at `at` in a row of them.
+pub fn key_at(row: Rect, pairs: Keys, at: Position) -> Option<KeyCode> {
+    key_cells(row, pairs)
+        .find(|(cells, ..)| cells.contains(at))
+        .map(|(_, key, _)| key_code(key))
+}
+
+/// Keys in the accent color, each followed by its action, for dialogs. The
+/// one Enter takes stands out as the chosen row of a list does.
+pub fn keys(frame: &mut Frame, row: Rect, pairs: Keys) {
+    for (cells, key, action) in key_cells(row, pairs) {
         let buffer = frame.buffer_mut();
-        buffer.set_string(x, row.y, *key, style);
-        let after = x + UnicodeWidthStr::width(*key) as u16 + 1;
-        buffer.set_string(after, row.y, *action, surface());
-        x += (needed + KEY_GAP) as u16;
+        let base = if action.ends_with(ENTER) {
+            let base = theme::row(surface());
+            // One more cell on either side, inside the frame and the gaps.
+            let button = Rect::new(cells.x - 1, cells.y, cells.width + 2, 1);
+            buffer.set_style(button, base);
+            base.add_modifier(Modifier::BOLD)
+        } else {
+            surface()
+        };
+        let accent = base
+            .fg(theme::palette().accent)
+            .add_modifier(Modifier::BOLD);
+        buffer.set_string(cells.x, cells.y, key, accent);
+        let after = cells.x + UnicodeWidthStr::width(key) as u16 + 1;
+        buffer.set_string(after, cells.y, action, base);
     }
 }
 
