@@ -83,23 +83,6 @@ impl IconSet {
             (Self::Nerd, true) => "\u{f0c52}",
         }
     }
-    /// Level markers hang in the margin beside heading bands. Plain bars
-    /// thin with depth, so hierarchy reads even without color.
-    pub fn heading(self, level: usize) -> &'static str {
-        const NERD: [&str; 6] = [
-            "\u{f0ca1}",
-            "\u{f0ca3}",
-            "\u{f0ca5}",
-            "\u{f0ca7}",
-            "\u{f0ca9}",
-            "\u{f0cab}",
-        ];
-        const PLAIN: [&str; 6] = ["▌", "▍", "▎", "▏", "▏", "▏"];
-        match self {
-            Self::Plain => PLAIN[level.clamp(1, 6) - 1],
-            Self::Nerd => NERD[level.clamp(1, 6) - 1],
-        }
-    }
     /// Note, tip, important, warning, caution.
     pub fn callout(self, kind: usize) -> &'static str {
         const NERD: [&str; 5] = [
@@ -161,7 +144,6 @@ mod tests {
     fn every_symbol_occupies_one_cell() {
         for icons in [IconSet::Plain, IconSet::Nerd] {
             let mut symbols = vec![icons.task(false), icons.task(true), icons.image()];
-            symbols.extend((1..=6).map(|level| icons.heading(level)));
             symbols.extend((0..5).map(|kind| icons.callout(kind)));
             for symbol in symbols.into_iter().filter(|s| !s.is_empty()) {
                 assert_eq!(symbol.chars().count(), 1, "{symbol:?}");

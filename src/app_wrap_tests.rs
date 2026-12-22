@@ -70,7 +70,7 @@ fn unwrapped_views_keep_each_line_on_one_row_and_mark_what_is_cut_off() {
     assert_eq!(shown(&buffer, &app, 2).trim_end(), "fn tail() {}");
     assert_eq!(shown(&buffer, &app, 3).trim_end(), "    last");
     for row in 0..4 {
-        assert_eq!(gutter(&buffer, &app, row), format!("   {} ", row + 1));
+        assert_eq!(gutter(&buffer, &app, row), format!("  {}  ", row + 1));
     }
     // A line that fits exactly needs no mark: nothing of it is hidden.
     let exact = "x".repeat(width);
@@ -452,7 +452,7 @@ fn markdown_source_unwraps_while_the_live_view_keeps_wrapping() {
     assert_eq!(app.side, prose.len() + 1 - width);
     assert_eq!(cursor.0, app.viewport.right() - 1);
     assert_eq!(shown(&buffer, &app, 2).trim_end(), &prose[app.side..]);
-    assert_eq!(gutter(&buffer, &app, 2), "   3‹");
+    assert_eq!(gutter(&buffer, &app, 2), "  3 ‹");
     // Back in the live view nothing is scrolled.
     press(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
     let (buffer, _) = frame(&mut app, 50, 20);
@@ -492,12 +492,20 @@ fn wide_text_and_tabs_scroll_sideways_without_half_glyphs() {
             if glyph.column < app.side {
                 for cell in 0..end {
                     let symbol = buffer[(app.viewport.x + cell as u16, app.viewport.y)].symbol();
-                    assert_eq!(symbol, " ", "step {step}: half of {:?}", glyph.text);
+                    let mark = cell == 0 && symbol == "‹";
+                    assert!(
+                        symbol == " " || mark,
+                        "step {step}: half of {:?}",
+                        glyph.text
+                    );
                 }
                 continue;
             }
             let cell = glyph.column - app.side;
             let last = cut && end >= width;
+            // With no line numbers, the mark for text hidden on the left
+            // stands in the first cell, over whatever begins there.
+            let first = app.side > 0 && cell == 0;
             let symbol = buffer[(app.viewport.x + cell as u16, app.viewport.y)].symbol();
             // A tab is drawn as the blank cells it spans.
             let text = if glyph.text.trim().is_empty() {
@@ -508,6 +516,8 @@ fn wide_text_and_tabs_scroll_sideways_without_half_glyphs() {
             if end > width || last {
                 // Cut by the right edge, or under the mark: not drawn.
                 assert!(symbol == " " || symbol == "›", "step {step}: {symbol:?}");
+            } else if first {
+                assert_eq!(symbol, "‹", "step {step}");
             } else {
                 assert_eq!(symbol, text, "step {step}, cell {cell}");
             }
@@ -585,15 +595,15 @@ fn snapshots_render_unwrapped_views_as_the_terminal_shows_them() {
     let start = LONG.find(line).unwrap();
     let screen = crate::simulation::snapshot(&mut app, 40, 8).unwrap();
     let rows: Vec<&str> = screen.lines().collect();
-    assert_eq!(rows[1], "   1 fn short() {}");
-    assert_eq!(rows[2], format!("   2 {}›", &line[..33]));
-    assert_eq!(rows[3], "   3 fn tail() {}");
+    assert_eq!(rows[1], "  1  fn short() {}");
+    assert_eq!(rows[2], format!("  2  {}›", &line[..33]));
+    assert_eq!(rows[3], "  3  fn tail() {}");
     assert!(screen.contains("visual row: 1 · column: 1"), "{screen}");
     app.document.set_caret(start + line.len()).unwrap();
     let screen = crate::simulation::snapshot(&mut app, 40, 8).unwrap();
     let rows: Vec<&str> = screen.lines().collect();
-    assert_eq!(rows[1], "   1‹");
-    assert_eq!(rows[2], format!("   2‹{}", &line[line.len() + 1 - 34..]));
+    assert_eq!(rows[1], "  1 ‹");
+    assert_eq!(rows[2], format!("  2 ‹{}", &line[line.len() + 1 - 34..]));
     // The caret's cell in the layout, as before: its line and its column.
     assert!(
         screen.contains(&format!("visual row: 2 · column: {}", line.len() + 1)),

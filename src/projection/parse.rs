@@ -44,7 +44,6 @@ pub(super) struct Surface {
 #[derive(Clone, Debug)]
 pub(super) struct Heading {
     pub range: Range<usize>,
-    pub level: usize,
     /// A setext underline, without the line ending.
     pub underline: Option<Range<usize>>,
 }
@@ -337,12 +336,11 @@ impl Parsed {
                 *content = (*content).max(range.end);
             }
             match event {
-                Event::Start(Tag::Heading { level, .. }) => {
-                    let level = level as usize;
+                Event::Start(Tag::Heading { .. }) => {
                     self.styles.push((
                         range.clone(),
                         Style::default()
-                            .fg(colors.headings[level - 1])
+                            .fg(colors.heading)
                             .add_modifier(Modifier::BOLD),
                     ));
                     let lead = raw.len() - raw.trim_start_matches(' ').len();
@@ -361,11 +359,7 @@ impl Parsed {
                     if let Some(line) = &underline {
                         self.syntax(line.clone(), muted);
                     }
-                    self.headings.push(Heading {
-                        range,
-                        level,
-                        underline,
-                    });
+                    self.headings.push(Heading { range, underline });
                 }
                 Event::Start(Tag::Strong) => {
                     self.styles
@@ -607,7 +601,7 @@ impl Parsed {
                     let cell = range.start + lead..range.start + lead + raw.trim().len();
                     let style = if in_head {
                         Style::default()
-                            .fg(colors.headings[0])
+                            .fg(colors.muted)
                             .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(colors.foreground)
@@ -986,7 +980,7 @@ fn token_style(token: Token, colors: &Palette) -> Style {
         Token::Property => (ink.property, Modifier::empty()),
         Token::Tag => (ink.tag, Modifier::empty()),
         Token::Variable => (ink.variable, Modifier::empty()),
-        Token::Heading => (colors.headings[0], Modifier::BOLD),
+        Token::Heading => (colors.heading, Modifier::BOLD),
         Token::Inserted => (ink.inserted, Modifier::empty()),
         Token::Deleted => (ink.deleted, Modifier::empty()),
     };
