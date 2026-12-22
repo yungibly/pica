@@ -120,6 +120,13 @@ impl Text {
         Some((file, &file.lines[*hit]))
     }
 
+    /// The row of the hit in a file that is nearest to a line.
+    pub fn find(&self, path: &Path, line: usize) -> Option<usize> {
+        let far = |row: &usize| self.hit(*row).map(|(_, hit)| hit.line.abs_diff(line));
+        let here = |row: &usize| self.hit(*row).is_some_and(|(file, _)| *file.path == *path);
+        (0..self.rows.len()).filter(here).min_by_key(far)
+    }
+
     /// The hit row nearest to `row`, looking down first, or up first.
     pub fn nearest(&self, row: usize, down: bool) -> usize {
         let last = self.rows.len().saturating_sub(1);

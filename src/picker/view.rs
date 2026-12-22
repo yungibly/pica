@@ -98,11 +98,12 @@ impl Picker {
         }
         self.places.list = list;
         self.draw_list(frame, list);
-        let note = self
-            .note
-            .as_deref()
-            .or(news)
-            .filter(|note| !note.is_empty());
+        let problem = self
+            .folder
+            .as_ref()
+            .and_then(|open| open.problem.as_deref());
+        let note = self.note.as_deref().or(problem).or(news);
+        let note = note.filter(|note| !note.is_empty());
         if tall || note.is_some() {
             let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
             let room = usize::from(area.width);

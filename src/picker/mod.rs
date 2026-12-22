@@ -72,8 +72,9 @@ pub struct Memory {
     pub history: History,
     /// The last whole list, to show while a new one is made.
     known: Option<Listing>,
-    /// The last text looked for.
+    /// The last text looked for, and the hit last chosen, a file and a line.
     text: String,
+    hit: Option<(PathBuf, usize)>,
 }
 
 impl Memory {
@@ -88,6 +89,8 @@ impl Memory {
     pub fn keep(&mut self, picker: Picker) {
         if picker.mode == Mode::Text && !picker.query.text().is_empty() {
             self.text = picker.query.text().to_owned();
+            let hit = picker.text.hit(picker.selected);
+            self.hit = hit.map(|(file, hit)| (file.path.to_path_buf(), hit.line));
         }
         self.known = Some(picker.listing).filter(Listing::complete);
     }
@@ -128,7 +131,10 @@ pub struct Picker {
     /// Whether the user chose the selected row, so it stays selected when
     /// the list changes around it.
     chosen: bool,
-    /// When Enter was pressed with nothing listed yet.
+    /// The hit to go back to once it is found again.
+    resume: Option<(PathBuf, usize)>,
+    opened: Instant,
+    /// When Enter was pressed, if it was too early to tell what it opens.
     entered: Option<Instant>,
     preview: Preview,
     note: Option<String>,
@@ -190,12 +196,17 @@ impl Picker {
             selected: 0,
             top: 0,
             chosen: false,
+            resume: None,
+            opened: Instant::now(),
             entered: None,
             preview: Preview::new(),
             note: None,
             places: Places::default(),
         };
         picker.search();
+        if picker.query.text() == memory.text {
+            picker.resume = memory.hit.take();
+        }
         picker
     }
 
@@ -207,6 +218,7 @@ impl Picker {
     /// The query changed: find what it means now.
     fn search(&mut self) {
         self.entered = None;
+        self.resume = None;
         self.chosen = false;
         let text = self.query.text().to_owned();
         if self.mode == Mode::Text {
@@ -314,6 +326,7 @@ impl Picker {
             Mode::Text => self.text.nearest(row, down),
         };
         self.chosen = true;
+        self.resume = None;
         self.look();
     }
 
@@ -337,12 +350,27 @@ impl Picker {
         match (&self.folder, self.mode) {
             (_, Mode::Text) => !self.text.busy(),
             (Some(folder), _) => folder.complete(),
-            (None, _) => self.listing.complete(),
+            (None, _) => self.listing.complete() && self.newer.is_none(),
         }
     }
 
-    /// Enter: open the selected file, or go into the selected folder.
+    /// Enter: open what is selected. Right after the picker opened, the file
+    /// that was meant may not be listed yet, so wait a moment for that.
     fn enter(&mut self) -> Action {
+        let early = self.mode == Mode::Files
+            && self.folder.is_none()
+            && !self.chosen
+            && !self.listing.complete()
+            && self.opened.elapsed() < 4 * SETTLE;
+        if early {
+            self.entered = Some(Instant::now());
+            return Action::None;
+        }
+        self.open_selected()
+    }
+
+    /// Open the selected file, or go into the selected folder.
+    fn open_selected(&mut self) -> Action {
         self.entered = None;
         let spot = |position: Option<(usize, usize)>| {
             position.map_or(Spot::Start, |(line, column)| Spot::At(line, column))
@@ -580,7 +608,6 @@ impl Picker {
         if let Some(folder) = &mut self.folder
             && folder.tick()
         {
-            self.note = folder.problem.clone();
             news = true;
             self.refresh();
         }
@@ -592,6 +619,13 @@ impl Picker {
             if found {
                 news = true;
                 self.selected = self.text.nearest(self.selected, true);
+                if let Some((path, line)) = &self.resume
+                    && !self.text.stale()
+                    && let Some(row) = self.text.find(path, *line)
+                {
+                    self.selected = row;
+                    self.resume = None;
+                }
                 self.look();
             }
         }
@@ -631,7 +665,7 @@ impl Picker {
             Mode::Files => !self.found.is_empty() && since.elapsed() >= SETTLE,
         };
         if ready || self.complete() {
-            return self.enter();
+            return self.open_selected();
         }
         Action::None
     }

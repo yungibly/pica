@@ -244,6 +244,15 @@ fn text_mode_groups_hits_by_file_and_enter_opens_at_the_match() {
     bench.ask("nowhere at all");
     assert_eq!(bench.screen(80, 12)[2], "  Nothing found");
 
+    // Opened again, the search is where it was left.
+    bench.ask("osc 52");
+    bench.key(KeyCode::Down);
+    memory.keep(bench.picker);
+    let mut bench = open(&dir, Mode::Text, &mut memory);
+    let screen = bench.screen(80, 12);
+    assert!(screen[0].starts_with("› osc 52"), "{screen:?}");
+    assert!(screen[6].starts_with("▌     1  // Copies"), "{screen:?}");
+
     // Tab goes back to files and keeps the query; the next search for text
     // begins with the last one, selected.
     bench.ask("app");
@@ -288,7 +297,8 @@ fn a_query_that_is_a_path_lists_that_folder() {
     bench.ask(whole.to_str().unwrap());
     assert_eq!(opened(bench.key(KeyCode::Enter)).0, whole);
     // What is not there is said, and nothing opens.
-    bench.ask("./nothing/x");
+    bench.ask("./nothing/");
+    bench.type_text("x");
     let screen = bench.screen(80, 24);
     assert!(
         screen[23].to_lowercase().contains("no such file"),
@@ -325,6 +335,14 @@ fn enter_pressed_before_the_files_are_here_opens_the_right_one_when_they_are() {
         }
     };
     assert_eq!(opened(action).0, path);
+    // So does Enter while the project is still being listed.
+    let mut bench = open(&dir, Mode::Files, &mut Memory::default());
+    bench.picker.listing = Listing::start(root(&dir), Default::default());
+    bench.picker.query.insert("app");
+    bench.picker.search();
+    assert!(matches!(bench.key(KeyCode::Enter), Action::None));
+    bench.picker.settle();
+    assert_eq!(opened(bench.picker.due()).0, path);
     // Any other key takes it back.
     bench.ask("x");
     paste(&mut bench);
