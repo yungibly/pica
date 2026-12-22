@@ -204,6 +204,7 @@ impl Workspace {
         match &self.files.picker {
             Some(picker) if picker.busy() => Duration::from_millis(10),
             None if self.awaits_kept() => Duration::from_millis(10),
+            _ if self.tabs.iter().any(|tab| tab.editor.is_saving()) => Duration::from_millis(10),
             _ => Duration::from_millis(200),
         }
     }

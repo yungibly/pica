@@ -11,15 +11,28 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::mpsc::Receiver,
+    sync::{Arc, mpsc::Receiver},
     time::{Duration, Instant},
 };
 
-#[derive(PartialEq, Eq)]
+/// How long a closed window waits for the last saves. The copies of unsaved
+/// edits still have to follow.
+const LAST_SAVES: Duration = Duration::from_secs(4);
+
+/// What a copy holds.
 struct Stamp {
     revision: u64,
     path: Option<PathBuf>,
     live: bool,
+    /// What was on disk then.
+    disk: Option<Arc<[u8]>>,
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, other: &Self) -> bool {
+        (self.revision, &self.path, self.live) == (other.revision, &other.path, other.live)
+            && self.same_disk(other.disk.as_ref())
+    }
 }
 
 impl Stamp {
@@ -28,6 +41,15 @@ impl Stamp {
             revision: tab.editor.document.revision(),
             path: tab.editor.path().map(Path::to_owned),
             live: tab.editor.live,
+            disk: tab.editor.disk_text().cloned(),
+        }
+    }
+
+    /// Whether the file has been neither saved nor read again since.
+    fn same_disk(&self, disk: Option<&Arc<[u8]>>) -> bool {
+        match (&self.disk, disk) {
+            (Some(then), Some(now)) => Arc::ptr_eq(then, now),
+            (then, now) => then.is_none() && now.is_none(),
         }
     }
 }
@@ -276,14 +298,21 @@ impl Workspace {
         // An outline change that typing held back waits for a pause, and a
         // message leaves once it has had its time.
         let idle = self.editor_mut().expire_message() | (self.sidebar.held && !self.typing());
+        let idle = self.tabs.iter_mut().fold(idle, |idle, tab| {
+            tab.editor.take_saved(Duration::ZERO) | idle
+        });
         // A file may have been opened with no event, by work in the background,
         // and what was kept for it may have been found since.
         let idle = self.tick_picker() | self.offer_kept() | idle;
-        if self.last_tick.elapsed() < Duration::from_secs(1) {
+        let due = self.last_tick.elapsed() >= Duration::from_secs(1);
+        if !due && !self.has_overtaken_copies() {
             return idle;
         }
-        self.last_tick = Instant::now();
-        let mut changed = self.editor_mut().check_external_change() || idle;
+        let mut changed = idle;
+        if due {
+            self.last_tick = Instant::now();
+            changed |= self.editor_mut().check_external_change();
+        }
         let Some(mut state) = self.persistence.take() else {
             return changed;
         };
@@ -322,6 +351,19 @@ impl Workspace {
         changed
     }
 
+    /// Whether a file was saved since a copy of its tab was made. After a crash
+    /// the copy would look like edits that are still to be saved, so it cannot
+    /// wait for its turn.
+    fn has_overtaken_copies(&self) -> bool {
+        let Some(state) = &self.persistence else {
+            return false;
+        };
+        self.tabs.iter().any(|tab| {
+            let copy = state.copies.get(&tab.number).and_then(Option::as_ref);
+            copy.is_some_and(|copy| !copy.same_disk(tab.editor.disk_text()))
+        })
+    }
+
     /// The user quit: every text was saved or discarded, so no copy stays.
     pub fn finish_state(&mut self) -> io::Result<()> {
         match self
@@ -339,6 +381,14 @@ impl Workspace {
     /// was never given a file goes, as it does on quitting, and so do edits
     /// the user had just chosen to discard on the way out.
     pub fn close_window(&mut self) -> io::Result<()> {
+        // A save that is almost there makes a copy unnecessary.
+        let end = Instant::now() + LAST_SAVES;
+        for tab in &mut self.tabs {
+            while tab.editor.is_saving() && Instant::now() < end {
+                tab.editor
+                    .take_saved(end.saturating_duration_since(Instant::now()));
+            }
+        }
         let Some(keeper) = self
             .persistence
             .as_mut()

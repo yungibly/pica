@@ -338,6 +338,8 @@ pub struct App {
     settle: std::time::Duration,
     /// The Save As dialog, while `Overlay::SaveAs` is open.
     save_as: save_as::SaveAs,
+    /// A save the disk is still busy with.
+    saving: Option<saving::Saving>,
 }
 
 impl App {
@@ -421,6 +423,10 @@ impl App {
     /// disk's text and would drop them. Typing groups are left alone either
     /// way. Returns whether to redraw.
     pub(crate) fn check_external_change(&mut self) -> bool {
+        // The change could be pica's own, on its way.
+        if self.saving.is_some() {
+            return false;
+        }
         let Some(file) = &mut self.file else {
             return false;
         };
@@ -456,6 +462,7 @@ impl App {
     }
 
     pub(crate) fn request_reload(&mut self) {
+        self.finish_saving();
         self.document.break_undo_group();
         if self.has_modal() {
             return;
@@ -862,6 +869,7 @@ impl App {
             guides: false,
             unloadable: None,
             settle: SETTLE,
+            saving: None,
             save_as: save_as::SaveAs::default(),
         };
         app.refresh_mode();
@@ -1618,7 +1626,7 @@ impl App {
                     if shift {
                         self.start_save_as(false);
                     } else {
-                        self.save(false);
+                        self.save_beside_typing();
                     }
                 }
                 KeyCode::Char('r') => {
@@ -2448,7 +2456,7 @@ impl App {
             if shift {
                 self.start_save_as(false);
             } else {
-                self.save(false);
+                self.save_beside_typing();
             }
             return;
         }
@@ -2629,26 +2637,6 @@ impl App {
                 .unwrap()
                 .set_selection(Selection { anchor, head });
             self.field_drag = Some(FieldDrag { map, anchor });
-        }
-    }
-
-    fn save(&mut self, quit_after: bool) {
-        if let Some(file) = &mut self.file {
-            match file.save(self.document.text()) {
-                Ok(()) => self.saved(None, quit_after),
-                Err(error) => {
-                    // Whatever stopped the save, the text is still here and
-                    // Save as can put it somewhere.
-                    self.problem(format!(
-                        "Not saved · {}{}",
-                        crate::file_io::explain(&error),
-                        self.next_step("save as")
-                    ));
-                    self.close_dialog();
-                }
-            }
-        } else {
-            self.start_save_as(quit_after);
         }
     }
 
@@ -3918,6 +3906,8 @@ mod messages;
 use messages::MessageOrigin;
 #[path = "app_save_as.rs"]
 mod save_as;
+#[path = "app_saving.rs"]
+mod saving;
 
 #[path = "app_status.rs"]
 mod status;

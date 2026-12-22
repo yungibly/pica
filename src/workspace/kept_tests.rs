@@ -644,6 +644,34 @@ fn saving_and_undoing_drop_the_copy_and_a_cancelled_quit_keeps_them_all() {
     assert_eq!(app.editor().document.text(), "unsaved disk\n");
 }
 
+/// A crash right after a save must not bring up edits from before it.
+#[test]
+fn a_save_overtakes_the_copy_at_once() {
+    for typed_since in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        fs::write(&file, "disk\n").unwrap();
+        let mut app = start(dir.path(), &[&file]);
+        app.editor_mut().document.insert("mine ");
+        checkpoint(&mut app);
+        assert_eq!(records(dir.path()).len(), 1);
+        app.last_tick = Instant::now() + Duration::from_secs(60);
+        app.editor_mut().save_for_workspace();
+        if typed_since {
+            app.editor_mut().document.insert("more ");
+        }
+        app.tick();
+        assert_eq!(records(dir.path()).len(), usize::from(typed_since));
+        drop(app);
+        let mut app = start(dir.path(), &[&file]);
+        assert_eq!(app.offer.is_some(), typed_since);
+        if typed_since {
+            let screen = screen(&mut app);
+            assert!(!screen.contains("has changed since"), "{screen}");
+        }
+    }
+}
+
 #[test]
 fn emptied_files_and_odd_names_are_kept_like_any_other() {
     let dir = tempfile::tempdir().unwrap();

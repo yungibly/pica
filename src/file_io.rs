@@ -57,6 +57,7 @@ impl Fingerprint {
     }
 }
 
+#[derive(Clone)]
 pub struct FileState {
     /// The path as opened, which names the document. A symbolic link stays a
     /// link: saves replace the file it pointed to when it was opened.

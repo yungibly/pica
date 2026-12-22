@@ -393,6 +393,14 @@ impl Workspace {
     }
 
     fn request(&mut self, intent: Intent) {
+        // Whether there is anything to ask about depends on it.
+        if intent == Intent::Close {
+            self.editor_mut().finish_saving();
+        } else {
+            for tab in &mut self.tabs {
+                tab.editor.finish_saving();
+            }
+        }
         // Esc at the question goes back to Find, but not to Save As.
         if self.editor().saving_as() {
             self.editor_mut().deactivate();
