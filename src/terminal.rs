@@ -206,7 +206,7 @@ fn edit(
         // With `use-dev-tty`, a closed terminal ends this wait. Crossterm's
         // default reader would try to read it forever. A wait of zero reads
         // nothing at all, and `patience` never asks for one.
-        let patience = colors.patience(Duration::from_millis(200), Instant::now());
+        let patience = colors.patience(app.patience(), Instant::now());
         let events = if event::poll(patience)? {
             colors.take(event::read()?, Instant::now())
         } else {

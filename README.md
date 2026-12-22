@@ -21,12 +21,18 @@ It opens however you launch it, takes your terminal's own colors and cursor, and
 pica notes.md todo.md      # one tab each; the first is active
 pica +120 src/main.rs      # open at line 120 (also: src/main.rs +120, +120:5)
 pica src/main.rs:120:5     # line and column, when no file has that name
-pica ~/projects            # browse a folder
+pica ~/projects            # choose a file in that folder
 git log | pica             # read piped input into an unsaved buffer
 pica -                     # read standard input explicitly
 ```
 
-With no arguments, `pica` opens an untitled Markdown buffer. A missing file opens empty and is created when you save. `pica` works as `$EDITOR` and `$VISUAL`.
+With no arguments, `pica` opens the picker over a blank page: choose a file, or press Esc and write. A missing file opens empty and is created when you save. `pica` works as `$EDITOR` and `$VISUAL`.
+
+## Finding files and text
+
+**Ctrl+P** lists every file of the project, at any depth. What just changed is on top, with how long ago, and then what you open most. A few letters are enough, in order and not even all correct: `clp` finds `src/clipboard.rs`, `work/pers` finds `src/workspace/persistence.rs`, and `app.rs:120` opens it at that line. A query that starts with `/`, `~`, `./` or `../` lists that folder instead.
+
+**Ctrl+Shift+F**, or Tab in the picker, finds text in all those files as you type. A preview beside the list shows the file, or the match in its place. The project is the Git repository you are in, or else the folder; ignored files are left out, and no other program needs to be installed. To start on a blank page instead, press Ctrl+E and choose **Start with the picker or a blank page**. [More on the picker](docs/keys.md#the-picker).
 
 ## Keys
 
@@ -35,7 +41,7 @@ The keys are the ones other apps use, and in terminals that pass it on, Cmd work
 | Key | Action | Key | Action |
 | --- | --- | --- | --- |
 | Ctrl+S | Save | Ctrl+F | Find (F3 / Shift+F3: next / previous) |
-| Ctrl+P | Open a file; type to filter | Ctrl+R / Alt+C in Find | Replace / match case |
+| Ctrl+P | Go to a file; Tab there finds text | Ctrl+R / Alt+C in Find | Replace / match case |
 | Ctrl+N | New tab | Ctrl+G | Go to line |
 | Alt+, / Alt+. | Previous / next tab | Ctrl+K | Cut line; repeat to collect more |
 | Ctrl+W / Ctrl+Q | Close tab / quit | Ctrl+D | Duplicate line or selection |
@@ -64,7 +70,7 @@ The default **Terminal** theme uses your terminal's own background, foreground, 
 
 A lone document is just the text and one dim line below it, with the file's name, a dot while it has unsaved changes, and where the caret is. Line endings other than LF, or a byte order mark, are named there too. Tabs appear when a second document opens, or above the text when the outline is showing. Indent guides for code are off until you choose them from Ctrl+E. **Nerd Font icons** are on by default in Ghostty, Kitty, and WezTerm outside tmux, and off elsewhere. Toggle them from Ctrl+E, or launch with `--icons nerd` or `--icons plain`.
 
-Theme, icon, outline, guide, indentation, tab width, Find, word wrap, and view choices are saved to `$XDG_CONFIG_HOME/pica/settings.conf` (by default `~/.config/pica/settings.conf`). `--no-state` disables preferences and recovery.
+Theme, icon, outline, guide, indentation, tab width, Find, word wrap, start, and view choices are saved to `$XDG_CONFIG_HOME/pica/settings.conf` (by default `~/.config/pica/settings.conf`). The last 500 files you opened are noted in `$XDG_STATE_HOME/pica`, so the picker can offer them first. `--no-state` disables preferences, recovery, and that list.
 
 ## Files and safety
 

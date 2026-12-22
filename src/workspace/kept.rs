@@ -46,7 +46,7 @@ impl Workspace {
     /// whether there is something new to draw.
     pub(super) fn offer_kept(&mut self) -> bool {
         if self.offer.is_some()
-            || self.browser.is_some()
+            || self.files.picker.is_some()
             || self.palette.is_some()
             || self.choice.is_some()
             || self.pending.is_some()

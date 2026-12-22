@@ -346,14 +346,14 @@ fn links_to_local_files_open_tabs_and_fragments_find_headings() {
     let status_row = status(&mut app);
     assert!(status_row.contains("Could not open it · "), "{status_row}");
     assert_eq!((app.tabs.len(), app.active), (3, 0));
-    // A folder opens the file browser there.
+    // A folder opens the picker there.
     caret(&mut app, "[folder]", 2);
     follow(&mut app);
-    assert!(app.browser.is_some());
+    assert!(app.files.picker.is_some());
     let listing = crate::simulation::snapshot(&mut app, 100, 24).unwrap();
     assert!(listing.contains("inner.md"), "{listing}");
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(app.browser.is_none());
+    assert!(app.files.picker.is_none());
 
     assert_eq!(
         opened(),

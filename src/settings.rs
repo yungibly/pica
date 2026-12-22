@@ -208,6 +208,15 @@ impl Settings {
     pub fn save_find_match_case(&mut self, on: bool) -> io::Result<()> {
         self.save("find-case", if on { "match" } else { "ignore" })
     }
+    /// Whether `pica` on its own opens the picker; unless `start = blank`.
+    pub fn starts_with_picker(&self) -> bool {
+        self.values
+            .get("start")
+            .is_none_or(|value| value != "blank")
+    }
+    pub fn save_starts_with_picker(&mut self, on: bool) -> io::Result<()> {
+        self.save("start", if on { "picker" } else { "blank" })
+    }
     pub fn icons(&self) -> Option<IconSet> {
         self.values
             .get("icons")

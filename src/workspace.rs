@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod answer_tests;
 mod bindings;
+mod files;
 mod kept;
 #[cfg(test)]
 mod kept_tests;
@@ -22,13 +23,7 @@ mod tabs;
 use crate::recovery::Candidate;
 use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
-use crate::{
-    app::App,
-    browser::{Action as BrowserAction, Browser},
-    clipboard::Clipboard,
-    keys,
-    projection::safe_text,
-};
+use crate::{app::App, clipboard::Clipboard, keys, projection::safe_text};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -190,7 +185,7 @@ pub struct Workspace {
     next_number: usize,
     clipboard: Clipboard,
     pending: Option<Pending>,
-    browser: Option<Browser>,
+    files: files::Files,
     tab_hits: Vec<(Rect, tabs::Target)>,
     sidebar: Sidebar,
     palette: Option<Palette>,
@@ -232,7 +227,7 @@ impl Workspace {
             next_number: 2,
             clipboard: Clipboard::internal(),
             pending: None,
-            browser: None,
+            files: files::Files::default(),
             tab_hits: vec![],
             sidebar: Sidebar::default(),
             palette: None,
@@ -265,8 +260,8 @@ impl Workspace {
     }
 
     /// Open command-line arguments in order, the first one active. Files at
-    /// the same path share one tab; a folder opens the browser there; piped
-    /// text becomes an unsaved buffer. Positions are 1-based line and column.
+    /// the same path share one tab; a folder is where the picker will look;
+    /// piped text becomes an unsaved buffer. Positions are 1-based line and column.
     pub fn launch(items: Vec<Launch>) -> io::Result<Self> {
         let mut workspace = Self::open(None)?;
         workspace.tabs.clear();
@@ -320,7 +315,7 @@ impl Workspace {
             workspace.next_number += 1;
         }
         if let Some(directory) = directory {
-            workspace.browser = Some(Browser::new(directory)?);
+            workspace.files.give(&directory);
         }
         Ok(workspace)
     }
@@ -373,47 +368,17 @@ impl Workspace {
         self.sidebar.invalidate();
     }
 
-    /// Ctrl+P and Ctrl+O, and the command behind them: choose a file. The
-    /// picker's files view belongs here; until it exists, the file browser.
-    fn open_files(&mut self) {
-        self.open_browser();
-    }
-
-    /// Ctrl+Shift+F, and the command behind it: find text in the project's
-    /// files. The picker's text view belongs here; until it exists, the
-    /// file browser.
-    fn open_text_search(&mut self) {
-        self.open_browser();
-    }
-
-    fn open_browser(&mut self) {
-        self.editor_mut().deactivate();
-        let directory = self
-            .editor()
-            .path()
-            .and_then(Path::parent)
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(Path::to_owned)
-            .unwrap_or_else(|| PathBuf::from("."));
-        match Browser::new(directory) {
-            Ok(browser) => self.browser = Some(browser),
-            Err(error) => {
-                let problem = crate::file_io::explain(&error);
-                self.editor_mut()
-                    .inform(format!("Could not open the folder · {problem}"));
-            }
-        }
-        self.tab_hits.clear();
-        self.sidebar.invalidate();
-    }
-
     fn open_path(&mut self, path: PathBuf) -> io::Result<()> {
         if let Some(index) = self.same_open_path(&path, None)? {
             self.switch(index);
+            self.note_opened(&path_identity(&path)?);
             return Ok(());
         }
         let editor = App::open_bounded(path, 8 * 1024 * 1024)?;
         let identity = editor.path().map(path_identity).transpose()?;
+        if let Some(identity) = &identity {
+            self.note_opened(identity);
+        }
         self.add_tab(editor, identity);
         self.adopt_view();
         Ok(())
@@ -767,6 +732,10 @@ impl Workspace {
                 self.open_recovery();
                 return;
             }
+            Command::Start => {
+                self.toggle_start();
+                return;
+            }
         };
         self.send(code, modifiers);
     }
@@ -1042,7 +1011,8 @@ impl Workspace {
     /// and a key that opens another list opens it in this one's place.
     /// Returns whether the key was one of those.
     fn key_leaves_the_list(&mut self, key: &KeyEvent) -> bool {
-        let list = self.choice.is_some() || self.palette.is_some() || self.browser.is_some();
+        let picker = self.files.picker.is_some();
+        let list = self.choice.is_some() || self.palette.is_some() || picker;
         if !list && !(self.editor().saving_as() && self.pending.is_none()) {
             return false;
         }
@@ -1050,13 +1020,12 @@ impl Workspace {
         let quit = key.code == KeyCode::Char('q');
         let files = matches!(key.code, KeyCode::Char('p' | 'o')) && !shift;
         let text = key.code == KeyCode::Char('f') && shift;
-        if !(quit || ((files || text) && self.browser.is_none())) {
+        if !(quit || ((files || text) && !picker)) {
             return false;
         }
         // Esc puts back what the list was previewing, such as a theme.
         self.send(KeyCode::Esc, KeyModifiers::NONE);
         self.palette = None;
-        self.browser = None;
         // A Ctrl+Q the user gave another job only closes the list.
         if quit && (self.synthetic || self.bindings.lookup(key).is_none()) {
             self.request(Intent::Quit);
@@ -1069,12 +1038,12 @@ impl Workspace {
     }
 
     /// Whether the user's own keys count now: wherever commands are
-    /// available, so not in the palette, pickers, the browser or prompts.
+    /// available, so not in the palette, pickers or prompts.
     fn takes_bindings(&self) -> bool {
         !self.synthetic
             && self.choice.is_none()
             && self.palette.is_none()
-            && self.browser.is_none()
+            && self.files.picker.is_none()
             && self.pending.is_none()
             && self.offer.is_none()
             && self.editor().workspace_commands_allowed()
@@ -1123,7 +1092,7 @@ impl Workspace {
                         | KeyCode::Delete
                         | KeyCode::Tab
                 )
-                && self.browser.is_none()
+                && self.files.picker.is_none()
                 && self.palette.is_none()
                 && self.choice.is_none()
                 && self.pending.is_none()
@@ -1170,26 +1139,8 @@ impl Workspace {
             }
             return;
         }
-        if self.browser.is_some()
-            && matches!(&event, Event::Key(key) if key.code != KeyCode::Esc && keys::closes_list(key))
-        {
-            self.browser = None;
-            self.tab_hits.clear();
-            self.sidebar.invalidate();
-            return;
-        }
-        if let Some(browser) = &mut self.browser {
-            let action = browser.handle_event(event, &mut self.clipboard);
-            match action {
-                BrowserAction::Close => self.browser = None,
-                BrowserAction::Open(path) => match self.open_path(path) {
-                    Ok(()) => self.browser = None,
-                    Err(error) => self.browser.as_mut().unwrap().set_error(error),
-                },
-                BrowserAction::None => {}
-            }
-            self.tab_hits.clear();
-            self.sidebar.invalidate();
+        if self.files.picker.is_some() {
+            self.picker_event(event);
             return;
         }
         if self.offer.is_some() {
@@ -1469,7 +1420,7 @@ impl Workspace {
         self.tabs[self.active]
             .editor
             .workspace_event(event, &mut self.clipboard);
-        // Ctrl+click on a link: following it may open a tab or the browser.
+        // Ctrl+click on a link: following it may open a tab or the picker.
         if let Some(destination) = self.editor_mut().link_request.take() {
             self.open_link(&destination);
         }
@@ -1583,9 +1534,11 @@ impl Workspace {
         let area = frame.area();
         self.area = area;
         self.layout_valid = true;
+        if self.draw_picker(frame) {
+            return;
+        }
         let sidebar_visible = self.update_outline();
-        let show_cursor = self.browser.is_none()
-            && self.palette.is_none()
+        let show_cursor = self.palette.is_none()
             && self.choice.is_none()
             && self.offer.is_none()
             && !self.sidebar.focused
@@ -1663,11 +1616,7 @@ impl Workspace {
             );
         }
         self.draw_offer(frame);
-        if let Some(browser) = &mut self.browser {
-            browser.draw(frame);
-        } else {
-            self.editor().message_drawn();
-        }
+        self.editor().message_drawn();
         if let Some(palette) = &mut self.palette {
             palette.draw(frame);
         }
@@ -2318,7 +2267,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_direct_open_reuses_tabs_and_failure_preserves_all_buffers() {
+    fn opening_by_path_reuses_tabs_and_failure_preserves_all_buffers() {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("first.md");
         let second = dir.path().join("second.txt");
@@ -2327,10 +2276,10 @@ mod tests {
         let mut app = Workspace::open(Some(original.clone())).unwrap();
         app.handle_event(Event::Paste("local ".into()));
         ctrl(&mut app, 'o');
-        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         app.handle_event(Event::Paste(second.display().to_string()));
+        app.settle();
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.editor().document.text(), "plain\r\ntext");
         assert!(!app.editor().live);
@@ -2341,10 +2290,10 @@ mod tests {
         let binary = dir.path().join("binary.md");
         std::fs::write(&binary, b"nul\0body").unwrap();
         ctrl(&mut app, 'o');
-        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         app.handle_event(Event::Paste(binary.display().to_string()));
+        app.settle();
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_some());
+        assert!(app.files.picker.is_some());
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.editor().document.text(), "local first");
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -2413,13 +2362,14 @@ mod tests {
     }
 
     #[test]
-    fn typing_in_the_browser_narrows_it_and_never_reaches_the_document() {
+    fn typing_in_the_picker_narrows_it_and_never_reaches_the_document() {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("first.md");
         std::fs::write(&first, "first\n").unwrap();
         std::fs::write(dir.path().join("second.md"), "second\n").unwrap();
         std::fs::write(dir.path().join("third.md"), "third\n").unwrap();
         let mut app = Workspace::open(Some(first)).unwrap();
+        app.files.give(dir.path());
         ctrl(&mut app, 'o');
         for c in "sec".chars() {
             plain(&mut app, c);
@@ -2430,37 +2380,37 @@ mod tests {
         assert_eq!(app.editor().document.text(), "first\n");
         assert!(!app.editor().document.can_undo());
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.editor().document.text(), "second\n");
         assert_eq!(app.tabs[0].editor.document.text(), "first\n");
     }
 
     #[test]
-    fn ctrl_w_closes_the_browser_and_ctrl_q_quits_from_it() {
+    fn ctrl_w_closes_the_picker_and_ctrl_q_quits_from_it() {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("draft".into()));
         ctrl(&mut app, 'o');
         ctrl(&mut app, 'w');
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert!(app.pending.is_none() && !app.should_exit);
         assert_eq!(app.editor().document.text(), "draft");
-        // Quitting still asks about the text behind the browser.
+        // Quitting still asks about the text behind the picker.
         ctrl(&mut app, 'o');
         ctrl(&mut app, 'q');
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
         assert!(!app.should_exit);
-        // A browser opened over nothing, as `pica folder/` does, quits.
+        // A picker opened over nothing, as `pica folder/` does, quits.
         let mut app = Workspace::open(None).unwrap();
         ctrl(&mut app, 'o');
-        assert!(app.browser.is_some());
+        assert!(app.files.picker.is_some());
         ctrl(&mut app, 'q');
         assert!(app.should_exit);
     }
     #[cfg(unix)]
     #[test]
-    fn inaccessible_old_tab_does_not_block_browser_open_or_save_as() {
+    fn inaccessible_old_tab_does_not_block_opening_or_save_as() {
         use std::{fs, os::unix::fs::PermissionsExt};
         struct RestorePermissions(PathBuf, fs::Permissions);
         impl Drop for RestorePermissions {
@@ -2500,13 +2450,14 @@ mod tests {
         );
         assert_eq!(app.tabs.len(), 2);
         ctrl(&mut app, 'o');
-        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         app.handle_event(Event::Paste(other.display().to_string()));
+        app.settle();
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.editor().document.text(), "other");
-        assert_eq!(app.tabs.len(), 3);
-        app.switch(1);
+        // It took the place of the blank tab.
+        assert_eq!((app.tabs.len(), app.active), (2, 1));
+        ctrl(&mut app, 't');
         app.handle_event(Event::Paste("new draft".into()));
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         app.handle_event(Event::Paste(saved.display().to_string()));
@@ -2514,7 +2465,7 @@ mod tests {
         assert!(!app.editor().saving_as());
         assert!(!app.editor().document.is_dirty());
         assert_eq!(fs::read_to_string(&saved).unwrap(), "new draft");
-        assert_eq!(app.tabs[1].identity, Some(path_identity(&saved).unwrap()));
+        assert_eq!(app.tabs[2].identity, Some(path_identity(&saved).unwrap()));
         drop(restore);
         app.open_path(original).unwrap();
         assert_eq!(app.active, 0);
@@ -2527,7 +2478,7 @@ mod tests {
         ctrl(&mut app, 'y');
         assert_eq!(app.editor().document.text(), "draft original");
         app.open_path(saved).unwrap();
-        assert_eq!(app.active, 1);
+        assert_eq!(app.active, 2);
         assert_eq!(app.tabs.len(), 3);
     }
 

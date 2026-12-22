@@ -134,6 +134,7 @@ impl Workspace {
                 crate::file_io::explain(&error)
             )),
         }
+        self.enable_history(state);
         let mut news = false;
         let mut notice = None;
         let store = match Store::open(state.join("recovery")) {
@@ -158,7 +159,6 @@ impl Workspace {
         } else if let Some(notice) = notice {
             self.editor_mut().inform(notice);
         }
-        self.offer_kept();
     }
 
     pub(super) fn store(&mut self) -> Option<&mut Store> {
@@ -167,7 +167,7 @@ impl Workspace {
 
     /// Save one setting for the next launch. The choice holds for this one
     /// even when it cannot be saved.
-    fn remember(&mut self, save: impl FnOnce(&mut Settings) -> io::Result<()>) {
+    pub(super) fn remember(&mut self, save: impl FnOnce(&mut Settings) -> io::Result<()>) {
         let result = self
             .persistence
             .as_mut()
@@ -226,6 +226,7 @@ impl Workspace {
         // An outline change that typing held back waits for a pause, and a
         // message leaves once it has had its time.
         let idle = self.editor_mut().expire_message() | (self.sidebar.held && !self.typing());
+        let idle = self.tick_picker() | idle;
         if self.last_tick.elapsed() < Duration::from_secs(1) {
             return idle;
         }

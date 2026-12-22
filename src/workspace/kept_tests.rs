@@ -34,6 +34,7 @@ fn start(dir: &Path, files: &[&Path]) -> Workspace {
     let items = files.iter().map(|file| Launch::Path((*file).into(), None));
     let mut app = Workspace::launch(items.collect()).unwrap();
     configure(&mut app, dir);
+    app.begin(false);
     app
 }
 /// Read the question, then answer it with one key.
@@ -198,13 +199,15 @@ fn every_way_of_opening_a_file_asks_once_and_only_when_it_is_in_front() {
     // Going back does not ask again.
     key(&mut app, KeyCode::Char(','), KeyModifiers::ALT);
     assert!(app.active == 0 && app.offer.is_none());
-    // From the file browser: once it has made way.
+    // From the picker: once it has made way.
+    app.files.give(dir.path());
     key(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
     app.handle_event(Event::Paste("third".into()));
-    assert!(app.browser.is_some() && app.offer.is_none());
+    app.settle();
+    assert!(app.files.picker.is_some() && app.offer.is_none());
     draw(&mut app, 100, 24);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(app.browser.is_none());
+    assert!(app.files.picker.is_none());
     assert_eq!(app.editor().path().unwrap().file_name(), third.file_name());
     answer(&mut app, 'd');
     // Opened again later in the same session, the first asks again.
@@ -426,11 +429,11 @@ fn news_of_untitled_text_waits_for_a_free_line() {
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(screen(&mut app).contains(NEWS));
     app.finish_state().unwrap();
-    // Behind the file browser nobody would see it.
+    // Behind the picker nobody would see it.
     fs::remove_file(dir.path().join("config/settings.conf")).unwrap();
     crash(dir.path(), None, "scrap");
     let mut app = start(dir.path(), &[dir.path()]);
-    assert!(app.browser.is_some() && !app.editor().has_message());
+    assert!(app.files.picker.is_some() && !app.editor().has_message());
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(screen(&mut app).contains(NEWS));
 }

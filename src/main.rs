@@ -1,5 +1,4 @@
 mod app;
-mod browser;
 mod cli;
 mod clipboard;
 mod closing;
@@ -7,13 +6,11 @@ mod file_io;
 mod icons;
 mod keys;
 mod links;
-#[allow(dead_code)] // Used by the picker.
 mod needle;
 mod opener;
 mod paths;
-#[allow(dead_code)] // Used by the picker.
 mod peek;
-#[allow(dead_code)] // Used by the picker.
+mod picker;
 mod preview;
 mod projection;
 mod recovery;
@@ -24,7 +21,6 @@ mod simulation;
 mod syntax;
 mod terminal;
 mod terminal_colors;
-#[allow(dead_code)] // Used by the picker.
 mod text_search;
 mod theme;
 mod ui;
@@ -89,6 +85,7 @@ fn run() -> io::Result<()> {
         read_stdin = true;
         items.push(workspace::Launch::Piped(stdin_text()?, options.position));
     }
+    let alone = items.is_empty();
     let mut app = workspace::Workspace::launch(items)?;
     if options.source {
         app.show_source();
@@ -97,6 +94,7 @@ fn run() -> io::Result<()> {
         app.set_wrap(false);
     }
     if options.snapshot {
+        app.begin(false);
         print!(
             "{}",
             simulation::snapshot(&mut app, options.size.0, options.size.1)?
@@ -128,6 +126,7 @@ fn run() -> io::Result<()> {
             Err(error) => app.editor_mut().news(error.to_string()),
         }
     }
+    app.begin(alone);
     if !terminal::run(&mut app)? {
         // Not success: a program that started pica to edit a file must not
         // take a closed window for a finished edit.

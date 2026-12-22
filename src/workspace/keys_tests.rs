@@ -137,7 +137,7 @@ fn lists_and_fields_close_with_ctrl_w_and_give_way_to_other_keys() {
         for (c, modifiers) in [('p', control), ('o', control), ('f', shift)] {
             let mut app = start();
             key(&mut app, KeyCode::Char(c), modifiers);
-            assert!(!listed(&app) && app.browser.is_some(), "{index} {c}");
+            assert!(!listed(&app) && app.files.picker.is_some(), "{index} {c}");
         }
         let mut app = start();
         ctrl(&mut app, 'q');
@@ -274,20 +274,20 @@ fn the_picker_keys_and_commands_open_files() {
     ] {
         let mut app = Workspace::open(None).unwrap();
         key(&mut app, code, modifiers);
-        assert!(app.browser.is_some(), "{code:?} {modifiers:?}");
+        assert!(app.files.picker.is_some(), "{code:?} {modifiers:?}");
         assert!(!app.editor().document.is_dirty());
     }
     for command in [Command::Open, Command::FindInFiles] {
         let mut app = Workspace::open(None).unwrap();
         app.run_command(command);
-        assert!(app.browser.is_some(), "{command:?}");
+        assert!(app.files.picker.is_some(), "{command:?}");
     }
     // Ctrl+Shift+P lists the commands, as Ctrl+E does.
     for c in ['p', 'P'] {
         let mut app = Workspace::open(None).unwrap();
         key(&mut app, KeyCode::Char(c), control | shift);
         assert!(app.palette.is_some());
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
     }
 }
 
@@ -379,12 +379,13 @@ fn launch_opens_arguments_in_order_and_shares_duplicate_paths() {
     assert_eq!(app.name(1), "untitled 2");
     assert_eq!(app.tabs[2].editor.document.selection().head, 4);
     assert!(!app.tabs[3].editor.document.is_dirty());
-    assert!(app.browser.is_none());
+    assert!(app.files.picker.is_none());
     for tab in &app.tabs {
         assert_eq!(tab.editor.document.revision(), 0);
     }
-    let app = Workspace::launch(vec![Launch::Path(dir.path().to_owned(), None)]).unwrap();
-    assert!(app.browser.is_some());
+    let mut app = Workspace::launch(vec![Launch::Path(dir.path().to_owned(), None)]).unwrap();
+    app.begin(false);
+    assert!(app.files.picker.is_some());
     assert_eq!(app.tabs.len(), 1);
     assert!(app.editor().is_markdown());
     let bad = dir.path().join("bad.md");
@@ -520,7 +521,7 @@ fn keys_conf_can_name_cmd_and_leaves_the_other_cmd_keys_alone() {
 }
 
 #[test]
-fn a_message_leaves_by_itself_but_not_from_behind_the_file_browser() {
+fn a_message_leaves_by_itself_but_not_before_it_could_be_read() {
     let mut app = Workspace::open(None).unwrap();
     app.editor_mut().inform("Copied");
     draw(&mut app);
@@ -528,7 +529,9 @@ fn a_message_leaves_by_itself_but_not_from_behind_the_file_browser() {
     app.editor().age_message(std::time::Duration::from_secs(5));
     assert!(app.tick());
     assert!(!app.tick());
+    // The picker shows it too, unless it has something to say itself.
     app.open_files();
+    app.files.picker.as_mut().unwrap().say("Not found");
     app.editor_mut().inform("Copied");
     draw(&mut app);
     assert!(!app.editor().message_was_drawn());

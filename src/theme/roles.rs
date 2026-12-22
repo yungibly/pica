@@ -23,9 +23,8 @@ pub fn accent() -> Style {
 }
 
 /// The age of a file that changed a short while ago.
-#[allow(dead_code)] // For the picker.
-pub fn recent() -> Style {
-    document_style().fg(palette().recent)
+pub fn recent(style: Style) -> Style {
+    style.fg(palette().recent)
 }
 
 /// `style` on the selected row: a faint surface under it, or bold where the
@@ -47,7 +46,6 @@ pub fn picked(style: Style) -> Style {
 }
 
 /// The match inside a line of text listed as a search result.
-#[allow(dead_code)] // For the picker.
 pub fn matched(style: Style) -> Style {
     style.fg(palette().matched).add_modifier(Modifier::BOLD)
 }
