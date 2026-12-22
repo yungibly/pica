@@ -19,7 +19,11 @@
 //! encodings, very large files, and anything that is not an ordinary file.
 //! A search ends early, with `Results::more` set, once it has more lines than
 //! anyone would scroll through.
-use crate::{needle::Needle, peek, projection::safe_text};
+use crate::{
+    needle::{Needle, lead_in},
+    peek,
+    projection::safe_text,
+};
 use std::{
     collections::BTreeMap,
     ops::Range,
@@ -135,16 +139,10 @@ impl Hit {
         let (mut start, mut cut) = (0, self.cut);
         if self.snippet[..mark.end].width() + usize::from(cut) > width {
             let room = width.saturating_sub(self.snippet[mark.clone()].width() + 1);
-            let room = room.min(12);
-            let (mut cells, mut from) = (0, mark.start);
-            for (at, grapheme) in self.snippet[..mark.start].grapheme_indices(true).rev() {
-                cells += grapheme.width();
-                if cells > room {
-                    break;
-                }
-                from = at;
-            }
-            start = from;
+            // What follows the match gets the rest of the row, if it needs it.
+            let after = self.snippet[mark.end..].width();
+            let room = room.saturating_sub(after).max(room.min(12));
+            start = lead_in(&self.snippet[..mark.start], room, |text| text.width());
             cut |= start > 0;
         }
         let mut pieces: Vec<(String, bool)> = Vec::new();
