@@ -1,7 +1,7 @@
 //! Where the picker meets the open documents: what opens it, and what
 //! happens to the file it hands back.
 use super::{Intent, Tab, Workspace, safe_text};
-use crate::picker::{self, Action, History, Memory, Mode, Picker};
+use crate::picker::{self, Action, History, Memory, Mode, Picker, Spot};
 use crossterm::event::Event;
 use ratatui::Frame;
 use std::{
@@ -88,8 +88,11 @@ impl Workspace {
         self.editor_mut().deactivate();
         self.sidebar.focused = false;
         let current = self.tabs[self.active].identity.clone();
+        let selected = self.editor().document.selected_text();
+        let text =
+            (!selected.is_empty() && !selected.contains(['\n', '\r'])).then(|| selected.to_owned());
         let memory = &mut self.files.memory;
-        self.files.picker = Some(Picker::open(mode, root, base, current, memory));
+        self.files.picker = Some(Picker::open(mode, root, base, current, text, memory));
         self.layout_valid = false;
         self.tab_hits.clear();
         self.sidebar.invalidate();
@@ -122,13 +125,15 @@ impl Workspace {
                 self.close_picker();
                 self.request(Intent::Quit);
             }
-            Action::Open(path, position) => {
+            Action::Open(path, spot) => {
                 let blank = self.is_blank(self.active).then_some(self.active);
                 match self.open_path(path) {
                     Ok(()) => {
                         self.close_picker();
-                        if let Some((line, column)) = position {
-                            self.editor_mut().go_to(line, column);
+                        match spot {
+                            Spot::Start => {}
+                            Spot::At(line, column) => self.editor_mut().go_to(line, column),
+                            Spot::Match(line, query) => self.editor_mut().go_to_match(line, &query),
                         }
                         if let Some(blank) = blank.filter(|blank| *blank != self.active) {
                             self.tabs.remove(blank);

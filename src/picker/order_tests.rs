@@ -60,7 +60,9 @@ fn many_changes_leave_the_files_the_user_lives_in_near_the_top() {
     let changed: Vec<u32> = (50..90).collect();
     let signals = HashMap::from([(3, opened(9.0)), (51, opened(9.5))]);
     let order = before_typing(&plain, &changed, &signals, None);
-    assert_eq!(order[..7], [50, 51, 52, 53, 54, 3, 0]);
+    assert_eq!(order[..7], [50, 51, 52, 53, 54, 3, 55]);
+    // The other changes come next, newest first, and then the rest.
+    assert_eq!(order[39..43], [88, 89, 0, 1]);
     assert_eq!(order.len(), 100);
     let mut sorted = order.clone();
     sorted.sort_unstable();

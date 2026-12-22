@@ -37,6 +37,11 @@ pub fn matched(base: Style) -> Style {
     base.fg(palette().accent).add_modifier(Modifier::BOLD)
 }
 
+/// The match in a line of text.
+pub fn found(base: Style) -> Style {
+    base.fg(palette().warning).add_modifier(Modifier::BOLD)
+}
+
 /// How long ago a file changed.
 pub fn recent(base: Style) -> Style {
     base.fg(match palette().syntax.inserted {

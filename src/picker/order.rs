@@ -1,10 +1,15 @@
 //! The order files are listed in before anything is typed: those that just
 //! changed, those the user keeps coming back to, then all the others.
 use super::{index::File, rank::Signal};
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 /// The most changed files that go before the ones the user lives in.
 const CHANGED: usize = 5;
+/// The most of those that go before the rest of the changed ones.
+const OFTEN: usize = 8;
 
 /// Files nearest the root first, dot files after the others, then by name.
 pub fn plain(a: &File, b: &File) -> Ordering {
@@ -31,21 +36,21 @@ pub fn before_typing(
     current: Option<u32>,
 ) -> Vec<u32> {
     let others = |file: &u32| Some(*file) != current;
-    let mut order: Vec<u32> = changed
-        .iter()
-        .copied()
-        .filter(others)
-        .take(CHANGED)
-        .collect();
+    let changed: Vec<u32> = changed.iter().copied().filter(others).collect();
+    let (newest, older) = changed.split_at(changed.len().min(CHANGED));
     let mut often: Vec<(u32, f64)> = signals
         .iter()
-        .filter(|(file, signal)| signal.opened > 0.0 && others(file) && !order.contains(file))
+        .filter(|(file, signal)| signal.opened > 0.0 && others(file) && !newest.contains(file))
         .map(|(file, signal)| (*file, signal.opened))
         .collect();
     often.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    order.extend(often.into_iter().map(|(file, _)| file));
-    let leading: std::collections::HashSet<u32> = order.iter().copied().collect();
-    order.extend(plain.iter().copied().filter(|file| !leading.contains(file)));
+    let often: Vec<u32> = often.into_iter().map(|(file, _)| file).collect();
+    let (most, less) = often.split_at(often.len().min(OFTEN));
+    let mut order = Vec::with_capacity(plain.len());
+    let mut listed = HashSet::new();
+    let leading = [newest, most, older, less].concat();
+    order.extend(leading.into_iter().filter(|file| listed.insert(*file)));
+    order.extend(plain.iter().copied().filter(|file| !listed.contains(file)));
     yield_first(&mut order, current);
     order
 }

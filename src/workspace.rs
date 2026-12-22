@@ -19,11 +19,7 @@ mod state_tests;
 mod tabs;
 use crate::theme::{Theme, current_theme};
 pub(crate) use crate::ui::clipped;
-use crate::{
-    app::App,
-    clipboard::Clipboard,
-    projection::safe_text,
-};
+use crate::{app::App, clipboard::Clipboard, projection::safe_text};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
@@ -2207,7 +2203,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_direct_open_reuses_tabs_and_failure_preserves_all_buffers() {
+    fn opening_by_path_reuses_tabs_and_failure_preserves_all_buffers() {
         let dir = tempfile::tempdir().unwrap();
         let original = dir.path().join("first.md");
         let second = dir.path().join("second.txt");
@@ -2216,10 +2212,10 @@ mod tests {
         let mut app = Workspace::open(Some(original.clone())).unwrap();
         app.handle_event(Event::Paste("local ".into()));
         ctrl(&mut app, 'o');
-        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         app.handle_event(Event::Paste(second.display().to_string()));
+        app.settle();
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.editor().document.text(), "plain\r\ntext");
         assert!(!app.editor().live);
@@ -2230,10 +2226,10 @@ mod tests {
         let binary = dir.path().join("binary.md");
         std::fs::write(&binary, b"nul\0body").unwrap();
         ctrl(&mut app, 'o');
-        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         app.handle_event(Event::Paste(binary.display().to_string()));
+        app.settle();
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_some());
+        assert!(app.files.picker.is_some());
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.editor().document.text(), "local first");
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -2302,13 +2298,14 @@ mod tests {
     }
 
     #[test]
-    fn typing_in_the_browser_narrows_it_and_never_reaches_the_document() {
+    fn typing_in_the_picker_narrows_it_and_never_reaches_the_document() {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("first.md");
         std::fs::write(&first, "first\n").unwrap();
         std::fs::write(dir.path().join("second.md"), "second\n").unwrap();
         std::fs::write(dir.path().join("third.md"), "third\n").unwrap();
         let mut app = Workspace::open(Some(first)).unwrap();
+        app.files.give(dir.path());
         ctrl(&mut app, 'o');
         for c in "sec".chars() {
             plain(&mut app, c);
@@ -2319,32 +2316,32 @@ mod tests {
         assert_eq!(app.editor().document.text(), "first\n");
         assert!(!app.editor().document.can_undo());
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.editor().document.text(), "second\n");
         assert_eq!(app.tabs[0].editor.document.text(), "first\n");
     }
 
     #[test]
-    fn ctrl_q_in_the_browser_closes_it_and_quits_only_over_an_empty_tab() {
+    fn ctrl_q_in_the_picker_closes_it_and_quits_only_over_an_empty_tab() {
         let mut app = Workspace::open(None).unwrap();
         app.handle_event(Event::Paste("draft".into()));
         ctrl(&mut app, 'o');
         ctrl(&mut app, 'q');
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert!(app.pending.is_none());
         assert!(!app.should_exit);
         assert_eq!(app.editor().document.text(), "draft");
-        // A browser opened over nothing, as `pica folder/` does, quits.
+        // A picker opened over nothing, as `pica folder/` does, quits.
         let mut app = Workspace::open(None).unwrap();
         ctrl(&mut app, 'o');
-        assert!(app.browser.is_some());
+        assert!(app.files.picker.is_some());
         ctrl(&mut app, 'q');
         assert!(app.should_exit);
     }
     #[cfg(unix)]
     #[test]
-    fn inaccessible_old_tab_does_not_block_browser_open_or_save_as() {
+    fn inaccessible_old_tab_does_not_block_opening_or_save_as() {
         use std::{fs, os::unix::fs::PermissionsExt};
         struct RestorePermissions(PathBuf, fs::Permissions);
         impl Drop for RestorePermissions {
@@ -2384,10 +2381,10 @@ mod tests {
         );
         assert_eq!(app.tabs.len(), 2);
         ctrl(&mut app, 'o');
-        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         app.handle_event(Event::Paste(other.display().to_string()));
+        app.settle();
         key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.browser.is_none());
+        assert!(app.files.picker.is_none());
         assert_eq!(app.editor().document.text(), "other");
         assert_eq!(app.tabs.len(), 3);
         app.switch(1);

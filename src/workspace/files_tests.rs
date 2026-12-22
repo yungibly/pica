@@ -1,0 +1,194 @@
+use super::*;
+use crate::workspace::{Launch, palette::Command};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+fn key(app: &mut Workspace, code: KeyCode, modifiers: KeyModifiers) {
+    app.handle_event(Event::Key(KeyEvent::new(code, modifiers)));
+}
+
+fn press(app: &mut Workspace, code: KeyCode) {
+    key(app, code, KeyModifiers::NONE);
+}
+
+fn type_text(app: &mut Workspace, text: &str) {
+    for c in text.chars() {
+        press(app, KeyCode::Char(c));
+    }
+    app.settle();
+}
+
+fn screen(app: &mut Workspace) -> String {
+    crate::simulation::snapshot(app, 80, 24).unwrap()
+}
+
+fn folder() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+        fs::write(dir.path().join(name), format!("one\n  two {name} two\n")).unwrap();
+    }
+    dir
+}
+
+fn launch(items: Vec<Launch>, dir: &tempfile::TempDir) -> Workspace {
+    let mut app = Workspace::launch(items).unwrap();
+    app.files.give(dir.path());
+    app.files.given = false;
+    app
+}
+
+fn enable(app: &mut Workspace, home: &Path) {
+    app.enable_state(&home.join("config"), &home.join("state"), true);
+}
+
+#[test]
+fn pica_alone_opens_the_picker_over_a_blank_page() {
+    let dir = folder();
+    let mut app = launch(vec![], &dir);
+    app.begin(true);
+    assert!(screen(&mut app).contains("Go to file"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.files.picker.is_none());
+    type_text(&mut app, "note");
+    assert_eq!(app.editor().document.text(), "note");
+    // Files and piped text open on their own; a folder brings the picker.
+    let mut app = launch(vec![Launch::Path(dir.path().join("beta.txt"), None)], &dir);
+    app.begin(false);
+    assert!(app.files.picker.is_none());
+    let mut app = Workspace::launch(vec![Launch::Path(dir.path().to_owned(), None)]).unwrap();
+    app.begin(false);
+    assert!(screen(&mut app).contains("beta.txt"));
+}
+
+#[test]
+fn a_chosen_file_replaces_the_blank_page_but_nothing_that_was_written() {
+    let dir = folder();
+    let mut app = launch(vec![], &dir);
+    app.begin(true);
+    type_text(&mut app, "bta");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.files.picker.is_none());
+    assert_eq!((app.tabs.len(), app.name(0).as_str()), (1, "beta.txt"));
+    key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+    type_text(&mut app, "x");
+    key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    type_text(&mut app, "gam");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((app.tabs.len(), app.active), (3, 2));
+    // One that is open already comes to the front, and a blank page goes.
+    key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+    key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    type_text(&mut app, "beta");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!((app.tabs.len(), app.active), (3, 0));
+    assert_eq!(app.name(app.active), "beta.txt");
+}
+
+#[test]
+fn text_found_in_a_file_is_selected_there() {
+    let dir = folder();
+    let mut app = launch(vec![], &dir);
+    app.open_text_search();
+    type_text(&mut app, "TWO gamma");
+    assert!(screen(&mut app).contains("Nothing found"));
+    key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+    type_text(&mut app, "two gamma");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.name(app.active), "gamma.txt");
+    assert_eq!(app.editor().document.selected_text(), "two gamma");
+    assert_eq!(app.editor().document.selection().anchor, 6);
+    // What is selected is what the next search begins with.
+    app.open_text_search();
+    assert!(screen(&mut app).starts_with("› two gamma"));
+}
+
+#[test]
+fn a_file_that_does_not_open_says_why_and_leaves_the_picker_open() {
+    let dir = folder();
+    fs::write(dir.path().join("broken.txt"), b"\xff\xfe").unwrap();
+    let mut app = launch(vec![], &dir);
+    app.begin(true);
+    type_text(&mut app, "broken");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.files.picker.is_some());
+    let last = screen(&mut app).lines().nth(23).unwrap().to_owned();
+    assert!(last.contains("UTF-8"), "{last}");
+    // The next key clears it.
+    press(&mut app, KeyCode::Left);
+    assert!(!screen(&mut app).contains("UTF-8"));
+}
+
+#[test]
+fn opened_files_come_first_next_time_unless_state_is_off() {
+    let (dir, home) = (folder(), tempfile::tempdir().unwrap());
+    // Long enough ago that nothing here reads as just changed.
+    for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+        let file = fs::File::options()
+            .write(true)
+            .open(dir.path().join(name))
+            .unwrap();
+        let old = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
+        file.set_modified(old).unwrap();
+    }
+    let first = |app: &mut Workspace| {
+        app.begin(true);
+        let page = screen(app);
+        let row = page.lines().nth(2).unwrap().to_owned();
+        press(app, KeyCode::Esc);
+        row.trim_start_matches('▌').trim().to_owned()
+    };
+    // Without state nothing is written, and only this run remembers.
+    let mut app = launch(vec![], &dir);
+    assert_eq!(first(&mut app), "alpha.txt");
+    app.open_path(dir.path().join("beta.txt")).unwrap();
+    app.open_path(dir.path().join("alpha.txt")).unwrap();
+    assert_eq!(first(&mut app), "beta.txt");
+    // A file named on the command line counts once state is there.
+    let mut app = launch(vec![Launch::Path(dir.path().join("gamma.txt"), None)], &dir);
+    enable(&mut app, home.path());
+    app.finish_state().unwrap();
+    let mut app = launch(vec![], &dir);
+    enable(&mut app, home.path());
+    assert_eq!(first(&mut app), "gamma.txt");
+    app.open_path(dir.path().join("gamma.txt")).unwrap();
+    // The one in front of the user is not what they are looking for.
+    assert_eq!(first(&mut app), "alpha.txt");
+    app.finish_state().unwrap();
+}
+
+#[test]
+fn starting_with_a_blank_page_is_a_setting_and_a_command() {
+    let (dir, home) = (folder(), tempfile::tempdir().unwrap());
+    let mut app = launch(vec![], &dir);
+    enable(&mut app, home.path());
+    app.run_command(Command::Start);
+    app.finish_state().unwrap();
+    let settings = home.path().join("config/settings.conf");
+    assert!(
+        fs::read_to_string(&settings)
+            .unwrap()
+            .contains("start = blank")
+    );
+    let mut app = launch(vec![], &dir);
+    enable(&mut app, home.path());
+    app.begin(true);
+    assert!(app.files.picker.is_none());
+    app.run_command(Command::Start);
+    app.finish_state().unwrap();
+    assert!(
+        fs::read_to_string(&settings)
+            .unwrap()
+            .contains("start = picker")
+    );
+    let mut app = launch(vec![], &dir);
+    enable(&mut app, home.path());
+    app.begin(true);
+    assert!(app.files.picker.is_some());
+    app.finish_state().unwrap();
+    // A folder was asked for by name, whatever the setting says.
+    fs::write(&settings, "start = blank\n").unwrap();
+    let mut app = Workspace::launch(vec![Launch::Path(dir.path().to_owned(), None)]).unwrap();
+    enable(&mut app, home.path());
+    app.begin(false);
+    assert!(app.files.picker.is_some());
+    app.finish_state().unwrap();
+}

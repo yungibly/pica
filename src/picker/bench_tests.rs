@@ -36,7 +36,10 @@ fn a_tree() {
         let took = start.elapsed();
         println!("{ask:?}: {} in {took:?}", found.len());
         for index in found.iter().take(6) {
-            println!("    {}", Path::new(files[*index as usize].path.as_ref()).display());
+            println!(
+                "    {}",
+                Path::new(files[*index as usize].path.as_ref()).display()
+            );
         }
     }
 }

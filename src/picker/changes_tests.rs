@@ -52,7 +52,10 @@ fn a_fresh_clone_has_no_changes_until_somebody_makes_one() {
         .collect();
     let clone = log(&[("0", "a", 10 * MINUTE, "clone: from https://example.com/x")]);
     let build = |ages: &[(String, i64)]| {
-        let ages: Vec<_> = ages.iter().map(|(path, age)| (path.as_str(), *age)).collect();
+        let ages: Vec<_> = ages
+            .iter()
+            .map(|(path, age)| (path.as_str(), *age))
+            .collect();
         super::tests::files(&ages)
     };
     assert!(names(&build(&ages), &clone).is_empty());
@@ -84,7 +87,11 @@ fn switching_branches_changes_nothing_but_edits_before_and_after_count() {
     assert_eq!(names(&files, &named).len(), 5);
     // A few files that came with a pull are changes somebody made, and a
     // commit writes none.
-    for what in ["pull: Fast-forward", "merge x: Fast-forward", "commit: Work"] {
+    for what in [
+        "pull: Fast-forward",
+        "merge x: Fast-forward",
+        "commit: Work",
+    ] {
         let pulled = log(&[("a", "b", 5 * MINUTE, what)]);
         assert_eq!(names(&files, &pulled).len(), 5, "{what}");
     }
@@ -103,17 +110,35 @@ fn a_move_in_one_repository_says_nothing_about_its_neighbors() {
 }
 
 #[test]
+fn dot_files_count_only_in_a_repository() {
+    let files = files(&[
+        (".history", MINUTE),
+        ("notes.md", 2 * MINUTE),
+        ("work/.github/ci.yml", 3 * MINUTE),
+    ]);
+    assert_eq!(names(&files, &[]), ["notes.md"]);
+    let work = vec![("work/".to_owned(), Moves(vec![]))];
+    assert_eq!(names(&files, &work), ["notes.md", "work/.github/ci.yml"]);
+}
+
+#[test]
 fn many_files_written_at_once_are_a_programs_doing() {
     // No repository at all: an archive unpacked an hour ago, then one edit.
     let mut ages: Vec<(String, i64)> = (0..200)
         .map(|index| (format!("{index}.txt"), 60 * MINUTE - index))
         .collect();
     ages.push(("edited.txt".into(), 2 * MINUTE));
-    let ages: Vec<_> = ages.iter().map(|(path, age)| (path.as_str(), *age)).collect();
+    let ages: Vec<_> = ages
+        .iter()
+        .map(|(path, age)| (path.as_str(), *age))
+        .collect();
     assert_eq!(names(&files(&ages), &[]), ["edited.txt"]);
     // A handful is still a handful, and most of a small folder is a copy.
     let burst: Vec<(String, i64)> = (0..5).map(|i| (format!("{i}.rs"), MINUTE + i)).collect();
-    let burst: Vec<_> = burst.iter().map(|(path, age)| (path.as_str(), *age)).collect();
+    let burst: Vec<_> = burst
+        .iter()
+        .map(|(path, age)| (path.as_str(), *age))
+        .collect();
     assert!(names(&files(&burst), &[]).is_empty());
     let mut among = burst.clone();
     let others: Vec<String> = (0..20).map(|index| format!("old{index}")).collect();
@@ -162,7 +187,12 @@ fn real_clones_and_branch_switches_are_told_from_edits() {
         let output = Command::new("git")
             .current_dir(folder)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")

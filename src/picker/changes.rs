@@ -124,6 +124,12 @@ pub fn changed(files: &[File], moves: &[(String, Moves)], now: i64) -> Vec<u32> 
         .iter()
         .enumerate()
         .filter(|(_, file)| window.contains(&file.modified))
+        // Programs keep writing the dot files of a home folder. In a
+        // repository they are somebody's work like the rest.
+        .filter(|(_, file)| {
+            let within = |(prefix, _): &(String, Moves)| file.path.starts_with(prefix.as_str());
+            !file.hidden || moves.iter().any(within)
+        })
         .map(|(index, _)| index as u32)
         .collect();
     let time = |index: u32| files[index as usize].modified;
@@ -138,7 +144,11 @@ pub fn changed(files: &[File], moves: &[(String, Moves)], now: i64) -> Vec<u32> 
             })
             .collect();
         let times: Vec<i64> = within.iter().map(|place| time(recent[*place])).collect();
-        for step in moves.0.iter().filter(|step| step.at * 1000 > window.start - GAP) {
+        for step in moves
+            .0
+            .iter()
+            .filter(|step| step.at * 1000 > window.start - GAP)
+        {
             for place in written_by(*step, &times) {
                 ours[within[place]] = false;
             }

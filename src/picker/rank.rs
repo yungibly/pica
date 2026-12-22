@@ -56,7 +56,9 @@ pub fn letters(text: &str) -> u64 {
             bits | bit(byte.to_ascii_lowercase() as char)
         });
     }
-    text.chars().filter_map(fold).fold(0, |bits, c| bits | bit(c))
+    text.chars()
+        .filter_map(fold)
+        .fold(0, |bits, c| bits | bit(c))
 }
 
 fn bit(c: char) -> u64 {
@@ -357,7 +359,8 @@ impl Desk {
         if !slash {
             let spelled = &text.letters[name..];
             best = align(letters, text, name..end, cells, places.as_deref_mut()).map(|quality| {
-                let mut score = FULL * quality / 1000 + 60 * letters.len() as i32 / spelled.len() as i32;
+                let mut score =
+                    FULL * quality / 1000 + 60 * letters.len() as i32 / spelled.len() as i32;
                 if letters == spelled {
                     score += 200;
                 } else if letters == &spelled[..text.stem] {
@@ -370,7 +373,13 @@ impl Desk {
             }
         }
         let mut other = Vec::new();
-        let found = align(letters, text, 0..end, cells, places.is_some().then_some(&mut other));
+        let found = align(
+            letters,
+            text,
+            0..end,
+            cells,
+            places.is_some().then_some(&mut other),
+        );
         let path = found.map(|quality| {
             let mut score = if slash { FULL } else { FOLDER } * quality / 1000;
             if slash && text.letters.ends_with(letters) {
@@ -420,16 +429,28 @@ fn score(file: &File, query: &Query, forgiving: bool, desk: &mut Desk) -> Option
         }
         total += best?;
     }
-    let made = if made_by_a_program(file.name()) { MADE } else { 0 };
+    let made = if made_by_a_program(file.name()) {
+        MADE
+    } else {
+        0
+    };
     Some(total / query.words.len() as i32 - made)
 }
 
 /// Lock files and the like are rarely what someone means to read when a
 /// file beside them is called the same.
 fn made_by_a_program(name: &str) -> bool {
-    [".lock", "-lock.json", "-lock.yaml", ".min.js", ".min.css", ".map", ".snap"]
-        .iter()
-        .any(|ending| name.ends_with(ending))
+    [
+        ".lock",
+        "-lock.json",
+        "-lock.yaml",
+        ".min.js",
+        ".min.css",
+        ".map",
+        ".snap",
+    ]
+    .iter()
+    .any(|ending| name.ends_with(ending))
 }
 
 /// What else speaks for a file, for near ties.

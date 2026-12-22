@@ -119,7 +119,11 @@ impl Listing {
             let mut merged = Vec::with_capacity(files.len());
             let (mut old, mut new) = (self.plain.iter().peekable(), new.iter().peekable());
             while let (Some(a), Some(b)) = (old.peek(), new.peek()) {
-                let first = if order(a, b).is_le() { &mut old } else { &mut new };
+                let first = if order(a, b).is_le() {
+                    &mut old
+                } else {
+                    &mut new
+                };
                 merged.extend(first.next());
             }
             merged.extend(old.chain(new));
@@ -167,6 +171,20 @@ impl Listing {
         self.signals
             .get(&file)
             .is_some_and(|signal| signal.changed.is_some())
+    }
+
+    /// Every file, what matters most first.
+    pub fn order(&self) -> Vec<u32> {
+        order::before_typing(&self.plain, &self.changed, &self.signals, None)
+    }
+
+    /// Whether `other` holds the same files, none of them changed since.
+    pub fn same_files(&self, other: &Self) -> bool {
+        self.files.len() == other.files.len()
+            && self.plain.iter().zip(&other.plain).all(|(a, b)| {
+                let (a, b) = (&self.files[*a as usize], &other.files[*b as usize]);
+                a.modified == b.modified && a.path == b.path
+            })
     }
 
     /// What `query` finds, or everything when it is empty, best first.

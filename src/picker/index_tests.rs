@@ -39,7 +39,15 @@ fn every_text_file_at_any_depth_is_listed_and_git_and_binaries_are_not() {
         "odd.weird",
         "empty.unknown",
     ] {
-        put(root, path, if path.starts_with("empty") { "" } else { "text é\n" });
+        put(
+            root,
+            path,
+            if path.starts_with("empty") {
+                ""
+            } else {
+                "text é\n"
+            },
+        );
     }
     put(root, ".git/config", "x");
     put(root, ".git/objects/aa/bb", "x");
@@ -63,13 +71,25 @@ fn every_text_file_at_any_depth_is_listed_and_git_and_binaries_are_not() {
     let (files, cut) = walk(root, MAX_FILES, &[]);
     assert!(!cut);
     let deep = files.iter().find(|file| file.name() == "deep.rs").unwrap();
-    assert_eq!((deep.folder(), deep.depth, deep.hidden), ("src/a/b/c/d", 5, false));
+    assert_eq!(
+        (&deep.path[..deep.name as usize], deep.depth, deep.hidden),
+        ("src/a/b/c/d/", 5, false)
+    );
     assert_eq!(deep.relative(), Path::new("src/a/b/c/d/deep.rs"));
     let on_disk = modified(&fs::metadata(root.join("README.md")).unwrap());
-    let readme = files.iter().find(|file| file.name() == "README.md").unwrap();
-    assert_eq!((readme.folder(), readme.depth), ("", 0));
+    let readme = files
+        .iter()
+        .find(|file| file.name() == "README.md")
+        .unwrap();
+    assert_eq!((readme.name, readme.depth), (0, 0));
     assert_eq!(readme.modified, on_disk);
-    assert!(files.iter().find(|file| file.name() == "ci.yml").unwrap().hidden);
+    assert!(
+        files
+            .iter()
+            .find(|file| file.name() == "ci.yml")
+            .unwrap()
+            .hidden
+    );
 }
 
 #[test]
@@ -128,7 +148,11 @@ fn a_repository_inside_has_its_own_rules_and_outside_one_gitignore_means_nothing
     put(root, "repo/.gitignore", "b.txt\n");
     put(root, "repo/a.txt", "x");
     put(root, "repo/b.txt", "x");
-    put(root, "tagged/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55");
+    put(
+        root,
+        "tagged/CACHEDIR.TAG",
+        "Signature: 8a477f597d28d172789f06886806bc55",
+    );
     put(root, "tagged/deep/c.txt", "x");
     assert_eq!(
         listed(root),
@@ -148,6 +172,8 @@ fn the_project_is_the_repository_around_a_folder_or_the_folder() {
     assert_eq!(project(&root.join("repo/a/b")), root.join("repo"));
     assert_eq!(project(&root.join("tree/a")), root.join("tree"));
     assert_eq!(project(&root.join("alone/a/../a")), root.join("alone/a"));
+    // Neither kind of `.git` is something to open.
+    assert_eq!(listed(&root.join("tree")), Vec::<String>::new());
 }
 
 #[cfg(unix)]

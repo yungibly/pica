@@ -24,7 +24,11 @@ pub fn key(field: &mut Document, key: KeyEvent, clipboard: &mut Clipboard) -> Ed
     let word = control || alt;
     let end = field.text().len();
     let mut select = |head: usize, extend: bool| {
-        let anchor = if extend { field.selection().anchor } else { head };
+        let anchor = if extend {
+            field.selection().anchor
+        } else {
+            head
+        };
         let _ = field.set_selection(Selection { anchor, head });
     };
     match key.code {

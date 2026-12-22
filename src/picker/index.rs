@@ -71,11 +71,6 @@ impl File {
         &self.path[self.name as usize..]
     }
 
-    /// The folders it is in, without a slash at the end.
-    pub fn folder(&self) -> &str {
-        self.path[..self.name as usize].trim_end_matches('/')
-    }
-
     pub fn relative(&self) -> &Path {
         self.raw
             .as_deref()
@@ -136,7 +131,11 @@ impl Rules {
         };
         let ignore = read(".ignore");
         let git = repository.then(|| read(".gitignore")).flatten();
-        if !top && ignore.is_none() && git.is_none() && let Some(above) = above {
+        if !top
+            && ignore.is_none()
+            && git.is_none()
+            && let Some(above) = above
+        {
             return above;
         }
         let top = top.then(|| {
@@ -167,7 +166,10 @@ impl Rules {
         if is_repository(root) {
             return None;
         }
-        let top = root.ancestors().skip(1).find(|above| is_repository(above))?;
+        let top = root
+            .ancestors()
+            .skip(1)
+            .find(|above| is_repository(above))?;
         let mut folders: Vec<_> = root
             .ancestors()
             .skip(1)
@@ -448,7 +450,11 @@ impl Shared {
             let Ok(entry) = entry else { continue };
             let name = entry.file_name();
             match name.to_str() {
-                Some(".git") => repository = !is_home(&path),
+                // A file where the repository is elsewhere.
+                Some(".git") => {
+                    repository = !is_home(&path);
+                    continue;
+                }
                 // Build tools and caches mark folders that hold nothing
                 // worth keeping, let alone opening.
                 Some("CACHEDIR.TAG") if !at_root => return vec![],

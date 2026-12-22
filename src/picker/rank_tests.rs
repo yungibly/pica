@@ -212,7 +212,10 @@ const MEANT: &[(&str, &str)] = &[
     ("save as tests", "src/app_save_as_tests.rs"),
     ("visual run", "tests/ui/visual/run.py"),
     ("tt boot", "tools/tui-test/bootstrap.sh"),
-    ("one dark", "third_party/iterm2-themes/licenses/atom--one-dark-syntax.txt"),
+    (
+        "one dark",
+        "third_party/iterm2-themes/licenses/atom--one-dark-syntax.txt",
+    ),
     // One slip.
     ("mian", "src/main.rs"),
     ("clibpoard", "src/clipboard.rs"),
@@ -280,7 +283,8 @@ fn a_name_counts_for_more_than_its_folders() {
 #[test]
 fn accents_case_and_spelling_on_disk_do_not_matter() {
     // Composed, and decomposed as macOS may spell it.
-    let files = files("notes/Résumé.md\nnotes/Re\u{301}sume\u{301}-old.md\n日本/計画.md\nStraße.txt");
+    let files =
+        files("notes/Résumé.md\nnotes/Re\u{301}sume\u{301}-old.md\n日本/計画.md\nStraße.txt");
     assert_eq!(found(&files, "resume").len(), 2);
     assert_eq!(found(&files, "RÉSUMÉ").len(), 2);
     assert_eq!(found(&files, "計画"), ["日本/計画.md"]);
@@ -311,7 +315,13 @@ fn a_change_or_a_habit_settles_near_ties_and_nothing_else() {
     assert_eq!(plain[..2], ["src/projection/mod.rs", "src/syntax/mod.rs"]);
     for news in [minute, habit] {
         let on = |name: &'static str| {
-            move |path: &str| if path == name { news } else { Signal::default() }
+            move |path: &str| {
+                if path == name {
+                    news
+                } else {
+                    Signal::default()
+                }
+            }
         };
         assert_eq!(
             found_with(&files, "mod", on("src/syntax/mod.rs"))[0],
@@ -349,7 +359,10 @@ fn the_letters_that_matched_are_the_ones_marked() {
         marks("src/workspace/persistence.rs", "work/pers"),
         "    ^^^^     ^^^^^"
     );
-    assert_eq!(marks("src/theme/chrome.rs", "chrome th"), "    ^^    ^^^^^^");
+    assert_eq!(
+        marks("src/theme/chrome.rs", "chrome th"),
+        "    ^^    ^^^^^^"
+    );
     // With a slip, the letters that are there.
     assert_eq!(marks("src/main.rs", "mian"), "    ^^^^");
     assert_eq!(marks("src/main.rs", "zz"), "");

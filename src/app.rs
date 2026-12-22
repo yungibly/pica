@@ -994,6 +994,26 @@ impl App {
         self.layout_key = None;
     }
 
+    /// Select the first match of `query` on a line, as the picker found it,
+    /// or go to the start of the line if the file has changed since.
+    pub(crate) fn go_to_match(&mut self, line: usize, query: &str) {
+        self.go_to(line, 1);
+        let text = self.document.text();
+        let start = self.document.selection().head;
+        let end = text[start..]
+            .find(['\n', '\r'])
+            .map_or(text.len(), |length| start + length);
+        let found = crate::needle::Needle::new(query)
+            .and_then(|needle| needle.matches(text, start).next())
+            .filter(|found| found.end <= end);
+        if let Some(found) = found {
+            self.move_to(found.start, false);
+            self.move_to(found.end, true);
+        }
+        // Find next goes on from here.
+        self.last_query = query.to_owned();
+    }
+
     /// The caret's row and column in `projection`, which must hold it; see
     /// `caret_cell`.
     pub fn caret_position(&self) -> (usize, usize) {

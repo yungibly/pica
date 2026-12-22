@@ -210,7 +210,9 @@ impl Settings {
     }
     /// Whether `pica` on its own opens the picker; unless `start = blank`.
     pub fn starts_with_picker(&self) -> bool {
-        self.values.get("start").is_none_or(|value| value != "blank")
+        self.values
+            .get("start")
+            .is_none_or(|value| value != "blank")
     }
     pub fn save_starts_with_picker(&mut self, on: bool) -> io::Result<()> {
         self.save("start", if on { "picker" } else { "blank" })

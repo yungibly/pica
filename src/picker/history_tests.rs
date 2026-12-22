@@ -14,7 +14,10 @@ fn weights(history: &History, now: i64) -> Vec<(String, f64)> {
 }
 
 fn order(history: &History, now: i64) -> Vec<String> {
-    weights(history, now).into_iter().map(|(path, _)| path).collect()
+    weights(history, now)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
 }
 
 #[test]
@@ -133,7 +136,11 @@ fn it_never_grows_past_its_bounds() {
     assert_eq!(order(&history, NOW)[0], "new.rs");
     let huge = PathBuf::from(format!("/p/{}", "x".repeat(MAX_PATH)));
     history.record(&huge, NOW);
-    assert!(!History::open(dir.path().to_owned()).files.contains_key(&huge));
+    assert!(
+        !History::open(dir.path().to_owned())
+            .files
+            .contains_key(&huge)
+    );
 }
 
 #[test]
