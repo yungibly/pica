@@ -213,6 +213,8 @@ pub struct Workspace {
     bindings: bindings::Bindings,
     /// The key that just answered a question, until it stops repeating.
     answered: Option<Answer>,
+    /// The last press of the button on a list: when, and on which cell.
+    list_press: Option<(Instant, (u16, u16))>,
     /// A key sent by a command or a binding, which bindings leave alone.
     synthetic: bool,
     pub should_exit: bool,
@@ -238,6 +240,7 @@ impl Workspace {
             last_typed: None,
             bindings: bindings::Bindings::default(),
             answered: None,
+            list_press: None,
             synthetic: false,
             area: Rect::new(0, 0, 80, 24),
             layout_valid: false,
@@ -966,6 +969,10 @@ impl Workspace {
     /// and for as long as they keep coming `REPEAT_GAP` apart. Any other
     /// key, or a pause, ends that; so answering several questions with one
     /// key takes a beat between them.
+    ///
+    /// One click chooses in every list, and people double click all the same.
+    /// The second press is dropped, so that it does not move the caret of the
+    /// file the first one opened, or choose in the folder it went into.
     pub(crate) fn handle_event_at(&mut self, event: Event, mut clock: impl FnMut() -> Instant) {
         if matches!(event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             return;
@@ -985,11 +992,30 @@ impl Workspace {
             }
             self.answered = None;
         }
+        let clicked = match &event {
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                Some((mouse.column, mouse.row))
+            }
+            _ => None,
+        };
+        if let (Some(cell), Some((at, same))) = (clicked, self.list_press)
+            && cell == same
+            && now.saturating_duration_since(at) <= crate::app::MULTI_CLICK
+        {
+            return;
+        }
+        let on_list = clicked.filter(|_| {
+            self.choice.is_some() || self.palette.is_some() || self.files.picker.is_some()
+        });
         let asked = pressed
             .filter(|key| key.answers())
             .and_then(|key| Some((key, self.question()?)));
         self.dispatch(event);
         self.offer_kept();
+        if clicked.is_some() || pressed.is_some() {
+            // Opening a file can take longer than the second press.
+            self.list_press = on_list.map(|cell| (clock(), cell));
+        }
         // A character that made the question go away, or gave way to the
         // next one, answered it.
         if let Some((key, asked)) = asked
