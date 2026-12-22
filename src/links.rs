@@ -491,13 +491,14 @@ mod tests {
         for offset in [0, 1, 2, 3, at - 5_000, at + 5_000, long.len()] {
             assert_eq!(bare_url(&long, offset), None, "offset {offset}");
         }
-        let started = std::time::Instant::now();
-        for _ in 0..200 {
-            std::hint::black_box(bare_url(&long, at));
-        }
+        let spent = crate::cpu_time::spent(|| {
+            for _ in 0..200 {
+                std::hint::black_box(bare_url(&long, at));
+            }
+        });
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
-            "a megabyte line must not be scanned on every frame"
+            spent < std::time::Duration::from_secs(2),
+            "a megabyte line must not be scanned on every frame: {spent:?}"
         );
         let wide = "界 https://例え.example/パス 界";
         assert_eq!(

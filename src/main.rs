@@ -2,6 +2,8 @@ mod app;
 mod cli;
 mod clipboard;
 mod closing;
+#[cfg(test)]
+mod cpu_time;
 mod file_io;
 mod icons;
 mod keys;

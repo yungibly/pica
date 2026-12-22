@@ -248,14 +248,14 @@ fn endless_lines_cost_no_more_than_short_ones() {
         let path = folder.file(name, format!("{half}NEEDLE{half}"));
         preview.show(&path, Some(1), "NEEDLE");
         settle(&mut preview);
-        let start = Instant::now();
-        for _ in 0..20 {
-            let shown = rows(&paint(&mut preview, 120, 40)).concat();
-            assert!(shown.contains("NEEDLE"), "{name}");
-            preview.scroll(1);
-        }
-        let took = start.elapsed();
-        assert!(took < Duration::from_secs(4), "{name} took {took:?}");
+        let spent = crate::cpu_time::spent(|| {
+            for _ in 0..20 {
+                let shown = rows(&paint(&mut preview, 120, 40)).concat();
+                assert!(shown.contains("NEEDLE"), "{name}");
+                preview.scroll(1);
+            }
+        });
+        assert!(spent < Duration::from_secs(4), "{name} took {spent:?}");
     }
 }
 

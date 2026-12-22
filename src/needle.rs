@@ -329,11 +329,12 @@ mod tests {
 
     #[test]
     fn hostile_text_takes_no_longer_than_its_size_deserves() {
-        let start = std::time::Instant::now();
-        assert!(found("e", &"e\u{301}".repeat(20_000)).is_empty());
-        found("🇦", &"🇦".repeat(20_000));
-        assert!(found("👩", &"👩\u{200d}".repeat(20_000)).len() <= 1);
-        assert_eq!(found("a", &"a".repeat(40_000)).len(), 40_000);
-        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        let spent = crate::cpu_time::spent(|| {
+            assert!(found("e", &"e\u{301}".repeat(20_000)).is_empty());
+            found("🇦", &"🇦".repeat(20_000));
+            assert!(found("👩", &"👩\u{200d}".repeat(20_000)).len() <= 1);
+            assert_eq!(found("a", &"a".repeat(40_000)).len(), 40_000);
+        });
+        assert!(spent.as_secs() < 20, "{spent:?}");
     }
 }
