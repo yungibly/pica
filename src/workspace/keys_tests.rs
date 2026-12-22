@@ -1,4 +1,4 @@
-//! Workspace keys: micro's per-tab Ctrl+Q, the palette and tab switching.
+//! Workspace keys: closing and quitting, the palette and tab switching.
 use super::*;
 use crossterm::event::KeyEvent;
 use palette::Entry;
@@ -19,32 +19,32 @@ fn draw(app: &mut Workspace) {
 }
 
 #[test]
-fn ctrl_q_closes_the_current_tab_and_quits_after_the_last() {
+fn ctrl_w_closes_the_current_tab_and_quits_after_the_last() {
     let mut app = Workspace::open(None).unwrap();
     ctrl(&mut app, 't');
     app.handle_event(Event::Paste("draft".into()));
     // A dirty tab asks first; discarding closes only that tab.
-    ctrl(&mut app, 'q');
+    ctrl(&mut app, 'w');
     assert!(app.pending.is_some());
     draw(&mut app);
     plain(&mut app, 'n');
     assert_eq!(app.tabs.len(), 1);
     assert!(!app.should_exit);
     // The last tab, when clean, closes at once and quits.
-    ctrl(&mut app, 'q');
+    ctrl(&mut app, 'w');
     assert!(app.should_exit);
 }
 
 #[test]
-fn ctrl_q_on_a_dirty_last_tab_can_cancel_discard_or_save() {
+fn ctrl_w_on_a_dirty_last_tab_can_cancel_discard_or_save() {
     let mut app = Workspace::open(None).unwrap();
     app.handle_event(Event::Paste("keep".into()));
-    ctrl(&mut app, 'q');
+    ctrl(&mut app, 'w');
     draw(&mut app);
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(!app.should_exit);
     assert_eq!(app.editor().document.text(), "keep");
-    ctrl(&mut app, 'q');
+    ctrl(&mut app, 'w');
     draw(&mut app);
     plain(&mut app, 'n');
     assert!(app.should_exit);
@@ -57,36 +57,114 @@ fn ctrl_q_on_a_dirty_last_tab_can_cancel_discard_or_save() {
     // Saving then closing the file's tab leaves the untitled tab open.
     key(&mut app, KeyCode::Char(','), KeyModifiers::ALT);
     app.handle_event(Event::Paste("new ".into()));
-    ctrl(&mut app, 'q');
+    ctrl(&mut app, 'w');
     draw(&mut app);
     plain(&mut app, 'y');
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "new old");
     assert_eq!(app.tabs.len(), 1);
     assert!(!app.should_exit);
     assert!(app.editor().path().is_none());
+    ctrl(&mut app, 'w');
+    assert!(app.should_exit);
+}
+
+#[test]
+fn ctrl_q_quits_after_asking_about_every_dirty_tab() {
+    let from_the_list = |app: &mut Workspace| {
+        ctrl(app, 'e');
+        app.handle_event(Event::Paste("quit".into()));
+        draw(app);
+        key(app, KeyCode::Enter, KeyModifiers::NONE);
+    };
+    let the_key = |app: &mut Workspace| ctrl(app, 'q');
+    for quit in [&from_the_list as &dyn Fn(&mut Workspace), &the_key] {
+        let mut app = Workspace::open(None).unwrap();
+        app.handle_event(Event::Paste("first".into()));
+        ctrl(&mut app, 'n');
+        app.handle_event(Event::Paste("second".into()));
+        quit(&mut app);
+        assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
+        assert_eq!(app.active, 0);
+        // Esc keeps every tab, also the one already let go.
+        draw(&mut app);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.tabs.len(), 2);
+        app.beat();
+        quit(&mut app);
+        draw(&mut app);
+        plain(&mut app, 'n');
+        draw(&mut app);
+        // Each tab is answered with a press of its own, a beat apart.
+        app.beat();
+        plain(&mut app, 'n');
+        assert!(app.should_exit);
+    }
+    // With nothing unsaved it quits at once, whatever is open.
+    let mut app = Workspace::open(None).unwrap();
+    app.new_tab();
     ctrl(&mut app, 'q');
     assert!(app.should_exit);
 }
 
 #[test]
-fn quit_all_stays_in_the_palette_and_checks_every_dirty_tab() {
+fn lists_and_fields_close_with_ctrl_w_and_give_way_to_other_keys() {
+    let control = KeyModifiers::CONTROL;
+    let shift = control | KeyModifiers::SHIFT;
+    type Open = fn(&mut Workspace);
+    let lists: [Open; 4] = [
+        |app| app.open_palette(false),
+        |app| app.open_palette(true),
+        |app| app.open_themes(),
+        |app| app.open_documents(),
+    ];
+    for (index, open) in lists.into_iter().enumerate() {
+        let start = || {
+            let mut app = Workspace::open(None).unwrap();
+            app.handle_event(Event::Paste("text".into()));
+            open(&mut app);
+            draw(&mut app);
+            app
+        };
+        let listed = |app: &Workspace| app.palette.is_some() || app.choice.is_some();
+        // Each closes the list, and only that.
+        for (c, modifiers) in [('w', control), ('e', control), ('P', shift)] {
+            let mut app = start();
+            key(&mut app, KeyCode::Char(c), modifiers);
+            assert!(!listed(&app), "{index} {c}");
+            assert!(app.pending.is_none() && !app.should_exit);
+            assert_eq!(app.tabs.len(), 1);
+        }
+        for (c, modifiers) in [('p', control), ('o', control), ('f', shift)] {
+            let mut app = start();
+            key(&mut app, KeyCode::Char(c), modifiers);
+            assert!(!listed(&app) && app.browser.is_some(), "{index} {c}");
+        }
+        let mut app = start();
+        ctrl(&mut app, 'q');
+        assert!(!listed(&app));
+        assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
+        // Someone whose Ctrl+Q does something else only leaves the list.
+        let mut app = start();
+        app.bindings = bindings::Bindings::parse("ctrl+q = close-tab\n").0;
+        ctrl(&mut app, 'q');
+        assert!(!listed(&app) && app.pending.is_none());
+        assert_eq!(app.editor().document.text(), "text");
+    }
+    // From Save as too, and the theme being tried on is put back.
     let mut app = Workspace::open(None).unwrap();
-    app.handle_event(Event::Paste("first".into()));
-    ctrl(&mut app, 't');
-    app.handle_event(Event::Paste("second".into()));
-    ctrl(&mut app, 'e');
-    app.handle_event(Event::Paste("quit".into()));
-    draw(&mut app);
-    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    app.handle_event(Event::Paste("text".into()));
+    ctrl(&mut app, 's');
+    assert!(app.editor().saving_as());
+    ctrl(&mut app, 'q');
+    assert!(!app.editor().saving_as());
     assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
-    assert_eq!(app.active, 0);
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    let before = current_theme();
+    app.open_themes();
     draw(&mut app);
-    plain(&mut app, 'n');
-    draw(&mut app);
-    // Each tab is answered with a press of its own, a beat apart.
-    app.beat();
-    plain(&mut app, 'n');
-    assert!(app.should_exit);
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    ctrl(&mut app, 'q');
+    assert_eq!(current_theme(), before);
 }
 
 #[test]
@@ -110,16 +188,17 @@ fn ctrl_e_opens_commands_and_a_bare_number_goes_to_that_line() {
     draw(&mut app);
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(app.editor().document.selection().head, 6);
-    // Ctrl+L asks for a line, and accepts a column too.
-    ctrl(&mut app, 'l');
-    assert!(app.palette.as_ref().unwrap().line_mode);
-    app.handle_event(Event::Paste("1:3".into()));
-    draw(&mut app);
-    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(app.editor().document.selection().head, 2);
-    // Ctrl+Q leaves the palette, as at micro's command prompt.
+    // Ctrl+G and Ctrl+L ask for a line, and accept a column too.
+    for (c, target, head) in [('g', "1:3", 2), ('l', "2", 4)] {
+        ctrl(&mut app, c);
+        assert!(app.palette.as_ref().unwrap().line_mode);
+        app.handle_event(Event::Paste(target.into()));
+        draw(&mut app);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.editor().document.selection().head, head);
+    }
     ctrl(&mut app, 'e');
-    ctrl(&mut app, 'q');
+    ctrl(&mut app, 'w');
     assert!(app.palette.is_none());
     assert!(app.pending.is_none());
     assert!(!app.should_exit);
@@ -145,31 +224,31 @@ fn line_entries_parse_lines_and_columns_strictly() {
 }
 
 #[test]
-fn old_keys_no_longer_open_workspace_commands() {
+fn f1_is_help_and_ctrl_w_closes_it_before_the_tab() {
     let mut app = Workspace::open(None).unwrap();
     app.handle_event(Event::Paste("text".into()));
-    // Ctrl+G is help, not Go to line.
-    ctrl(&mut app, 'g');
-    assert!(app.palette.is_none());
-    assert!(app.editor().has_modal());
-    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    // Ctrl+N is Find next, and Ctrl+W is Find; neither touches tabs.
-    ctrl(&mut app, 'n');
-    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    ctrl(&mut app, 'w');
-    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(app.tabs.len(), 1);
-    assert!(app.pending.is_none());
-    // Function keys stay as silent aliases.
+    for close in [
+        (KeyCode::F(1), KeyModifiers::NONE),
+        (KeyCode::Char('w'), KeyModifiers::CONTROL),
+        (KeyCode::Esc, KeyModifiers::NONE),
+    ] {
+        key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        assert!(app.editor().has_modal());
+        key(&mut app, close.0, close.1);
+        assert!(!app.editor().has_modal(), "{close:?}");
+        assert_eq!(app.tabs.len(), 1);
+        assert!(app.pending.is_none() && !app.should_exit);
+    }
+    // Function keys from earlier versions still work.
     key(&mut app, KeyCode::F(2), KeyModifiers::NONE);
     assert!(app.palette.is_some());
 }
 
 #[test]
-fn ctrl_t_and_alt_comma_period_manage_tabs() {
+fn ctrl_n_and_alt_comma_period_manage_tabs() {
     let mut app = Workspace::open(None).unwrap();
     app.handle_event(Event::Paste("first".into()));
-    ctrl(&mut app, 't');
+    ctrl(&mut app, 'n');
     assert_eq!(app.tabs.len(), 2);
     assert_eq!(app.active, 1);
     assert!(app.editor().is_markdown());
@@ -219,10 +298,11 @@ fn palette_hints_name_primary_keys() {
         assert_eq!(Command::Ruler.shortcut(markdown).is_empty(), markdown);
     }
     for (command, hint) in [
-        (Command::New, "Ctrl+T"),
-        (Command::Close, "Ctrl+Q"),
-        (Command::GoToLine, "Ctrl+L"),
-        (Command::Help, "Ctrl+G"),
+        (Command::New, "Ctrl+N"),
+        (Command::SaveAs, "Ctrl+Shift+S"),
+        (Command::Close, "Ctrl+W"),
+        (Command::GoToLine, "Ctrl+G"),
+        (Command::Help, "F1"),
         (Command::Open, "Ctrl+P"),
         (Command::FindInFiles, "Ctrl+Shift+F"),
         (Command::FindNext, "F3"),
@@ -233,10 +313,16 @@ fn palette_hints_name_primary_keys() {
         (Command::Task, "Alt+T"),
         (Command::PreviousTab, "Alt+,"),
         (Command::NextTab, "Alt+."),
-        (Command::Quit, ""),
+        (Command::Quit, "Ctrl+Q"),
     ] {
         assert_eq!(command.shortcut(true), hint, "{command:?}");
     }
+    // A first key given another job leaves the command its second one.
+    let (bindings, _) = bindings::Bindings::parse("ctrl+n = none\nctrl+g = find\n");
+    let palette = Palette::new(false, true, &bindings);
+    assert_eq!(palette.shortcut(Command::New), "Ctrl+T");
+    assert_eq!(palette.shortcut(Command::GoToLine), "Ctrl+L");
+    assert_eq!(palette.shortcut(Command::Help), "F1");
 }
 
 #[test]
@@ -350,8 +436,15 @@ fn cmd_keys_edit_the_document_like_a_mac_app() {
     key(&mut app, KeyCode::Left, KeyModifiers::ALT);
     cmd(&mut app, KeyCode::Backspace);
     assert_eq!(text(&app), "one two\nfour");
+    // Tabs: two ways to a new one, one to close it, and quitting asks.
     cmd(&mut app, KeyCode::Char('t'));
+    cmd(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.tabs.len(), 3);
+    cmd(&mut app, KeyCode::Char('w'));
     assert_eq!(app.tabs.len(), 2);
+    cmd(&mut app, KeyCode::Char('q'));
+    assert_eq!(app.pending.as_ref().unwrap().intent, Intent::Quit);
+    assert_eq!(app.active, 0);
 }
 
 #[test]
@@ -424,4 +517,43 @@ fn keys_conf_can_name_cmd_and_leaves_the_other_cmd_keys_alone() {
     assert_eq!(app.editor().document.text(), "line\nline");
     cmd(&mut app, KeyCode::Char('z'));
     assert_eq!(app.editor().document.text(), "line");
+}
+
+#[test]
+fn a_message_leaves_by_itself_but_not_from_behind_the_file_browser() {
+    let mut app = Workspace::open(None).unwrap();
+    app.editor_mut().inform("Copied");
+    draw(&mut app);
+    assert!(!app.tick());
+    app.editor().age_message(std::time::Duration::from_secs(5));
+    assert!(app.tick());
+    assert!(!app.tick());
+    app.open_files();
+    app.editor_mut().inform("Copied");
+    draw(&mut app);
+    assert!(!app.editor().message_was_drawn());
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    app.editor_mut().inform("Copied");
+    draw(&mut app);
+    assert!(app.editor().message_was_drawn());
+}
+
+#[test]
+fn the_question_before_quitting_mentions_other_tabs_only_when_some_are_unsaved() {
+    let mut app = Workspace::open(None).unwrap();
+    app.editor_mut().document.insert("one");
+    let asked = |app: &mut Workspace| {
+        app.request(Intent::Quit);
+        let text = crate::simulation::snapshot(app, 80, 24).unwrap();
+        key(app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(text.contains("Save changes before quitting?"), "{text}");
+        text.contains("Other unsaved tabs")
+    };
+    assert!(!asked(&mut app));
+    app.new_tab();
+    assert!(!asked(&mut app));
+    // The question brought the first tab to the front.
+    app.switch(1);
+    app.editor_mut().document.insert("two");
+    assert!(asked(&mut app));
 }

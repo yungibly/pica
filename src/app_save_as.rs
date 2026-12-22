@@ -357,14 +357,8 @@ impl App {
             self.refresh_mode();
             self.layout_key = None;
         }
-        let name = self
-            .file
-            .as_ref()
-            .map(|file| safe_text(&file.path.display().to_string()))
-            .unwrap_or_default();
-        self.message = format!("Saved {name}");
-        self.message_is_error = false;
-        self.message_origin = MessageOrigin::General;
+        self.dismiss_message();
+        self.inform("Saved");
         self.last_disk_change = None;
         self.document.mark_saved();
         self.overlay = Overlay::None;

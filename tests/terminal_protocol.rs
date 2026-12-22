@@ -20,6 +20,7 @@ const PUSH: &[u8] = b"\x1b[>1u";
 const POP: &[u8] = b"\x1b[<1u";
 const LEAVE: &[u8] = b"\x1b[?1049l";
 const SAVE: &[u8] = b"\x1b[115;5u";
+const CLOSE: &[u8] = b"\x1b[119;5u";
 const QUIT: &[u8] = b"\x1b[113;5u";
 const EXITED: &[u8] = b"PICA_EXIT=0";
 
@@ -755,9 +756,9 @@ fn ctrl_click_on_a_relative_link_opens_that_file_in_a_tab() {
         fs::read_to_string(&other).unwrap() == "!target\n"
     });
     assert_eq!(fs::read_to_string(&session.fixture).unwrap(), source);
-    // Closing its tab returns to the first document, which then quits.
+    // Closing its tab returns to the first document.
     let shown = count(&session.transcript, b"protocol.md");
-    session.send(QUIT);
+    session.send(CLOSE);
     session.until("the first document again", |s| {
         count(&s.transcript, b"protocol.md") > shown
     });
@@ -835,15 +836,8 @@ fn abandon(state: &Path, untitled: bool, text: &str, ending: Ending) -> PathBuf 
             session.until("the unsaved question", |s| {
                 count(&s.transcript, b"Discard") > 0
             });
+            // Beside untitled text the file's own tab has nothing to ask about.
             session.send(b"n");
-            if untitled {
-                // The file's own tab is left, with nothing unsaved in it.
-                let shown = count(&session.transcript, b"protocol.md");
-                session.until("the file again", |s| {
-                    count(&s.transcript, b"protocol.md") > shown
-                });
-                session.send(QUIT);
-            }
             session.left_in_order(EXITED);
         }
     }

@@ -303,7 +303,7 @@ mod tests {
         let caret = app.editor().document.selection().head;
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.editor().document.selection().head, caret);
-        assert!(draw(&mut app, 80, 24).contains("Document changed"));
+        assert!(draw(&mut app, 80, 24).contains("The headings changed"));
         app.editor_mut().document = pica::Document::new("No sections here.");
         key(&mut app, KeyCode::F(11));
         assert!(draw(&mut app, 80, 24).contains("No headings in this document"));

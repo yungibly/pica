@@ -124,7 +124,7 @@ fn run() -> io::Result<()> {
                     app.set_wrap(false);
                 }
             }
-            Err(error) => app.editor_mut().set_message(error.to_string()),
+            Err(error) => app.editor_mut().news(error.to_string()),
         }
     }
     if !terminal::run(&mut app)? {
