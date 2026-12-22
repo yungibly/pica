@@ -239,6 +239,11 @@ impl Queue {
     fn waiting(&self) -> usize {
         self.first.len() + self.next.len() + self.last.len()
     }
+    fn clear(&mut self) {
+        self.first.clear();
+        self.next.clear();
+        self.last.clear();
+    }
 }
 
 struct Shared {
@@ -402,14 +407,17 @@ impl Shared {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
-            let below = self.read(folder, &mut kinds);
+            let mut below = self.read(folder, &mut kinds);
             let mut queue = locked(&self.queue);
             queue.active -= 1;
             if self.count.load(Ordering::Relaxed) >= self.limit {
                 if queue.waiting() > 0 || !below.is_empty() {
                     self.cut.store(true, Ordering::Relaxed);
                 }
-                queue.finished = true;
+                // Nothing more fits. The walk ends when the threads still
+                // reading have handed over what they counted.
+                queue.clear();
+                below.clear();
             }
             for folder in below {
                 if queue.waiting() >= MAX_WAITING {

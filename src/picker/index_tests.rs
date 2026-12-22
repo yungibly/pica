@@ -227,6 +227,11 @@ fn a_huge_folder_is_cut_short_and_keeps_what_is_near_and_what_was_opened() {
     assert!(has("top.txt") && has("mine.txt"));
     let (files, cut) = walk(root, 202, &[]);
     assert_eq!((files.len(), cut), (202, false));
+    // A full list is all there is once the walk says it is finished, also
+    // when other threads were still busy as it filled up.
+    for _ in 0..300 {
+        assert_eq!(walk(root, 50, &[]).0.len(), 50);
+    }
 }
 
 #[test]
