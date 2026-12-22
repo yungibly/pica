@@ -22,6 +22,7 @@ use crate::{
     app::App,
     browser::{Action as BrowserAction, Browser},
     clipboard::Clipboard,
+    keys,
     projection::safe_text,
 };
 use crossterm::event::{
@@ -91,9 +92,7 @@ impl Held {
                 KeyCode::Char(c) => KeyCode::Char(c.to_lowercase().next().unwrap_or(c)),
                 code => code,
             },
-            chord: key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT),
+            chord: keys::chord(key),
         }
     }
 
@@ -892,7 +891,7 @@ impl Workspace {
 
     fn handle_choice(&mut self, event: Event) {
         let mut choice = self.choice.take().expect("open picker");
-        match choice.picker.handle(event) {
+        match choice.picker.handle(event, &mut self.clipboard) {
             // Ctrl+Q aborts a picker, as it aborts micro's prompts.
             ChoiceAction::Cancel | ChoiceAction::Quit => {
                 if let ChoiceMode::Theme { original, .. } = choice.mode {
@@ -957,6 +956,10 @@ impl Workspace {
                 {
                     self.editor_mut().set_theme(*theme);
                 }
+                self.choice = Some(choice);
+            }
+            ChoiceAction::Notice(notice) => {
+                self.editor_mut().inform(notice);
                 self.choice = Some(choice);
             }
             ChoiceAction::None => self.choice = Some(choice),
@@ -1036,12 +1039,38 @@ impl Workspace {
         }
     }
 
+    /// Whether the user's own keys count now: wherever commands are
+    /// available, so not in the palette, pickers, the browser or prompts.
+    fn takes_bindings(&self) -> bool {
+        !self.synthetic
+            && self.choice.is_none()
+            && self.palette.is_none()
+            && self.browser.is_none()
+            && self.pending.is_none()
+            && self.editor().workspace_commands_allowed()
+    }
+
     fn dispatch(&mut self, event: Event) {
+        let event = match event {
+            Event::Key(key) => Event::Key(keys::normalized(key)),
+            event => event,
+        };
+        // Past this point no key is held with Cmd, except one the user bound:
+        // it has become the key that does its job, or it does nothing.
+        if let Event::Key(key) = &event
+            && keys::commanded(key)
+            && !(self.takes_bindings() && self.bindings.lookup(key).is_some())
+        {
+            if key.kind != KeyEventKind::Release
+                && let Some((code, modifiers)) = keys::from_command(key)
+            {
+                self.send(code, modifiers);
+            }
+            return;
+        }
         // Workspace commands may return without reaching App, including a tab
         // switch to the already active tab. They still end a typing transaction.
-        let typing = matches!(&event, Event::Key(key)
-            if matches!(key.code, KeyCode::Char(_))
-                && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+        let typing = matches!(&event, Event::Key(key) if keys::typed(key).is_some());
         if !typing {
             self.editor_mut().document.break_undo_group();
         }
@@ -1055,9 +1084,7 @@ impl Workspace {
         }
         // Keys that edit the document's text hold the outline as it is.
         if let Event::Key(key) = &event {
-            let edits = !key
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            let edits = !keys::chord(key)
                 && matches!(
                     key.code,
                     KeyCode::Char(_)
@@ -1095,13 +1122,14 @@ impl Workspace {
             return;
         }
         if let Some(palette) = &mut self.palette {
-            match palette.handle(event) {
+            match palette.handle(event, &mut self.clipboard) {
                 PaletteAction::Close => self.palette = None,
                 PaletteAction::Command(command) => self.run_command(command),
                 PaletteAction::Line(line, column) => {
                     self.palette = None;
                     self.editor_mut().go_to(line, column);
                 }
+                PaletteAction::Notice(notice) => self.editor_mut().inform(notice),
                 PaletteAction::None => {}
             }
             return;
@@ -1191,10 +1219,8 @@ impl Workspace {
             self.forward(event);
             return;
         }
-        // The user's own keys come before the defaults, wherever commands
-        // are available: not in the palette, pickers, the browser or prompts.
-        if !self.synthetic
-            && self.editor().workspace_commands_allowed()
+        // The user's own keys come before the defaults.
+        if self.takes_bindings()
             && let Event::Key(key) = &event
             && let Some(bound) = self.bindings.lookup(key)
         {
@@ -1215,8 +1241,7 @@ impl Workspace {
                         self.open_palette(false);
                         return;
                     }
-                    // Ctrl+Shift with a letter arrives in either case.
-                    KeyCode::Char('p' | 'P') if ctrl && shift => {
+                    KeyCode::Char('p') if ctrl && shift => {
                         self.open_palette(false);
                         return;
                     }
@@ -1284,7 +1309,7 @@ impl Workspace {
                         self.open_files();
                         return;
                     }
-                    KeyCode::Char('f' | 'F') if ctrl && shift => {
+                    KeyCode::Char('f') if ctrl && shift => {
                         self.open_text_search();
                         return;
                     }
@@ -1534,7 +1559,7 @@ impl Workspace {
             && !self.sidebar.focused
             && self.pending.as_ref().is_none_or(|p| p.saving);
         let sidebar_width = if sidebar_visible {
-            if area.width >= 90 { 27 } else { 23 }
+            if area.width >= 90 { 28 } else { 24 }
         } else {
             0
         };
@@ -1587,7 +1612,8 @@ impl Workspace {
             let sidebar_area =
                 Rect::new(area.x, area.y, sidebar_width, area.height.saturating_sub(1));
             let caret = self.editor().document.selection().head;
-            self.sidebar.draw(frame, sidebar_area, caret);
+            let top = crate::app::body_top(header, area.height);
+            self.sidebar.draw(frame, sidebar_area, top, caret);
         }
         self.editor().draw_footer(frame, area);
         if self.editor().has_modal() {
@@ -1613,6 +1639,7 @@ impl Workspace {
         if let Some(choice) = &mut self.choice {
             choice.picker.draw(frame);
         }
+        crate::theme::settle(frame.buffer_mut());
     }
 }
 
@@ -1953,10 +1980,10 @@ mod tests {
             .unwrap()
             .0;
         let x = app.editor().viewport.x;
-        assert_eq!(app.editor().viewport.y, 1);
-        pointer(&mut app, Down(Left), x + 2, 1);
+        assert_eq!(app.editor().viewport.y, 2);
+        pointer(&mut app, Down(Left), x + 2, 2);
         draw(&mut app, 80, 24);
-        pointer(&mut app, Drag(Left), x + 4, 1);
+        pointer(&mut app, Drag(Left), x + 4, 2);
         draw(&mut app, 80, 24);
         pointer(&mut app, Drag(Left), first.x, 0);
         draw(&mut app, 80, 24);
@@ -1965,7 +1992,7 @@ mod tests {
         assert_eq!(app.editor().document.selected_text(), "co");
         // The release ended the drag, so a stray motion report selects nothing.
         draw(&mut app, 80, 24);
-        pointer(&mut app, Drag(Left), x + 6, 2);
+        pointer(&mut app, Drag(Left), x + 6, 3);
         assert_eq!(app.editor().document.selected_text(), "co");
         // A click on a tab still switches to it.
         draw(&mut app, 80, 24);
@@ -1996,10 +2023,7 @@ mod tests {
             let terminal = draw(&mut app, 120, 24);
             assert!(app.sidebar.focused);
             let rect = new_document_button(&app).unwrap();
-            assert_eq!(
-                terminal.backend().buffer()[(rect.x + 1, rect.y)].symbol(),
-                "+"
-            );
+            assert_eq!(terminal.backend().buffer()[(rect.x, rect.y)].symbol(), "+");
             let mouse = MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column: rect.x + 1,
@@ -2106,7 +2130,7 @@ mod tests {
             .unwrap()
             .0;
         let first = &terminal.backend().buffer()[(active.x, active.y)];
-        assert_eq!(first.symbol(), "▎");
+        assert_eq!(first.symbol(), "u");
         assert!(first.modifier.contains(Modifier::BOLD));
         assert!(!first.modifier.contains(Modifier::REVERSED));
         assert_ne!(first.bg, Color::Reset);
@@ -2117,20 +2141,20 @@ mod tests {
             .find(|(_, target)| matches!(target, tabs::Target::Activate(index) if *index != app.active))
             .unwrap()
             .0;
-        assert_ne!(
-            first.bg,
-            terminal.backend().buffer()[(inactive.x, inactive.y)].bg
-        );
-        for x in 0..80 {
-            assert_ne!(terminal.backend().buffer()[(x, 0)].bg, Color::Reset);
+        let other = &terminal.backend().buffer()[(inactive.x, inactive.y)];
+        assert_eq!(first.fg, crate::theme::palette().foreground);
+        assert_eq!(other.fg, crate::theme::palette().muted);
+        assert!(!other.modifier.contains(Modifier::BOLD));
+        // The names stand on the page itself, not on a bar.
+        for (x, y) in (0..80).flat_map(|x| [(x, 0), (x, 1)]) {
             assert_eq!(
-                terminal.backend().buffer()[(x, 1)].bg,
+                terminal.backend().buffer()[(x, y)].bg,
                 crate::theme::palette().background
             );
         }
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
         assert!(snapshot.lines().next().unwrap().contains("untitled ●"));
-        assert!(snapshot.lines().nth(1).unwrap().contains("draft"));
+        assert!(snapshot.lines().nth(2).unwrap().contains("draft"));
         assert!(snapshot.contains("1:6"));
         for redundant in [
             "markdown",
@@ -2147,7 +2171,7 @@ mod tests {
         ctrl(&mut app, 'r');
         let snapshot = crate::simulation::snapshot(&mut app, 80, 24).unwrap();
         // Source view shows itself by its line numbers, not by a label.
-        assert!(snapshot.lines().nth(1).unwrap().starts_with("  1  draft"));
+        assert!(snapshot.lines().nth(2).unwrap().starts_with("  1  draft"));
         assert!(!snapshot.lines().next().unwrap().contains("source"));
         // A lone document has no tab row: its first line is the first row,
         // and the status line names it.
@@ -2914,7 +2938,7 @@ mod tests {
             .0;
         key(&mut app, KeyCode::F(1), KeyModifiers::NONE);
         let text = crate::simulation::snapshot(&mut app, 120, 36).unwrap();
-        assert!(text.contains("pica · Help"));
+        assert!(text.contains("╭ Help "));
         assert!(app.sidebar.hits.is_empty());
         assert!(app.tab_hits.is_empty());
         click_rect(&mut app, target);
@@ -2983,9 +3007,9 @@ mod tests {
             "Save changes before quitting?",
             "Other unsaved tabs are checked next;",
             "cancelling keeps every tab.",
-            " Y  Save",
-            " N  Discard",
-            " Esc  Cancel",
+            " Y Save",
+            " N Discard",
+            " Esc Cancel",
         ] {
             assert!(text.contains(part), "{part:?} in {text}");
         }
@@ -3038,7 +3062,7 @@ mod tests {
             // Without the outline, a lone document keeps the whole window:
             // no tab row, and text from the first row and the left margin.
             assert_eq!(app.header, shown, "{path:?}");
-            assert_eq!(app.editor().viewport.y, u16::from(shown), "{path:?}");
+            assert_eq!(app.editor().viewport.y, if shown { 2 } else { 0 });
             assert_eq!(snapshot.contains("Outline"), shown, "{snapshot}");
             assert!(!snapshot.contains("No headings"), "{snapshot}");
             assert!(app.tab_hits.is_empty() != shown);
@@ -3096,7 +3120,7 @@ mod tests {
         draw(&mut app, 120, 36);
         assert!(app.sidebar.area.width > 0 && app.header);
         let beside = app.editor().viewport;
-        assert_eq!(beside.y, 1);
+        assert_eq!(beside.y, 2);
         assert!(beside.x > alone.x);
         assert!(!app.sidebar.held && !app.tick());
         // Deleting the only heading and retyping it never collapses the
@@ -3170,7 +3194,7 @@ mod tests {
         pointer(&mut app, Down(Left), x + 3, 0);
         pointer(&mut app, Up(Left), x + 3, 0);
         assert_eq!(app.editor().document.selection(), caret);
-        assert_eq!(app.editor().viewport.y, 1);
+        assert_eq!(app.editor().viewport.y, 2);
     }
 
     #[test]

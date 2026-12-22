@@ -1,7 +1,8 @@
 use crate::syntax::{Highlighter, Language};
 use crate::{
-    clipboard::{self, Clipboard},
+    clipboard::Clipboard,
     file_io::{ExternalChange, FileState},
+    keys::{self, Field},
     projection::{Affinity, Fill, FillKind, Parsed, Projection, Resume, Window, safe_text},
     search::{
         Action as SearchAction, Button as SearchButton, FieldDrag, FieldGlyph, FieldMap, Focus,
@@ -26,28 +27,6 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) use crate::theme::document_style;
 use crate::theme::{self, Theme, palette};
 use crate::ui;
-
-pub(crate) fn chrome_style() -> Style {
-    let colors = palette();
-    Style::default().fg(colors.chrome_text).bg(colors.chrome)
-}
-
-pub(crate) fn chrome_muted() -> Style {
-    chrome_style().fg(palette().chrome_muted)
-}
-
-pub(crate) fn chrome_active() -> Style {
-    theme::highlight(chrome_style().fg(palette().accent), palette().active)
-        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-}
-
-fn chrome_field() -> Style {
-    chrome_style().bg(palette().field)
-}
-
-fn chrome_focus() -> Style {
-    chrome_style().fg(palette().accent)
-}
 
 /// The keyboard reference, grouped the way people look for it. Function
 /// keys still work as silent aliases but are never listed here.
@@ -249,7 +228,6 @@ enum Overlay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MessageOrigin {
     General,
-    Clipboard,
     Disk,
 }
 
@@ -667,18 +645,6 @@ impl App {
         }
     }
 
-    fn clipboard_feedback(&mut self, message: String, failed: bool) {
-        if failed {
-            self.set_message(message);
-            self.message_origin = MessageOrigin::Clipboard;
-        } else {
-            if self.message_origin == MessageOrigin::Clipboard {
-                self.message_is_error = false;
-            }
-            self.inform(message);
-        }
-    }
-
     pub(crate) fn deactivate(&mut self) {
         self.document.break_undo_group();
         self.reload_prompt_visible.set(false);
@@ -894,9 +860,7 @@ impl App {
         // failed saves, view changes and pointer gestures must end it too.
         let typing = self.overlay == Overlay::None
             && matches!(&event, Event::Key(key)
-                if key.kind != KeyEventKind::Release
-                    && matches!(key.code, KeyCode::Char(_))
-                    && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT));
+                if key.kind != KeyEventKind::Release && keys::typed(key).is_some());
         if !typing && !matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Release) {
             self.document.break_undo_group();
         }
@@ -1586,6 +1550,19 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if keys::commanded(&key) {
+            return;
+        }
+        if let Some(right) = keys::word(&key) {
+            if right {
+                self.document.move_word_right(shift);
+            } else {
+                self.document.move_word_left(shift);
+            }
+            self.affinity = Affinity::Downstream;
+            self.preferred_column = None;
+            return;
+        }
         if control {
             match key.code {
                 KeyCode::Char('q') => {
@@ -1633,20 +1610,18 @@ impl App {
                 KeyCode::Char('/' | '7' | '_') => self.toggle_comment(),
                 KeyCode::Char('c') => self.copy(false),
                 KeyCode::Char('x') => self.copy(true),
-                KeyCode::Char('v') => {
-                    let (text, message) = self.clipboard.paste();
-                    self.clipboard_feedback(message, self.clipboard.warned());
-                    if let Some(text) = text {
+                KeyCode::Char('v') => match self.clipboard.paste() {
+                    Ok(text) => {
                         self.document.insert(&text);
                     }
+                    Err(notice) => self.inform(notice),
+                },
+                // Cmd+Backspace, which many Mac terminals send as Ctrl+U.
+                KeyCode::Char('u') => {
+                    pica::editing::delete_to_line_start(&mut self.document);
                 }
-                KeyCode::Left => {
-                    self.document.move_word_left(shift);
-                    self.affinity = Affinity::Downstream;
-                }
-                KeyCode::Right => {
-                    self.document.move_word_right(shift);
-                    self.affinity = Affinity::Downstream;
+                KeyCode::Backspace if shift => {
+                    pica::editing::delete_to_line_start(&mut self.document);
                 }
                 KeyCode::Backspace => {
                     self.document.delete_word_backward();
@@ -1692,12 +1667,11 @@ impl App {
                         self.document.move_lines_down();
                     }
                 }
-                KeyCode::Left => self.document.move_word_left(shift),
-                KeyCode::Right => self.document.move_word_right(shift),
                 KeyCode::Backspace => {
                     self.document.delete_word_backward();
                 }
-                KeyCode::Delete => {
+                // Alt+D is what some terminals send for Option+Delete.
+                KeyCode::Delete | KeyCode::Char('d' | 'D') => {
                     self.document.delete_word_forward();
                 }
                 KeyCode::Char('i' | 'I') if self.markdown => {
@@ -1884,14 +1858,10 @@ impl App {
         };
         let mut text = chained.map(|(_, _, text)| text).unwrap_or_default();
         text.push_str(&removed);
-        let message = self.clipboard.copy(&text);
-        if self.clipboard.warned() {
-            self.clipboard_feedback(message, true);
-        } else {
-            let lines = text.lines().count();
-            let unit = if lines == 1 { "line" } else { "lines" };
-            self.clipboard_feedback(format!("Cut {lines} {unit} · Ctrl+V pastes"), false);
-        }
+        let lines = text.lines().count();
+        let unit = if lines == 1 { "line" } else { "lines" };
+        let copied = self.clipboard.copy(&text);
+        self.inform(copied.notice(&format!("Cut {lines} {unit}")));
         self.cut_chain = Some((
             self.document.revision(),
             self.document.selection().head,
@@ -2255,8 +2225,8 @@ impl App {
 
     fn copy(&mut self, cut: bool) {
         if !self.document.selection().is_empty() {
-            let message = self.clipboard.copy(self.document.selected_text());
-            self.clipboard_feedback(message, self.clipboard.warned());
+            let copied = self.clipboard.copy(self.document.selected_text());
+            self.inform(copied.notice(if cut { "Cut" } else { "Copied" }));
             if cut {
                 self.document.insert("");
             }
@@ -2264,11 +2234,7 @@ impl App {
     }
 
     pub fn enable_system_clipboard(&mut self) {
-        if clipboard::remote_session() {
-            self.clipboard = Clipboard::remote();
-        } else {
-            self.clipboard = Clipboard::system();
-        }
+        self.clipboard = Clipboard::session();
     }
 
     fn open_search(&mut self, replace: bool) {
@@ -2433,12 +2399,11 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::ALT) && !control {
             match key.code {
-                KeyCode::Char('r' | 'R') if replace => self.replace_current(),
-                KeyCode::Char('a' | 'A') if replace => self.replace_all(),
-                KeyCode::Char('c' | 'C') => self.toggle_match_case(),
+                KeyCode::Char('r' | 'R') if replace => return self.replace_current(),
+                KeyCode::Char('a' | 'A') if replace => return self.replace_all(),
+                KeyCode::Char('c' | 'C') => return self.toggle_match_case(),
                 _ => {}
             }
-            return;
         }
         match key.code {
             KeyCode::F(3) => {
@@ -2478,73 +2443,24 @@ impl App {
             }
             _ => {}
         }
-        let mut clipboard_feedback = None;
         let Some(input) = self.search.input_mut() else {
             return;
         };
         let before = input.revision();
-        if control {
-            match key.code {
-                KeyCode::Char('a') => input.select_all(),
-                KeyCode::Char('c' | 'x') => {
-                    if !input.selection().is_empty() {
-                        let message = self.clipboard.copy(input.selected_text());
-                        clipboard_feedback = Some((message, self.clipboard.warned()));
-                        if key.code == KeyCode::Char('x') {
-                            input.insert("");
-                        }
-                    }
-                }
-                KeyCode::Char('v') => {
-                    let (text, message) = self.clipboard.paste();
-                    clipboard_feedback = Some((message, self.clipboard.warned()));
-                    if let Some(text) = text {
-                        input.insert(&text);
-                    }
-                }
-                KeyCode::Char('z') => {
-                    input.undo();
-                }
-                KeyCode::Char('y') => {
-                    input.redo();
-                }
-                _ => {}
+        let mut notice = None;
+        match keys::edit_field(input, &key, &mut self.clipboard) {
+            Field::Typed(text) | Field::Pasted(text) => {
+                input.insert(&text);
             }
-        } else {
-            match key.code {
-                KeyCode::Left => input.move_left(shift),
-                KeyCode::Right => input.move_right(shift),
-                KeyCode::Home | KeyCode::End => {
-                    let head = if key.code == KeyCode::Home {
-                        0
-                    } else {
-                        input.text().len()
-                    };
-                    let anchor = if shift {
-                        input.selection().anchor
-                    } else {
-                        head
-                    };
-                    let _ = input.set_selection(Selection { anchor, head });
-                }
-                KeyCode::Backspace => {
-                    input.backspace();
-                }
-                KeyCode::Delete => {
-                    input.delete_forward();
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                    input.insert(&c.to_string());
-                }
-                _ => {}
-            }
+            Field::Done(said) => notice = said,
+            Field::Other => {}
         }
         let changed = before != input.revision();
         if changed && self.search.focus == Focus::Query {
             self.update_query();
         }
-        if let Some((message, failed)) = clipboard_feedback {
-            self.clipboard_feedback(message, failed);
+        if let Some(notice) = notice {
+            self.inform(notice);
         }
     }
 
@@ -2790,21 +2706,6 @@ impl App {
         let unwrapped = self.unwrapped();
         let width = usize::from(self.viewport.width);
         let (cursor_row, cursor_col) = self.caret_cell().unwrap_or((usize::MAX, 0));
-        let filename = self.file.as_ref().map_or_else(
-            || "Untitled.md".into(),
-            |f| safe_text(&f.path.display().to_string()),
-        );
-        let title = format!(
-            " {}{} ",
-            filename,
-            if self.document.is_dirty() { " *" } else { "" }
-        );
-        if self.header {
-            frame.render_widget(
-                Paragraph::new(title).style(chrome_active()),
-                Rect::new(area.x, area.y, area.width, area.height.min(1)),
-            );
-        }
         let selection = self.document.selection().range();
         let search_open = matches!(self.overlay, Overlay::Search { .. });
         let matches = if search_open {
@@ -3206,11 +3107,12 @@ impl App {
     }
 
     fn search_inline(&self) -> bool {
-        // Two margins, a bounded field with at least 24 input cells, a count,
-        // the case toggle, three gaps, and the full Previous/Next/Close
-        // labels must all fit.
+        // A bounded field with at least 24 input cells, a count, the case
+        // toggle, three gaps, and the full Previous/Next/Close labels must
+        // all fit.
         let count = UnicodeWidthStr::width(self.search_count().as_str()).max(10);
-        usize::from(self.terminal_width) >= 2 + 8 + 24 + count + 3 + usize::from(CASE_WIDTH) + 21
+        usize::from(self.terminal_width)
+            >= 8 + 24 + count + 3 + usize::from(CASE_WIDTH + NAVIGATION_WIDTH)
     }
 
     fn search_rows(&self) -> u16 {
@@ -3251,15 +3153,10 @@ impl App {
             .as_ref()
             .filter(|drag| drag.map.focus == focus)
             .map(|drag| drag.map.start);
-        // A six-cell label chip and a gap precede the input surface.
         let label = match focus {
-            Focus::Query => " Find  ",
-            Focus::Replacement => " With  ",
+            Focus::Query => "Find   ",
+            Focus::Replacement => "With   ",
         };
-        frame.render_widget(
-            Block::default().style(chrome_field()),
-            Rect::new(area.x + 7, area.y, area.width.saturating_sub(7), 1),
-        );
         let mut map = draw_field(
             frame,
             Rect::new(area.x, area.y, area.width.saturating_sub(1), 1),
@@ -3269,20 +3166,6 @@ impl App {
             focused && show_cursor,
             frozen_start,
         );
-        let colors = theme::chrome_palette();
-        let chip = if focused {
-            colors.status_accent.style().add_modifier(Modifier::BOLD)
-        } else {
-            colors.status_secondary.style()
-        };
-        frame
-            .buffer_mut()
-            .set_style(Rect::new(area.x, area.y, area.width.min(6), 1), chip);
-        if area.width > 6 {
-            frame
-                .buffer_mut()
-                .set_style(Rect::new(area.x + 6, area.y, 1, 1), chrome_style());
-        }
         map.area = area;
         self.search_geometry.fields.push(map);
     }
@@ -3298,15 +3181,8 @@ impl App {
         let panel = Rect::new(area.x, area.bottom() - 1 - height, area.width, height);
         self.search_geometry.panel = panel;
         frame.render_widget(Clear, panel);
-        frame.render_widget(Block::default().style(chrome_style()), panel);
-        let row = |offset: u16| {
-            Rect::new(
-                panel.x + 1,
-                panel.y + offset,
-                panel.width.saturating_sub(2),
-                1,
-            )
-        };
+        frame.render_widget(Block::default().style(document_style()), panel);
+        let row = |offset: u16| Rect::new(panel.x, panel.y + offset, panel.width, 1);
         if !self.search_ready() {
             self.search_geometry.buttons = draw_search_buttons(
                 frame,
@@ -3332,7 +3208,7 @@ impl App {
         let count_width = UnicodeWidthStr::width(counts.as_str()).max(10) as u16;
         let query_row = row(0);
         if self.search_inline() {
-            let field_width = query_row.width - count_width - 23 - CASE_WIDTH - 1;
+            let field_width = query_row.width - count_width - CASE_WIDTH - NAVIGATION_WIDTH - 3;
             self.draw_search_field(
                 frame,
                 Rect::new(query_row.x, query_row.y, field_width, 1),
@@ -3340,17 +3216,22 @@ impl App {
                 show_cursor,
             );
             frame.render_widget(
-                Paragraph::new(counts).style(chrome_muted()),
+                Paragraph::new(counts).style(theme::dim()),
                 Rect::new(query_row.x + field_width + 1, query_row.y, count_width, 1),
             );
             self.search_geometry.buttons = vec![draw_case_button(
                 frame,
-                query_row.right() - 22 - CASE_WIDTH,
+                query_row.right() - NAVIGATION_WIDTH - 1 - CASE_WIDTH,
                 query_row.y,
             )];
             self.search_geometry.buttons.extend(draw_search_buttons(
                 frame,
-                Rect::new(query_row.right() - 21, query_row.y, 21, 1),
+                Rect::new(
+                    query_row.right() - NAVIGATION_WIDTH,
+                    query_row.y,
+                    NAVIGATION_WIDTH,
+                    1,
+                ),
                 &navigation,
             ));
             if replace {
@@ -3363,7 +3244,12 @@ impl App {
                 );
                 self.search_geometry.buttons.extend(draw_search_buttons(
                     frame,
-                    Rect::new(with_row.right() - 25, with_row.y, 25, 1),
+                    Rect::new(
+                        with_row.right() - REPLACE_WIDTH,
+                        with_row.y,
+                        REPLACE_WIDTH,
+                        1,
+                    ),
                     &replacements,
                 ));
             }
@@ -3391,7 +3277,7 @@ impl App {
             if count_fits {
                 let count_x = query_row.x + field_width + 1;
                 frame.render_widget(
-                    Paragraph::new(counts.as_str()).style(chrome_muted()),
+                    Paragraph::new(counts.as_str()).style(theme::dim()),
                     Rect::new(count_x, query_row.y, count_width, 1),
                 );
             }
@@ -3487,7 +3373,7 @@ impl App {
         // The sheet lists the keys pica ships with; say so when the user
         // has changed some.
         let note = self.custom_keys.is_some().then_some("default keys");
-        let inner = ui::panel(frame, rect, "pica · Help", note);
+        let inner = ui::panel(frame, rect, "Help", note);
         let visible = usize::from(inner.height);
         let scroll = self.help_scroll.min(sheet.len().saturating_sub(visible));
         for (row, line) in sheet.iter().skip(scroll).take(visible).enumerate() {
@@ -3643,7 +3529,6 @@ fn help_sheet(columns: usize) -> Vec<Vec<HelpCell>> {
 
 /// Draw one cell in `area`, its keys right-aligned in `keys` cells.
 fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
-    let colors = palette();
     let buffer = frame.buffer_mut();
     let room = usize::from(area.width);
     match cell {
@@ -3654,9 +3539,7 @@ fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
                 area.y,
                 ui::clipped(title, room),
                 room,
-                ui::surface()
-                    .fg(colors.heading)
-                    .add_modifier(Modifier::BOLD),
+                theme::accent().add_modifier(Modifier::BOLD),
             );
         }
         HelpCell::Key(key, action) => {
@@ -3664,7 +3547,7 @@ fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
             let key = ui::clipped(key, keys);
             let pad = keys.saturating_sub(UnicodeWidthStr::width(key.as_str()));
             let x = area.x + pad as u16;
-            buffer.set_stringn(x, area.y, &key, keys, ui::surface().fg(colors.accent));
+            buffer.set_stringn(x, area.y, &key, keys, ui::muted());
             let start = (keys + HELP_KEY_GAP).min(room);
             let space = room - start;
             buffer.set_stringn(
@@ -3678,8 +3561,14 @@ fn draw_help_cell(frame: &mut Frame, area: Rect, cell: &HelpCell, keys: usize) {
     }
 }
 
-fn body_top(header: bool, height: u16) -> u16 {
-    u16::from(header && height > 0)
+/// The rows above the text: the tabs, and a blank one below them where the
+/// window is tall enough to spare it.
+pub(crate) fn body_top(header: bool, height: u16) -> u16 {
+    if header && height > 0 {
+        1 + status::gap(height)
+    } else {
+        0
+    }
 }
 
 /// The cells a row's glyphs take, from its first column.
@@ -3771,18 +3660,20 @@ fn draw_fill(frame: &mut Frame, area: Rect, viewport: Rect, fill: &Fill, y: u16)
 
 /// The width of the Find bar's case toggle.
 const CASE_WIDTH: u16 = 4;
+/// The width of its Prev, Next, and Close, and of the two Replace buttons.
+const NAVIGATION_WIDTH: u16 = 20;
+const REPLACE_WIDTH: u16 = 24;
 
 /// Find's case toggle: quiet while case is ignored, lit while it must match.
 fn draw_case_button(frame: &mut Frame, x: u16, y: u16) -> SearchButton {
     let area = Rect::new(x, y, CASE_WIDTH, 1).intersection(frame.area());
     let style = if crate::search::match_case() {
-        chrome_style()
-            .bg(theme::chrome_palette().tab_active.background)
-            .add_modifier(Modifier::BOLD)
+        theme::accent().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
     } else {
-        chrome_muted()
+        theme::dim()
     };
-    frame.render_widget(Paragraph::new(" Aa ").style(style), area);
+    let label = Line::from(vec![Span::raw(" "), Span::styled("Aa", style)]);
+    frame.render_widget(Paragraph::new(label).style(document_style()), area);
     SearchButton {
         area,
         action: SearchAction::Case,
@@ -3795,6 +3686,8 @@ fn draw_search_buttons(
     area: Rect,
     actions: &[(SearchAction, bool)],
 ) -> Vec<SearchButton> {
+    let cells = |text: &str| UnicodeWidthStr::width(text);
+    // The last label ends flush with the window's edge.
     let label = |action, compact| match action {
         SearchAction::Case => " Aa ",
         SearchAction::Previous if compact < 2 => " Prev ",
@@ -3803,16 +3696,16 @@ fn draw_search_buttons(
         SearchAction::Next => " › ",
         SearchAction::Replace if compact == 0 => " Replace 1 ",
         SearchAction::Replace => " One ",
-        SearchAction::ReplaceAll if compact == 0 => " Replace all ",
-        SearchAction::ReplaceAll => " All ",
-        SearchAction::Close if compact < 2 => " Close ",
-        SearchAction::Close => " × ",
+        SearchAction::ReplaceAll if compact == 0 => " Replace all",
+        SearchAction::ReplaceAll => " All",
+        SearchAction::Close if compact < 2 => " Close",
+        SearchAction::Close => " ×",
     };
     let compact = (0..=2)
         .find(|compact| {
             actions
                 .iter()
-                .map(|(action, _)| label(*action, *compact).len() + 1)
+                .map(|(action, _)| cells(label(*action, *compact)) + 1)
                 .sum::<usize>()
                 .saturating_sub(1)
                 <= usize::from(area.width)
@@ -3825,7 +3718,7 @@ fn draw_search_buttons(
         if *action == SearchAction::Close && area.width < 3 {
             text = "×";
         }
-        let width = text.len();
+        let width = cells(text);
         let reserve = if *action == SearchAction::Close
             || !actions
                 .iter()
@@ -3833,16 +3726,16 @@ fn draw_search_buttons(
         {
             0
         } else {
-            label(SearchAction::Close, compact).len() + 1
+            cells(label(SearchAction::Close, compact)) + 1
         };
         if column + width + reserve > usize::from(area.width) {
             continue;
         }
         let rect = Rect::new(area.x + column as u16, area.y, width as u16, 1);
         let style = if *enabled {
-            chrome_style().bg(theme::chrome_palette().tab_active.background)
+            document_style()
         } else {
-            chrome_muted()
+            theme::faint()
         };
         frame.render_widget(Paragraph::new(text).style(style), rect);
         buttons.push(SearchButton {
@@ -3875,9 +3768,9 @@ pub(crate) fn draw_field(
     let label_width = UnicodeWidthStr::width(label).min(usize::from(area.width));
     frame.render_widget(
         Paragraph::new(label).style(if focused {
-            chrome_focus().add_modifier(Modifier::BOLD)
+            theme::accent().add_modifier(Modifier::BOLD)
         } else {
-            Style::default()
+            theme::dim()
         }),
         Rect::new(area.x, area.y, label_width as u16, 1),
     );
@@ -3921,12 +3814,9 @@ pub(crate) fn draw_field(
             break;
         }
         let style = if *start < selected.end && selected.start < *end {
-            theme::highlight(
-                Style::default().fg(palette().selection_text),
-                palette().selection,
-            )
+            theme::field_selection()
         } else {
-            Style::default()
+            document_style()
         };
         let x = area.x + (label_width + column) as u16;
         frame
@@ -4071,13 +3961,13 @@ mod tests {
         for height in 0..=24 {
             let mut app = App::new("first line\nsecond line".into(), None, true);
             let terminal = draw(&mut app, 80, height);
-            assert_eq!(app.viewport.y, u16::from(height > 0));
-            assert_eq!(
-                app.viewport.height,
-                height.saturating_sub(2 + status::gap(height))
-            );
+            // A tall window parts the text from the rows above and below.
+            let gap = status::gap(height);
+            let top = u16::from(height > 0) + gap;
+            assert_eq!(app.viewport.y, top);
+            assert_eq!(app.viewport.height, height.saturating_sub(2 + 2 * gap));
             if height >= 3 {
-                assert!(status_text(&terminal, 1).contains("first line"));
+                assert!(status_text(&terminal, top).contains("first line"));
             }
         }
     }
@@ -4326,7 +4216,7 @@ mod tests {
             .map(|cell| cell.symbol())
             .collect();
         assert!(screen.contains("Replace local edits with disk text?"));
-        assert!(screen.contains(" Y  Reload   N  Keep editing"), "{screen}");
+        assert!(screen.contains(" Y Reload   N Keep editing"), "{screen}");
         for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
             key(&mut app, KeyCode::Char('y'), modifiers);
             assert_eq!(app.document.text(), local);
@@ -5521,9 +5411,9 @@ mod tests {
         assert_eq!(app.document.text(), "keep this");
         assert_eq!(app.document.selection(), selection);
         assert!(!app.document.is_dirty());
-        // Nothing happened, and the status line says why until dismissed.
-        assert!(app.message.starts_with("Nothing copied in pica yet"));
-        assert!(app.message_is_error);
+        // Nothing happened, and the status line says why, in passing.
+        assert_eq!(app.message, "Nothing copied in pica yet");
+        assert!(!app.message_is_error);
     }
 
     #[test]
@@ -5631,7 +5521,7 @@ mod tests {
     #[test]
     fn compact_search_keeps_usable_fields_one_count_and_more_document_rows() {
         for (width, height, find_rows, replace_rows, body_rows) in
-            [(80, 24, 1, 2, 21), (40, 12, 2, 3, 10)]
+            [(80, 24, 1, 2, 20), (40, 12, 2, 3, 10)]
         {
             let mut app = App::new("cat cat cat".into(), None, true);
             let idle = crate::simulation::snapshot(&mut app, width, height).unwrap();
@@ -5653,21 +5543,21 @@ mod tests {
             assert_eq!(app.viewport.height, body_rows - replace_rows);
             assert_eq!(button(&app, SearchAction::Previous).area.width, 6);
             assert_eq!(button(&app, SearchAction::Next).area.width, 6);
-            assert_eq!(button(&app, SearchAction::Close).area.width, 7);
+            assert_eq!(button(&app, SearchAction::Close).area.width, 6);
             for field in &app.search_geometry.fields {
                 let buffer = terminal.backend().buffer();
                 let label: String = (field.area.x..field.area.x + 6)
                     .map(|x| buffer[(x, field.area.y)].symbol())
                     .collect();
-                assert!(matches!(label.as_str(), " Find " | " With "), "{label:?}");
-                let edge = &buffer[(field.area.right() - 1, field.area.y)];
-                assert_eq!(edge.bg, chrome_field().bg.unwrap());
+                assert!(matches!(label.as_str(), "Find  " | "With  "), "{label:?}");
+                assert_eq!(field.area.x, 0);
                 assert!(field.area.width >= 16);
             }
             let field = app.search_geometry.fields[0].area;
+            let label = &terminal.backend().buffer()[(field.x, field.y)];
             assert_eq!(
-                terminal.backend().buffer()[(field.x, field.y)].bg,
-                theme::chrome_palette().status_accent.background
+                (label.fg, label.bg),
+                (palette().accent, palette().background)
             );
             let cursor = terminal.get_cursor_position().unwrap();
             assert!(contains(field, cursor.x, cursor.y));
@@ -5726,10 +5616,10 @@ mod tests {
                 }
             }
         }
-        // The case toggle and its gap moved the inline breakpoint from 67.
-        draw(&mut app, 71, 24);
+        // One row holds it all from here on.
+        draw(&mut app, 68, 24);
         assert_eq!(app.search_geometry.panel.height, 3);
-        draw(&mut app, 72, 24);
+        draw(&mut app, 69, 24);
         assert_eq!(app.search_geometry.panel.height, 2);
         assert_eq!(app.search_geometry.fields[0].area.width - 8, 24);
     }
@@ -5830,10 +5720,9 @@ mod tests {
                 .iter()
                 .filter(|button| button.action == SearchAction::Case)
                 .count();
-            // Shown on the query row from 34 columns: two margins, an
-            // eight-cell input and its label, the count, the toggle and
-            // their gaps.
-            assert_eq!(toggles, usize::from(width >= 34), "{width}");
+            // Shown on the query row from 32 columns: an eight-cell input
+            // and its label, the count, the toggle and their gaps.
+            assert_eq!(toggles, usize::from(width >= 32), "{width}");
             for (index, first) in buttons.iter().enumerate() {
                 assert!(first.area.right() <= width);
                 for second in &buttons[index + 1..] {
@@ -5877,7 +5766,7 @@ mod tests {
     }
 
     #[test]
-    fn chrome_backgrounds_fill_bars_and_pair_field_colors_without_body_bleed() {
+    fn find_and_the_bottom_line_share_the_page_and_show_selected_field_text() {
         crate::theme::set_theme(crate::theme::Theme::Dark);
         for width in [42, 80] {
             let mut app = App::new("cat cat".into(), None, true);
@@ -5894,7 +5783,8 @@ mod tests {
                     palette().background
                 );
                 for y in app.search_geometry.panel.y..app.search_geometry.panel.bottom() {
-                    assert_ne!(buffer[(x, y)].bg, Color::Reset);
+                    let selected = buffer[(x, y)].bg == palette().selection;
+                    assert!(selected || buffer[(x, y)].bg == palette().background);
                 }
             }
             let field = &app.search_geometry.fields[0];
@@ -5957,121 +5847,67 @@ mod tests {
         app.document.select_all();
         key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), "");
-        assert_eq!(
-            app.message,
-            "Copied inside pica only · no system clipboard here"
-        );
+        assert_eq!(app.message, "Cut · only inside pica");
+        assert!(!app.message_is_error);
         native.lock().unwrap().error = None;
         native.lock().unwrap().text = "stale system text".into();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.document.text(), "keep **source**");
-        assert!(app.message.starts_with("Pasted pica's own copy"));
+        // The text itself is the confirmation of a paste.
+        assert!(app.message.is_empty());
         assert_eq!(native.lock().unwrap().reads, 0);
     }
 
     #[test]
-    fn clipboard_fallback_warnings_survive_source_and_search_input() {
-        let mut app = App::new("recoverable source".into(), None, true);
-        let native = fake_clipboard(&mut app);
-        native.lock().unwrap().error = Some(crate::clipboard::Error::Unavailable("busy".into()));
-        app.set_message("An earlier file error");
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-        let warning = app.message.clone();
-        assert!(warning.starts_with("Copied inside pica only") && app.message_is_error);
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
-        app.handle_event(Event::Paste("new text".into()));
-        draw(&mut app, 80, 24);
-        assert_eq!(app.message, warning);
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(app.message.is_empty() && !app.message_is_error);
-
-        for focus in [Focus::Query, Focus::Replacement] {
-            let mut app = App::new("cat cat".into(), None, true);
-            let native = fake_clipboard(&mut app);
-            native.lock().unwrap().error =
-                Some(crate::clipboard::Error::Unavailable("busy".into()));
-            search(&mut app, "cat", true);
-            if focus == Focus::Replacement {
-                key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-                app.handle_event(Event::Paste("dog".into()));
-            }
-            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-            key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-            let warning = app.message.clone();
-            assert!(warning.starts_with("Copied inside pica only") && app.message_is_error);
-            key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-            key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
-            app.handle_event(Event::Paste("at".into()));
-            draw(&mut app, 80, 24);
-            assert_eq!(app.message, warning);
-            assert_eq!(app.document.text(), "cat cat");
-            assert_eq!(native.lock().unwrap().reads, 0);
-        }
-    }
-
-    #[test]
-    fn empty_clipboard_warning_is_sticky_but_native_success_is_transient() {
-        let mut app = App::new("keep".into(), None, true);
-        let native = fake_clipboard(&mut app);
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-        let warning = app.message.clone();
-        assert!(warning.contains("no text") && app.message_is_error);
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert_eq!(app.message, warning);
-        assert_eq!(app.document.text(), "keep");
-        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        app.document.select_all();
-        key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert!(!app.message_is_error);
-        assert!(app.message.contains("system clipboard"));
-        key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert!(app.message.is_empty());
-        assert_eq!(native.lock().unwrap().writes, ["keep"]);
-    }
-
-    #[test]
-    fn successful_clipboard_retry_replaces_only_a_clipboard_warning() {
+    fn copies_are_confirmed_in_a_word_that_the_next_key_clears() {
         for field in [None, Some(Focus::Query), Some(Focus::Replacement)] {
-            for command in ['c', 'v'] {
-                let mut app = App::new("cat dog".into(), None, true);
-                let native = fake_clipboard(&mut app);
-                if let Some(focus) = field {
-                    search(&mut app, "cat", true);
-                    if focus == Focus::Replacement {
-                        key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
-                        app.handle_event(Event::Paste("replacement".into()));
-                    }
+            let mut app = App::new("cat dog".into(), None, true);
+            let native = fake_clipboard(&mut app);
+            if let Some(focus) = field {
+                search(&mut app, "cat", true);
+                if focus == Focus::Replacement {
+                    key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+                    app.handle_event(Event::Paste("bird".into()));
                 }
-                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-                key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-                assert!(app.message_is_error && app.message.contains("no text"));
-                native.lock().unwrap().text = "dog".into();
-                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
-                assert!(!app.message_is_error);
-                assert!(!app.message.contains("no text"));
-                assert!(app.message.contains("system clipboard"));
-                if command == 'v' {
-                    let text = field.map_or_else(
-                        || app.document.text(),
-                        |focus| app.search.input(focus).text(),
-                    );
-                    assert_eq!(text, "dog");
-                }
-                if field.is_some() {
-                    assert_eq!(app.document.text(), "cat dog");
-                }
-                key(&mut app, KeyCode::Right, KeyModifiers::NONE);
-                assert!(app.message.is_empty());
-
-                app.set_message("File changed; use Save As");
-                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
-                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
-                assert!(app.message_is_error);
-                assert_eq!(app.message, "File changed; use Save As");
             }
+            let text = |app: &App| {
+                field
+                    .map_or(&app.document, |focus| app.search.input(focus))
+                    .text()
+                    .to_owned()
+            };
+            let original = text(&app);
+            // An empty clipboard says so, takes nothing, and is no problem.
+            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+            assert_eq!(app.message, "Nothing to paste");
+            assert!(!app.message_is_error);
+            assert_eq!(text(&app), original);
+            for (command, said, left) in [
+                ('c', "Copied", original.as_str()),
+                ('x', "Cut", ""),
+                ('v', "", &original),
+            ] {
+                key(&mut app, KeyCode::Char(command), KeyModifiers::CONTROL);
+                assert_eq!(app.message, said, "{field:?} {command}");
+                assert!(!app.message_is_error);
+                assert_eq!(text(&app), left, "{field:?} {command}");
+                key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+                assert!(app.message.is_empty());
+            }
+            assert_eq!(
+                native.lock().unwrap().writes,
+                [original.as_str(), &original]
+            );
+            if field.is_some() {
+                assert_eq!(app.document.text(), "cat dog");
+            }
+            // It never takes the place of a real problem.
+            app.set_message("File changed; use Save As");
+            key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+            key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+            assert!(app.message_is_error);
+            assert_eq!(app.message, "File changed; use Save As");
         }
     }
 
@@ -6187,20 +6023,18 @@ mod tests {
         native.lock().unwrap().text = "dog".into();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.contains("Pasted from the system clipboard"));
         assert_eq!(app.document.selected_text(), "dog");
         key(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
         native.lock().unwrap().text.clear();
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.contains("no text"));
+        assert_eq!(app.message, "Nothing to paste");
         native.lock().unwrap().error = Some(crate::clipboard::Error::Unavailable("offline".into()));
         key(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "");
-        assert!(app.message.starts_with("Copied inside pica only"));
+        assert_eq!(app.message, "Cut · only inside pica");
         key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         assert_eq!(app.search.query.text(), "dog");
-        assert!(app.message.starts_with("Pasted pica's own copy"));
         assert_eq!(app.document.text(), "cat dog");
     }
 
@@ -6437,7 +6271,7 @@ mod tests {
             let target = button(&app, action);
             assert!(!target.enabled);
             let cell = &terminal.backend().buffer()[(target.area.x, target.area.y)];
-            assert_eq!(cell.fg, chrome_muted().fg.unwrap());
+            assert_eq!(cell.fg, palette().faint);
             assert!(!cell.modifier.contains(Modifier::UNDERLINED));
         }
         let revision = app.document.revision();
@@ -6690,7 +6524,7 @@ mod tests {
         assert!(
             source_cell(&app, &terminal, 0)
                 .modifier
-                .contains(Modifier::BOLD | Modifier::UNDERLINED)
+                .contains(Modifier::BOLD)
         );
         click_button(&mut app, SearchAction::Next);
         let terminal = draw(&mut app, 80, 24);
@@ -7031,7 +6865,10 @@ mod tests {
             })
             .unwrap();
         // The modal straddles the sidebar boundary and must win at that cell.
-        assert_eq!(terminal.backend().buffer()[(23, 9)].bg, palette().chrome);
+        assert_eq!(
+            terminal.backend().buffer()[(23, 9)].bg,
+            palette().background
+        );
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         key(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         assert!(app.has_modal());

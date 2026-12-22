@@ -2,12 +2,13 @@
 use crate::{
     app::draw_field,
     clipboard::Clipboard,
+    keys::{self, Field},
     projection::safe_text,
     search::{FieldMap, Focus},
     ui,
     workspace::{clipped, matching},
 };
-use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use pica::Document;
 use ratatui::{
     Frame,
@@ -312,10 +313,11 @@ impl Browser {
         }
     }
 
-    /// One key in the listing, where typing filters. Returns `None` for a
-    /// key the listing and the path field treat alike.
-    fn list_key(&mut self, code: KeyCode, control: bool) -> Option<Action> {
+    /// One key in the listing, where typing filters.
+    fn list_key(&mut self, code: KeyCode, control: bool) -> Action {
         match code {
+            // Ctrl+Backspace, and Cmd+Backspace, which arrives as one.
+            KeyCode::Backspace if control => self.set_filter(String::new()),
             KeyCode::Backspace if self.filter.is_empty() => self.parent(),
             KeyCode::Backspace => {
                 let mut filter = self.filter.clone();
@@ -333,74 +335,25 @@ impl Browser {
             KeyCode::Char('~') if !control && self.filter.is_empty() => self.start_path("~"),
             KeyCode::Char('/') if !control => {
                 if let Some(entry) = self.selected_entry().filter(|entry| entry.directory) {
-                    return Some(self.activate_path(entry.path.clone()));
+                    return self.activate_path(entry.path.clone());
                 }
             }
             KeyCode::Char(c) if !control => self.type_filter(&c.to_string()),
-            _ => return None,
+            _ => {}
         }
-        Some(Action::None)
+        Action::None
     }
 
-    /// One key in the path field. Returns `None` for a key the listing and
-    /// the path field treat alike.
-    fn path_key(
-        &mut self,
-        code: KeyCode,
-        control: bool,
-        shift: bool,
-        clipboard: &mut Clipboard,
-    ) -> Option<Action> {
-        match code {
-            KeyCode::Char('a') if control => self.path.select_all(),
-            KeyCode::Char('c' | 'x') if control => {
-                if !self.path.selection().is_empty() {
-                    self.message = clipboard.copy(self.path.selected_text());
-                    if code == KeyCode::Char('x') {
-                        self.path.insert("");
-                    }
-                }
+    /// One key in the path field.
+    fn path_key(&mut self, key: &KeyEvent, clipboard: &mut Clipboard) {
+        match keys::edit_field(&mut self.path, key, clipboard) {
+            Field::Typed(text) => {
+                self.path.insert(&text);
             }
-            KeyCode::Char('v') if control => {
-                let (text, message) = clipboard.paste();
-                self.message = message;
-                if let Some(text) = text {
-                    self.insert_path_text(&text);
-                }
-            }
-            KeyCode::Char('z') if control => {
-                self.path.undo();
-            }
-            KeyCode::Char('y') if control => {
-                self.path.redo();
-            }
-            KeyCode::Left => self.path.move_left(shift),
-            KeyCode::Right => self.path.move_right(shift),
-            KeyCode::Home | KeyCode::End => {
-                let head = if code == KeyCode::Home {
-                    0
-                } else {
-                    self.path.text().len()
-                };
-                let anchor = if shift {
-                    self.path.selection().anchor
-                } else {
-                    head
-                };
-                let _ = self.path.set_selection(pica::Selection { anchor, head });
-            }
-            KeyCode::Backspace => {
-                self.path.backspace();
-            }
-            KeyCode::Delete => {
-                self.path.delete_forward();
-            }
-            KeyCode::Char(c) if !control => {
-                self.path.insert(&c.to_string());
-            }
-            _ => return None,
+            Field::Pasted(text) => self.insert_path_text(&text),
+            Field::Done(Some(notice)) => self.message = notice,
+            Field::Done(None) | Field::Other => {}
         }
-        Some(Action::None)
     }
 
     pub fn handle_event(&mut self, event: Event, clipboard: &mut Clipboard) -> Action {
@@ -411,7 +364,7 @@ impl Browser {
             && !matches!(
                 &event,
                 Event::Resize(..)
-                    | Event::Key(crossterm::event::KeyEvent {
+                    | Event::Key(KeyEvent {
                         code: KeyCode::Esc,
                         ..
                     })
@@ -437,7 +390,6 @@ impl Browser {
             }
             Event::Key(key) => {
                 let control = key.modifiers.contains(KeyModifiers::CONTROL);
-                let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                 let alt = key.modifiers.contains(KeyModifiers::ALT);
                 match key.code {
                     KeyCode::Esc => action = Action::Close,
@@ -458,16 +410,10 @@ impl Browser {
                     KeyCode::Down => self.move_selection(1),
                     KeyCode::PageUp => self.move_selection(-(self.visible_rows as isize)),
                     KeyCode::PageDown => self.move_selection(self.visible_rows as isize),
+                    _ if self.path_focus => self.path_key(&key, clipboard),
                     // Other Alt keys are not text.
                     _ if alt => {}
-                    code => {
-                        let handled = if self.path_focus {
-                            self.path_key(code, control, shift, clipboard)
-                        } else {
-                            self.list_key(code, control)
-                        };
-                        action = handled.unwrap_or(Action::None);
-                    }
+                    code => action = self.list_key(code, control),
                 }
             }
             Event::Mouse(mouse) => match mouse.kind {
@@ -515,7 +461,6 @@ impl Browser {
     /// The listing's prompt: the folder, then the filter being typed, as
     /// one path. The folder gives way from its left when room is short.
     fn draw_filter(&self, frame: &mut Frame, field: Rect) {
-        let colors = crate::theme::palette();
         let buffer = frame.buffer_mut();
         buffer.set_style(field, ui::surface());
         if field.width < 4 {
@@ -524,8 +469,8 @@ impl Browser {
         buffer.set_string(
             field.x,
             field.y,
-            "❯",
-            ui::surface().fg(colors.accent).add_modifier(Modifier::BOLD),
+            "›",
+            crate::theme::accent().add_modifier(Modifier::BOLD),
         );
         let room = usize::from(field.width) - 3;
         let filter = ui::clipped_suffix(&safe_text(&self.filter), room);
@@ -549,12 +494,7 @@ impl Browser {
         if self.filter.is_empty()
             && usize::from(field.right().saturating_sub(x)) > PLACEHOLDER.len() + 2
         {
-            buffer.set_string(
-                x + 1,
-                field.y,
-                PLACEHOLDER,
-                ui::muted().add_modifier(Modifier::ITALIC),
-            );
+            buffer.set_string(x + 1, field.y, PLACEHOLDER, ui::muted());
         }
         frame.set_cursor_position((x.min(field.right() - 1), field.y));
     }
@@ -593,13 +533,12 @@ impl Browser {
         };
         let inner = ui::panel(frame, popup, "Open file", Some(&count));
         let colors = crate::theme::palette();
-        let chrome = crate::theme::chrome_palette();
         let field = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(2), 1);
         if self.path_focus {
             self.path_map = Some(draw_field(
                 frame,
                 field,
-                "❯ ",
+                "› ",
                 &self.path,
                 Focus::Query,
                 true,
@@ -624,11 +563,7 @@ impl Browser {
             if x + cells > inner.right() {
                 break;
             }
-            let style = if on {
-                chrome.tab_active.style().add_modifier(Modifier::BOLD)
-            } else {
-                ui::surface().bg(chrome.tab_inactive.background)
-            };
+            let style = if on { ui::surface() } else { ui::muted() };
             frame.buffer_mut().set_string(x, inner.y + 1, &label, style);
             self.hits.push((Rect::new(x, inner.y + 1, cells, 1), hit));
             x += cells + 1;
@@ -652,16 +587,8 @@ impl Browser {
             let entry = &self.entries[*index];
             let rect = Rect::new(inner.x, inner.y + 2 + row as u16, inner.width, 1);
             let selected = position == self.selected && !self.path_focus;
-            let base = if selected {
-                chrome.tab_active.style()
-            } else {
-                ui::surface()
-            };
+            let base = ui::row(frame, rect, selected);
             let buffer = frame.buffer_mut();
-            buffer.set_style(rect, base);
-            if selected {
-                buffer.set_string(rect.x, rect.y, "▌", base.fg(chrome.tab_indicator));
-            }
             let icon = if icons == crate::icons::IconSet::Plain {
                 ""
             } else if entry.directory {
@@ -669,10 +596,7 @@ impl Browser {
             } else {
                 icons.path(&entry.path)
             };
-            // A folder takes the accent color, except on a reverse-video
-            // row, where that would turn its name into an accent block.
-            let reversed = base.add_modifier.contains(Modifier::REVERSED);
-            let style = if entry.directory && !reversed {
+            let style = if entry.directory {
                 base.fg(colors.accent)
             } else {
                 base
@@ -695,7 +619,7 @@ impl Browser {
             );
             // The letters the filter matched stand out, as in the palette.
             let marks = ui::highlights(&name, &self.filter);
-            let emphasis = ui::match_emphasis(base);
+            let emphasis = crate::theme::picked(base);
             for (grapheme, marked) in name.graphemes(true).zip(marks) {
                 let marked = marked && !self.filter.is_empty();
                 buffer.set_string(x, rect.y, grapheme, if marked { emphasis } else { style });

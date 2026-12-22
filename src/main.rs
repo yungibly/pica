@@ -5,6 +5,7 @@ mod clipboard;
 mod closing;
 mod file_io;
 mod icons;
+mod keys;
 mod links;
 mod opener;
 mod paths;

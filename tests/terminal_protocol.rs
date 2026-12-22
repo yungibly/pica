@@ -64,6 +64,18 @@ impl Session {
     }
 
     fn start_with_state(source: &str, state: Option<&std::path::Path>) -> Self {
+        // SSH keeps every copy away from the clipboard of the machine that
+        // runs the tests.
+        Self::start_with(source, state, |command| {
+            command.env("SSH_CONNECTION", "terminal-protocol-test");
+        })
+    }
+
+    fn start_with(
+        source: &str,
+        state: Option<&std::path::Path>,
+        environment: impl FnOnce(&mut Command),
+    ) -> Self {
         // Keep the session leader alive after the editor exits: macOS revokes
         // its PTY when the leader exits, preventing a termios restoration check.
         // This noninteractive shell does not configure terminal modes. It only
@@ -73,12 +85,18 @@ impl Session {
             "trap : TERM\n\"$@\"\neditor_status=$?\nprintf '\\nPICA_EXIT=%s\\n' \"$editor_status\"\nIFS= read -r release_line\nexit \"$editor_status\"",
             source,
             state,
+            environment,
         )
     }
 
     /// Start the editor, "$@" in the shell script `leader`, which leads the
     /// terminal's session.
-    fn start_from(leader: &str, source: &str, state: Option<&std::path::Path>) -> Self {
+    fn start_from(
+        leader: &str,
+        source: &str,
+        state: Option<&std::path::Path>,
+        environment: impl FnOnce(&mut Command),
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let fixture = directory.path().join("protocol.md");
         fs::write(&fixture, source).unwrap();
@@ -130,12 +148,10 @@ impl Session {
         command
             .arg(&fixture)
             .env("TERM", "xterm-ghostty")
-            // Force the existing internal clipboard path without any network
-            // connection or changes to the editor's clipboard implementation.
-            .env("SSH_CONNECTION", "terminal-protocol-test")
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave.try_clone().unwrap()));
+        environment(&mut command);
         unsafe {
             command.pre_exec(|| {
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
@@ -231,6 +247,11 @@ impl Session {
     /// back as it was.
     fn left_in_order(mut self, exited: &[u8]) {
         self.until("editor exit", |s| count(&s.transcript, exited) == 1);
+        // The cursor's shape (`CSI Ps SP q`) is the user's, start to end.
+        for shape in ["", "0", "1", "2", "3", "4", "5", "6"] {
+            let set = format!("\x1b[{shape} q");
+            assert_eq!(count(&self.transcript, set.as_bytes()), 0);
+        }
         assert_eq!(count(&self.transcript, POP), 1);
         assert_eq!(count(&self.transcript, LEAVE), 1);
         assert!(position(&self.transcript, POP) < position(&self.transcript, LEAVE));
@@ -412,6 +433,116 @@ fn copying_over_ssh_sends_the_selection_to_the_terminal_as_osc52() {
     session.finish();
 }
 
+/// A remote terminal that says nothing of SSH, on a machine with no display:
+/// nothing native to try, and nothing to report but the copy. macOS always
+/// has a clipboard of its own, which a test must leave alone.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn without_a_display_a_copy_goes_to_the_terminal_and_says_only_copied() {
+    let mut session = Session::start_with("text\n", None, |command| {
+        for name in [
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "SSH_TTY",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+        ] {
+            command.env_remove(name);
+        }
+    });
+    session.send(b"\x1b[97;9u\x1b[99;9u");
+    session.until("the copy as OSC 52", |s| {
+        count(&s.transcript, b"\x1b]52;c;dGV4dAo=\x1b\\") == 1
+    });
+    session.until("the confirmation", |s| count(&s.transcript, b"Copied") > 0);
+    assert_eq!(count(&session.transcript, b"clipboard"), 0);
+    assert_eq!(count(&session.transcript, b"only inside pica"), 0);
+    session.finish();
+}
+
+#[test]
+fn cmd_keys_do_their_jobs_and_never_type() {
+    let source = "one two\nthree four\n";
+    let mut session = Session::start(source);
+    // Cmd+A, Cmd+C: exactly the selection, once, and it stays as it was.
+    session.send(b"\x1b[97;9u\x1b[99;9u");
+    let copied = b"\x1b]52;c;b25lIHR3bwp0aHJlZSBmb3VyCg==\x1b\\";
+    session.until("the copy as OSC 52", |s| count(&s.transcript, copied) == 1);
+    // With everything selected, a Cmd key that means nothing would show at
+    // once if it typed: j, k, 1, a comma, é, Cmd+Shift+J, Cmd+Ctrl+C, Enter.
+    session.send(
+        b"\x1b[106;9u\x1b[107;9u\x1b[49;9u\x1b[44;9u\x1b[233;9u\x1b[106;10u\x1b[99;13u\x1b[13;9u",
+    );
+    // Cmd+Down, a word, Cmd+S.
+    session.send(b"\x1b[1;9Bfive\x1b[115;9u");
+    session.until("Cmd+S", |s| {
+        fs::read_to_string(&s.fixture).unwrap() == "one two\nthree four\nfive"
+    });
+    // Cmd+Z takes the word back and Cmd+Shift+Z, in either case, returns it.
+    session.send(b"\x1b[122;9u");
+    session.save_and_expect(source);
+    session.send(b"\x1b[122;10u");
+    session.save_and_expect("one two\nthree four\nfive");
+    session.send(b"\x1b[122;9u\x1b[90;10u");
+    session.save_and_expect("one two\nthree four\nfive");
+    session.send(b"\x1b[122;9u");
+    // Cmd+Up, Cmd+Right, Cmd+Backspace: the first line emptied.
+    session.send(b"\x1b[1;9A\x1b[1;9C\x1b[127;9u");
+    session.save_and_expect("\nthree four\n");
+    // Cmd+Down, Up, Cmd+Shift+Right, Cmd+X, Cmd+Up, Cmd+V: the line moved.
+    session.send(b"\x1b[1;9B\x1b[A\x1b[1;10C\x1b[120;9u\x1b[1;9A\x1b[118;9u");
+    session.save_and_expect("three four\n\n");
+    session.finish();
+}
+
+#[test]
+fn cmd_keys_never_type_into_a_field() {
+    let source = "word and word\n";
+    let mut session = Session::start(source);
+    // Cmd+F, a query with Cmd keys among it, Enter, Esc, and a word over the
+    // match: had one typed, nothing would have been found.
+    session.send(b"\x1b[102;9uwo\x1b[106;9u\x1b[99;9u\x1b[107;10urd\r\x1b[27u");
+    session.send(b"term");
+    session.save_and_expect("word and term\n");
+    // Cmd+A and Cmd+X empty the query and send it out; Cmd+V brings it back.
+    session.send(b"\x1b[102;9u\x1b[97;9u\x1b[118;9u");
+    session.send(b"\x1b[97;9uand\x1b[97;9u\x1b[120;9u");
+    session.until("the query as OSC 52", |s| {
+        count(&s.transcript, b"\x1b]52;c;YW5k\x1b\\") == 1
+    });
+    session.send(b"\x1b[118;9u\r\x1b[27uor");
+    session.save_and_expect("word or term\n");
+    // The command list: a filter that finds one command, which Enter runs.
+    session.send(b"\x1b[101;5uduplicate line or\x1b[106;9u\x1b[49;9u\r");
+    session.save_and_expect("word or term\nword or term\n");
+    session.finish();
+}
+
+#[test]
+fn option_arrows_move_by_word_in_each_form_terminals_send() {
+    let source = "one two three";
+    let mut session = Session::start(source);
+    let mut expected = source.to_owned();
+    // Alt+Left and Alt+Right, then Esc b and Esc f, then the same letters in
+    // the enhanced protocol: to the last word, a mark, and back to the end.
+    for (left, right) in [
+        (&b"\x1b[1;3D"[..], &b"\x1b[1;3C"[..]),
+        (b"\x1bb", b"\x1bf"),
+        (b"\x1b[98;3u", b"\x1b[102;3u"),
+    ] {
+        session.send(b"\x1b[1;5F");
+        session.send(left);
+        session.send(b"-\x1b[D");
+        session.send(right);
+        session.send(b"\x1b[1;5F");
+        session.send(left);
+        session.send(b"+");
+        expected = expected.replacen("three", "-+three", 1);
+        session.save_and_expect(&expected);
+    }
+    session.finish();
+}
+
 #[test]
 fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     let mut session = Session::start("mine\n");
@@ -426,17 +557,15 @@ fn save_as_completes_a_name_and_replaces_a_file_only_after_y() {
     });
     // Frames are sent as differences, so a word drawn over the path misses
     // any letter the temporary folder's name already put there. The answers
-    // are drawn on a row that was blank, and so arrive whole.
+    // are drawn on a row that was blank, and so arrive a word at a time.
     session.send(b"ta\t\r");
     session.until("question before replacing", |s| {
-        count(&s.transcript, b"Choose another name") > 0
+        count(&s.transcript, b"another") > 0
     });
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs\n");
     // N returns to the path without touching the file; Enter asks again.
     session.send(b"n\r");
-    session.until("second question", |s| {
-        count(&s.transcript, b"Choose another name") > 1
-    });
+    session.until("second question", |s| count(&s.transcript, b"another") > 1);
     assert_eq!(fs::read_to_string(&taken).unwrap(), "theirs\n");
     session.send(b"y");
     session.until("replaced file", |_| {
@@ -685,7 +814,9 @@ fn abandon(state: &std::path::Path, untitled: bool, text: &str, ending: Ending) 
     let mut session = if leader.is_empty() {
         Session::start_with_state("disk\n", Some(state))
     } else {
-        Session::start_from(leader, "disk\n", Some(state))
+        Session::start_from(leader, "disk\n", Some(state), |command| {
+            command.env("SSH_CONNECTION", "terminal-protocol-test");
+        })
     };
     let file = session.fixture.clone();
     if untitled {
