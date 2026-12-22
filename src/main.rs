@@ -21,6 +21,8 @@ mod settings;
 mod simulation;
 mod syntax;
 mod terminal;
+#[allow(dead_code)] // Used by the picker.
+mod text_search;
 mod theme;
 mod ui;
 mod workspace;
