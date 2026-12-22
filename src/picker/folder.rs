@@ -92,13 +92,19 @@ impl Folder {
         true
     }
 
-    /// Places in `entries` that `query` finds, best first.
-    pub fn search(&self, query: &Query) -> Vec<u32> {
+    /// Places in `entries` that `query` finds, best first. An entry named
+    /// just as `typed` is the one that was meant.
+    pub fn search(&self, query: &Query, typed: &str) -> Vec<u32> {
         if query.is_empty() {
             return (0..self.entries.len() as u32).collect();
         }
         let position: Vec<u32> = (0..self.names.len() as u32).collect();
-        rank::rank(&self.names, query, |_| Signal::default(), &position)
+        let mut found = rank::rank(&self.names, query, |_| Signal::default(), &position);
+        let exact = |at: &u32| self.entries[*at as usize].name == typed;
+        if let Some(at) = found.iter().position(exact) {
+            found[..=at].rotate_right(1);
+        }
+        found
     }
 
     /// The letters of an entry's name that `query` matched.
@@ -179,7 +185,7 @@ mod tests {
         for folder in ["zoo", ".config"] {
             fs::create_dir(dir.path().join(folder)).unwrap();
         }
-        for file in ["b.md", "A.md", ".env", "picture.png"] {
+        for file in ["b.md", "A.md", ".env", "picture.png", "hosts.c", "hosts"] {
             fs::write(dir.path().join(file), "x").unwrap();
         }
         let folder = read_whole(dir.path());
@@ -188,11 +194,14 @@ mod tests {
             found.into_iter().map(name).collect()
         };
         assert_eq!(
-            names(folder.search(&Query::new(""))),
-            ["zoo", ".config", "A.md", "b.md", ".env"]
+            names(folder.search(&Query::new(""), "")),
+            ["zoo", ".config", "A.md", "b.md", "hosts", "hosts.c", ".env"]
         );
-        assert_eq!(names(folder.search(&Query::new("cfg"))), [".config"]);
-        assert_eq!(names(folder.search(&Query::new("a"))), ["A.md"]);
+        let search = |text: &str| names(folder.search(&Query::new(text), text));
+        assert_eq!(search("cfg"), [".config"]);
+        assert_eq!(search("a"), ["A.md"]);
+        // A name typed whole comes before others like it.
+        assert_eq!(search("hosts"), ["hosts", "hosts.c"]);
         assert!(folder.problem.is_none());
         let missing = read_whole(&dir.path().join("missing"));
         assert!(missing.problem.is_some() && missing.entries.is_empty());
