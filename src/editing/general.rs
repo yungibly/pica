@@ -259,8 +259,11 @@ fn apply_edits(document: &mut Document, edits: Vec<(Range<usize>, String)>) -> b
     let (Some(first), Some(last)) = (edits.first(), edits.last()) else {
         return false;
     };
-    let span = first.0.start..last.0.end;
     let source = document.text();
+    // A combining mark may follow the blanks or the marker an edit ends at,
+    // which puts it inside a character: take that character whole.
+    let start = document.floor_grapheme_boundary(first.0.start);
+    let end = document.ceil_grapheme_boundary(last.0.end);
     let selection = document.selection();
     let map = |offset: usize, before: bool| {
         let mut delta: isize = 0;
@@ -278,29 +281,29 @@ fn apply_edits(document: &mut Document, edits: Vec<(Range<usize>, String)>) -> b
     };
     let range = selection.range();
     let selected = !selection.is_empty();
-    let (start, end) = (map(range.start, selected), map(range.end, false));
+    let (from, to) = (map(range.start, selected), map(range.end, false));
     let after = if selection.anchor <= selection.head {
         Selection {
-            anchor: start,
-            head: end,
+            anchor: from,
+            head: to,
         }
     } else {
         Selection {
-            anchor: end,
-            head: start,
+            anchor: to,
+            head: from,
         }
     };
     let mut text = String::new();
-    let mut cursor = span.start;
+    let mut cursor = start;
     for (range, replacement) in &edits {
         text.push_str(&source[cursor..range.start]);
         text.push_str(replacement);
         cursor = range.end;
     }
-    text.push_str(&source[cursor..span.end]);
+    text.push_str(&source[cursor..end]);
     document
-        .replace_with_selection(span, &text, after)
-        .expect("edits at line and marker boundaries")
+        .replace_with_selection(start..end, &text, after)
+        .expect("whole characters")
 }
 
 #[cfg(test)]
@@ -528,6 +531,28 @@ mod tests {
         assert!(document.undo());
         assert_eq!(document.text(), mixed);
         assert!(!toggle_comment(&mut doc("\n\n", 0, 2), "#", ""));
+    }
+
+    #[test]
+    fn a_comment_goes_before_and_after_a_combining_mark() {
+        for (source, commented) in [
+            ("  \u{301}x", "  // \u{301}x"),
+            ("\u{301}", "// \u{301}"),
+            ("a\n \u{301}\n  b", "// a\n//  \u{301}\n//   b"),
+        ] {
+            let mut document = doc(source, 0, source.len());
+            assert!(toggle_comment(&mut document, "//", ""));
+            assert_eq!(document.text(), commented);
+            assert!(toggle_comment(&mut document, "//", ""));
+            assert_eq!(document.text(), source);
+            assert!(document.undo() && document.undo());
+            assert_eq!(document.text(), source);
+        }
+        let mut document = doc("\u{301}x", 0, 0);
+        assert!(toggle_comment(&mut document, "/*", "*/"));
+        assert_eq!(document.text(), "/* \u{301}x */");
+        assert!(toggle_comment(&mut document, "/*", "*/"));
+        assert_eq!(document.text(), "\u{301}x");
     }
 
     #[test]
