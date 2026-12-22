@@ -343,17 +343,37 @@ fn a_burst_of_queries_ends_with_the_results_of_the_last() {
         assert_eq!(marked(&found.results().files[199].lines[0]), "1|OS[C 52]");
         assert!(!found.results().more);
     }
-    // Threads that never end are given up on, and the search says so.
+}
+
+#[test]
+fn a_search_without_a_thread_waits_for_one_and_never_ends_with_nothing() {
+    let folder = Folder::new();
+    for index in 0..200 {
+        folder.file(&index.to_string(), "OSC 52");
+    }
+    folder.finish();
     let mut found = TextSearch::new();
-    let stuck: Vec<_> = (0..MAX_THREADS).map(|_| found.threads.clone()).collect();
+    // As many threads as there may be hang in reads for earlier queries.
+    let mut stuck: Vec<_> = (0..MAX_THREADS).map(|_| found.threads.clone()).collect();
     found.start("5", &folder.1);
-    assert!(!found.tick() && found.busy());
+    assert!(!found.tick() && found.busy() && !found.slow());
     found.started = Instant::now().checked_sub(PATIENCE).unwrap();
-    assert!(found.tick() && !found.busy() && found.results().more);
-    drop(stuck);
-    found.start("5", &folder.1);
+    assert!(
+        found.tick() && found.slow(),
+        "it says that it is still going"
+    );
+    assert!(!found.tick() && found.busy());
+    // One comes back, which is enough to go on.
+    stuck.pop();
     settle(&mut found);
+    assert!(!found.slow() && !found.results().more);
     assert_eq!(found.results().files.len(), 200);
+    // The rest are put to work too as soon as there is room.
+    found.start("52", &FileList::new());
+    assert_eq!(Arc::strong_count(&found.threads), MAX_THREADS + 1);
+    drop(stuck);
+    found.tick();
+    assert_eq!(found.owed, 0);
 }
 
 #[test]

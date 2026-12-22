@@ -314,6 +314,30 @@ fn a_newer_list_of_files_keeps_the_line_selected() {
 }
 
 #[test]
+fn a_text_search_that_takes_long_says_so_until_it_ends() {
+    let dir = small();
+    let mut bench = open(&dir, Mode::Text, &mut Memory::default());
+    // The files are still being listed, and none has come yet.
+    let listing = std::mem::replace(
+        &mut bench.picker.listing,
+        Listing::start(root(&dir), Default::default()),
+    );
+    bench.picker.text.forget_files();
+    bench.picker.query.insert("osc 52");
+    bench.picker.search();
+    assert_eq!(bench.screen(80, 12)[2], "");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(bench.picker.text.tick().0);
+    let screen = bench.screen(80, 12);
+    assert_eq!(screen[2], "  Searching…");
+    assert!(!screen[0].contains(" in "), "{screen:?}");
+    bench.picker.listing = listing;
+    bench.picker.text.feed(&bench.picker.listing);
+    bench.picker.settle();
+    assert!(bench.screen(80, 12)[0].contains("3 in 2 files"));
+}
+
+#[test]
 fn a_query_that_is_a_path_lists_that_folder() {
     let dir = small();
     put(dir.path(), "docs/deep/a.md", "", 9999);
