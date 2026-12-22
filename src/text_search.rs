@@ -172,6 +172,8 @@ impl Hit {
 
 pub struct TextSearch {
     job: Option<Arc<Job>>,
+    /// No thread could be started for `job` yet.
+    waiting: bool,
     results: Results,
     /// `results` belong to the search before.
     stale: bool,
@@ -187,6 +189,7 @@ impl TextSearch {
     pub fn new() -> Self {
         Self {
             job: None,
+            waiting: false,
             results: Results::default(),
             stale: false,
             started: Instant::now(),
@@ -209,27 +212,35 @@ impl TextSearch {
             lines: AtomicUsize::new(0),
             found: Mutex::new(Found::default()),
         });
-        let running = Arc::strong_count(&self.threads) - 1;
-        let wanted = thread::available_parallelism()
-            .map_or(THREADS, |cores| cores.get().min(THREADS))
-            .min(MAX_THREADS.saturating_sub(running));
-        // Counted before any thread can finish.
-        locked(&job.found).running = wanted;
-        for _ in 0..wanted {
-            let worker = Worker(job.clone(), self.threads.clone());
-            // A closure that never runs is dropped, and counted as ended.
-            let _ = thread::Builder::new()
-                .name("text search".into())
-                .spawn(move || worker.0.run());
-        }
-        if wanted == 0 {
-            locked(&job.found).more = true;
-        }
+        self.waiting = !self.employ(&job);
         self.job = Some(job);
         self.stale = !self.results.files.is_empty() || self.results.more;
         self.started = Instant::now();
         self.next = 0;
         self.awaited = self.started;
+    }
+
+    /// Put threads to work, unless those of earlier searches are still
+    /// ending and leave no room. Whether any started.
+    fn employ(&self, job: &Arc<Job>) -> bool {
+        let running = Arc::strong_count(&self.threads) - 1;
+        let wanted = thread::available_parallelism()
+            .map_or(THREADS, |cores| cores.get().min(THREADS))
+            .min(MAX_THREADS.saturating_sub(running));
+        let mut started = false;
+        for _ in 0..wanted {
+            locked(&job.found).running += 1;
+            let worker = Worker {
+                job: job.clone(),
+                _counted: self.threads.clone(),
+            };
+            // A closure that never runs is dropped, and counted as ended.
+            started |= thread::Builder::new()
+                .name("text search".into())
+                .spawn(move || worker.job.run())
+                .is_ok();
+        }
+        started
     }
 
     /// End the search and forget what it found.
@@ -256,9 +267,17 @@ impl TextSearch {
         let Some(job) = &self.job else {
             return false;
         };
+        if self.waiting {
+            self.waiting = !self.employ(job);
+        }
         let mut arrived = Vec::new();
         let mut found = locked(&job.found);
-        let done = found.running == 0;
+        if self.waiting && self.started.elapsed() >= PATIENCE {
+            // Every thread hangs on a disk that does not answer.
+            self.waiting = false;
+            found.more = true;
+        }
+        let done = found.running == 0 && !self.waiting;
         while let Some(batch) = found.batches.first_entry() {
             // Results wait for those listed before them, unless that file
             // sits on a disk that does not answer. Late ones go to the end.
@@ -325,11 +344,15 @@ struct Found {
 }
 
 /// A thread's share in a job, which counts as ended however it ends.
-struct Worker(Arc<Job>, #[expect(dead_code)] Arc<()>);
+struct Worker {
+    job: Arc<Job>,
+    /// One of `TextSearch::threads`.
+    _counted: Arc<()>,
+}
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        locked(&self.0.found).running -= 1;
+        locked(&self.job.found).running -= 1;
     }
 }
 
