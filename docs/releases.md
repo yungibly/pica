@@ -6,6 +6,26 @@ in [`yungibly/homebrew-tap`](https://github.com/yungibly/homebrew-tap).
 The source uses the MIT license. Theme and dependency licenses accompany every
 binary archive and are installed by the formula under pica's shared data directory.
 
+`v0.5.0` is [published](https://github.com/yungibly/pica/releases/tag/v0.5.0).
+It gathers pull requests #38 through #86: the file and text picker, the look
+that takes the terminal's own colors and cursor, the keys of other apps, and
+quiet recovery. [Pull request #86](https://github.com/yungibly/pica/pull/86)
+set the version, and the tag is on `d3e3ec3`, its merge. Its
+[CI on the release commit](https://github.com/yungibly/pica/actions/runs/51183697579),
+[native release builds](https://github.com/yungibly/pica/actions/runs/51190150567),
+and [three-platform Homebrew installation checks](https://github.com/yungibly/pica/actions/runs/51192020381)
+all passed before the tap update. Several macOS jobs were started again because
+no machine had picked them up; none of them had run and failed. All ten
+real-terminal visual suites passed on Linux before the last merge. The draft
+assets were checked by hand on Linux: checksums, `package.py verify`, and the
+extracted binary, driven through a headless terminal: finding files and text,
+copying with Cmd+C, a file changed on disk with and without unsaved edits, and
+a killed session. The tap's formula hashes match `SHA256SUMS`.
+
+Not exercised for this release: a macOS build in the hands of a person, the
+Wayland clipboard on a live compositor, a real slow SSH connection, and escape
+codes in the names of files given at startup.
+
 `v0.4.0` is [published](https://github.com/yungibly/pica/releases/tag/v0.4.0).
 It gathers pull requests #3 through #36: indentation that follows each file,
 a word wrap toggle, rebindable keys, links, Save as that asks, and buffers
